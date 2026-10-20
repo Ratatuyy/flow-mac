@@ -1,6 +1,7 @@
-"""Estimate queued videos independently of the terminal and transfer queue."""
+"""Resolve queue sizes independently of the terminal and transfer queue."""
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import time
 from .catalog import size_details
 from .config import config
@@ -23,6 +24,12 @@ class QueueSizes:
 
     def resolve(self, job):
         try:
+            if job["kind"] == "upload":
+                from .safety import tree_size
+
+                path = Path(job["source"]).expanduser()
+                size = path.stat().st_size if path.is_file() else tree_size(path, cancel=self.stop.is_set)
+                return {"bytes": size, "approximate": False}
             return size_details({"webpage_url": job["source"]}, {**config(), **job["options"]},
                                 cancel=self.stop.is_set)
         except Exception:
@@ -42,7 +49,7 @@ class QueueSizes:
         for job in self.db.jobs():
             if len(self.pending) >= 2:
                 break
-            if (job["kind"] != "video" or job["state"] in ("done", "cancelled", "seeding")
+            if (job["kind"] not in ("video", "upload") or job["state"] in ("done", "cancelled", "seeding")
                     or job["id"] in busy or positive(job["meta"].get("_size", {}).get("bytes"))
                     or time.time() - job["meta"].get("_size_checked", 0) < 300):
                 continue

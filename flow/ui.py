@@ -1370,7 +1370,8 @@ class FlowApp(App):
                     from .safety import tree_size
 
                     path = Path(item["webpage_url"]).expanduser()
-                    return {"bytes": path.stat().st_size if path.is_file() else tree_size(path), "approximate": False}
+                    return {"bytes": path.stat().st_size if path.is_file() else tree_size(path, cancel=cancel.is_set),
+                            "approximate": False}
                 if kind == "torrent":
                     files = item.get("torrent_info", {}).get("files", [])
                     wanted = item.get("selected_files", range(len(files)))

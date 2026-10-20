@@ -96,13 +96,17 @@ def require_volume(path: str, identity: dict | None = None) -> None:
         raise WaitDisk("Накопитель отключён или заменён; выберите его заново")
 
 
-def tree_size(path: Path) -> int:
+def tree_size(path: Path, *, cancel=None) -> int:
     size = 0
     if not path.exists():
         return 0
     for b, ds, ns in os.walk(path, followlinks=False):
+        if cancel and cancel():
+            raise Interrupted("Определение размера отменено")
         ds[:] = [d for d in ds if not (Path(b) / d).is_symlink()]
         for n in ns:
+            if cancel and cancel():
+                raise Interrupted("Определение размера отменено")
             try:
                 size += (Path(b) / n).lstat().st_size
             except FileNotFoundError:

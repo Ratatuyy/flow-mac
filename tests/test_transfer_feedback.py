@@ -91,6 +91,43 @@ def test_background_sizes_continue_while_first_video_is_uploading(tmp_path, monk
         assert db.claim_next() is None  # Size probing never bypasses the serial barrier.
 
 
+@pytest.mark.parametrize("directory", [False, True])
+def test_queued_local_upload_size_is_resolved_without_reading_media(tmp_path, monkeypatch, directory):
+    db, stop = Database(), threading.Event()
+    first = video_job(db, tmp_path)
+    db.update(first, state="uploading", bytes_done=50, bytes_total=100, progress=0.5,
+              meta={"_size": {"bytes": 100}})
+    source = tmp_path / "own-folder" if directory else tmp_path / "own-film.mkv"
+    if directory:
+        source.mkdir()
+        (source / "part.bin").write_bytes(b"x" * 37)
+        (source / "nested").mkdir()
+        (source / "nested" / "part.bin").write_bytes(b"y" * 63)
+    else:
+        source.write_bytes(b"x" * 100)
+    second = db.add("upload", str(source), source.name, "gdrive:Own films", config())
+    monkeypatch.setattr("flow.queue_sizes.size_details", lambda *a, **kw: pytest.fail("No extractor for local files"))
+    monkeypatch.setattr("pathlib.Path.open", lambda *a, **kw: pytest.fail("Size probing must not read media"))
+    with QueueSizes(db, stop) as sizes:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and db.get(second)["bytes_total"] == 0:
+            sizes.last_poll = 0
+            sizes.poll()
+            time.sleep(0.01)
+        row = db.get(second)
+        assert (row["state"], row["bytes_total"], row["bytes_approx"], row["attempts"]) == ("queued", 100, 0, 0)
+        assert db.get(first)["progress"] == 0.5
+        assert db.claim_next() is None
+
+
+def test_directory_size_scan_can_be_cancelled(tmp_path):
+    from flow.safety import tree_size, Interrupted
+
+    (tmp_path / "own.bin").write_bytes(b"owned")
+    with pytest.raises(Interrupted):
+        tree_size(tmp_path, cancel=lambda: True)
+
+
 @pytest.mark.parametrize("state", ["uploading", "done", "cancelled"])
 def test_late_estimate_preserves_live_counters_and_new_metadata(tmp_path, state):
     db = Database()
