@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import os
+import plistlib
+import subprocess
+import sys
+import time
+from pathlib import Path
+from .config import HOME, config, init_paths, tool
+from .db import Database
+from .process import run
+from .safety import FlowError
+
+LABELS = {
+    "worker": "com.flow.manager.worker",
+    "watch": "com.flow.manager.watch",
+    "torrent": "com.flow.manager.transmission",
+}
+
+
+def service_file(name):
+    return Path.home() / "Library/LaunchAgents" / (LABELS[name] + ".plist")
+
+
+def install_service(name, enabled=None):
+    if enabled is None:
+        enabled = config().get("autostart", True) if name == "worker" else False
+    init_paths()
+    if name == "torrent":
+        args = [
+            tool("transmission-daemon"),
+            "--foreground",
+            "--config-dir",
+            str(HOME / "transmission"),
+            "--port",
+            str(config()["torrent_port"]),
+            "--rpc-bind-address",
+            "127.0.0.1",
+            "--no-auth",
+            "--allowed",
+            "127.0.0.1",
+            "--no-portmap",
+        ]
+    else:
+        args = [sys.executable, "-m", "flow", "worker" if name == "worker" else "watch-server"]
+    p = service_file(name)
+    p.parent.mkdir(exist_ok=True)
+    data = {
+        "Label": LABELS[name],
+        "ProgramArguments": args,
+        "RunAtLoad": enabled,
+        "KeepAlive": ({"SuccessfulExit": False} if name != "torrent" else True) if enabled else False,
+        "WorkingDirectory": str(HOME),
+        "EnvironmentVariables": {"PATH": os.environ.get("PATH", "")},
+        "StandardOutPath": str(HOME / "logs" / (name + ".log")),
+        "StandardErrorPath": str(HOME / "logs" / (name + ".log")),
+        "ThrottleInterval": 10,
+        "ProcessType": "Background",
+    }
+    # Own Flow service files only; no existing third-party service is edited.
+    p.write_bytes(plistlib.dumps(data))
+    p.chmod(0o600)
+    subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(p)], capture_output=True)
+    status = subprocess.run(
+        ["launchctl", "kickstart", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True, text=True
+    )
+    if status.returncode:
+        raise FlowError("Не удалось запустить службу Flow: " + status.stderr[-300:])
+
+
+def configure_autostart(enabled):
+    p = service_file("worker")
+    if p.exists():
+        data = plistlib.loads(p.read_bytes())
+        data["RunAtLoad"] = bool(enabled)
+        data["KeepAlive"] = {"SuccessfulExit": False} if enabled else False
+        p.write_bytes(plistlib.dumps(data))
+        p.chmod(0o600)
+
+
+def stop_service(name):
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True)
+
+
+def running(name):
+    result = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True, text=True)
+    return result.returncode == 0 and "state = running" in result.stdout
+
+
+def ensure_worker():
+    if not running("worker"):
+        install_service("worker")
+
+
+def notify(title, message, key="general", cooldown=60):
+    if not config().get("notifications"):
+        return
+    db = Database()
+    last = db.setting("notification:" + key, 0)
+    if time.time() - last < cooldown:
+        return
+    db.set_setting("notification:" + key, time.time())
+    script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+    subprocess.run(["/usr/bin/osascript", "-e", script, title, message], capture_output=True, timeout=10)
+
+
+def doctor(cloud=True):
+    import shutil
+
+    result = []
+    for name in ("yt-dlp", "ffmpeg", "ffprobe", "rclone", "transmission-daemon"):
+        try:
+            p = tool(name)
+            flag = (
+                "--version"
+                if name in ("yt-dlp", "transmission-daemon")
+                else "version"
+                if name == "rclone"
+                else "-version"
+            )
+            out = run([p, flag], timeout=15).splitlines()
+            result.append((name, True, out[0] if out else p))
+        except Exception as e:
+            result.append((name, False, str(e)))
+    free = shutil.disk_usage(HOME).free / 1024**3
+    result.append(("Свободное место", free >= config()["min_free_gib"], f"{free:.2f} ГиБ"))
+    if cloud:
+        from .storage import remotes
+
+        try:
+            rs = remotes()
+            result.append(("Облака", True, ", ".join(rs)))
+            selected = {
+                str(config()[k]).split(":", 1)[0] + ":"
+                for k in ("destination", "watch_root")
+                if ":" in str(config()[k]) and not str(config()[k]).startswith("/")
+            }
+            for r in sorted(selected):
+                run([tool("rclone"), "lsf", r, "--max-depth", "1", "--dirs-only", "--retries", "1"], timeout=60)
+            result.append(
+                ("Авторизация выбранных облаков", True, ", ".join(sorted(selected)) or "Выбрано локальное хранение")
+            )
+        except Exception as e:
+            result.append(("Авторизация облаков", False, str(e)))
+    return result

@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from . import __version__
+from .config import HOME, config, save_config
+from .db import Database, STATES
+from .safety import FlowError, destination, synced, volume_identity, planned_volume
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="flow", description="Flow · загрузки и облачная медиатека", add_help=False)
+    p.add_argument("--help", "-h", action="help", help="Показать справку")
+    p.add_argument("--version", action="version", version="Flow " + __version__, help="Показать версию")
+    p.add_argument(
+        "command",
+        nargs="?",
+        default="",
+        help="watch, upload, status, doctor, service, config, library, update или ссылка",
+    )
+    p.add_argument("sources", nargs="*", help="Ссылки, пути или параметры команды")
+    p.add_argument("--dest", help="Папка: gdrive:Путь или локальный путь")
+    p.add_argument("--enqueue", action="store_true", help="Добавить без интерфейса (для скриптов)")
+    p.add_argument("--move", action="store_true", help="Удалить локальный оригинал после проверки копии")
+    p.add_argument("--yes", action="store_true", help="Явное подтверждение удаления оригинала")
+    p.add_argument("--stop", action="store_true", help="Остановить Flow Watch")
+    p.add_argument("--no-open", action="store_true", help="Запустить просмотр без открытия браузера")
+    p.add_argument("--json", action="store_true", help="Машиночитаемый вывод")
+    p.add_argument("--offline", action="store_true", help="Диагностика без обращения к облаку")
+    p.add_argument("--root", help="Облачная папка для Flow Watch")
+    p.add_argument("--mode", choices=("safe", "fast", "stream"), help="Режим обработки")
+    p.add_argument("--quality", help="best или высота видео")
+    p.add_argument("--container", choices=("mp4", "mkv"), help="Контейнер видео")
+    return p
+
+
+def enqueue(sources, args, upload=False):
+    from .catalog import analyze, compare_or_wait
+    from .services import ensure_worker
+
+    dest = destination(args.dest or config()["destination"])
+    options = config()
+    options["volume"] = planned_volume(dest)
+    for key in ("mode", "quality", "container"):
+        if getattr(args, key):
+            options[key] = getattr(args, key)
+    options["delete_original"] = args.move
+    if args.move and not args.yes:
+        raise FlowError("Для удаления оригиналов после проверки нужны --move --yes или подтверждение в интерфейсе")
+    ids = []
+    for source in sources:
+        if upload and Path(source).expanduser().exists():
+            source = str(Path(source).expanduser().absolute())
+            result = {"kind": "upload", "items": [{"id": source, "title": Path(source).name, "webpage_url": source}]}
+        else:
+            result = analyze(source)
+        if upload and result["kind"] != "upload":
+            raise FlowError("flow upload принимает локальный файл или папку")
+        rows = (
+            compare_or_wait(result["items"], dest)
+            if result["kind"] == "video"
+            else [{"item": i, "state": "new"} for i in result["items"]]
+        )
+        if any(r["state"] == "uncertain" for r in rows):
+            raise FlowError("Есть неоднозначные совпадения. Откройте интерфейс для выбора.")
+        group = uuid.uuid4().hex if len(rows) > 1 else None
+        for row in rows:
+            if row["state"] == "present":
+                continue
+            item = row["item"]
+            opts = options.copy()
+            if result["kind"] == "upload":
+                opts["source_volume"] = volume_identity(source)
+                if args.move and synced(Path(source)):
+                    raise FlowError("Удаление из синхронизируемой папки запрещено")
+            ids.append(
+                Database().add(result["kind"], item["webpage_url"], item.get("title", source), dest, opts, item, group)
+            )
+    ensure_worker()
+    print(json.dumps({"added": ids}, ensure_ascii=False) if args.json else f"Добавлено заданий: {len(ids)}")
+
+
+def main():
+    p = parser()
+    args = p.parse_args()
+    Database()
+    try:
+        command = args.command
+        if command == "worker":
+            from .worker import worker
+
+            worker()
+        elif command == "watch-server":
+            from .watch import serve
+
+            serve()
+        elif command == "watch":
+            from .services import stop_service
+            from .watch import start
+
+            if args.stop:
+                stop_service("watch")
+                print("Flow Watch остановлен")
+            else:
+                print(start(args.root or (args.sources[0] if args.sources else None), not args.no_open))
+        elif command == "status":
+            rows = Database().jobs()
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False, indent=2))
+            else:
+                if not rows:
+                    print("Очередь пуста")
+                for j in rows:
+                    print(f"{j['id'][:8]}  {STATES[j['state']]:24} {j['progress']:6.0%}  {j['title']}")
+                    if j["error"]:
+                        print("          " + j["error"])
+                print("\nВременные файлы и история:", HOME)
+        elif command == "doctor":
+            from .services import doctor, running
+
+            result = doctor(not args.offline)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                for name, ok, detail in result:
+                    print(("✓ " if ok else "! ") + name + ": " + detail)
+                print("Очередь в фоне:", "работает" if running("worker") else "остановлена")
+                print("Папка загрузки Flow: " + config()["destination"])
+        elif command == "service":
+            from .services import install_service, stop_service, running
+
+            action = args.sources[0] if args.sources else "status"
+            if action == "start":
+                install_service("worker")
+                print("Фоновая очередь запущена; автозапуск при входе включён")
+            elif action == "stop":
+                stop_service("worker")
+                print("Фоновая очередь остановлена")
+            elif action == "status":
+                print("Работает" if running("worker") else "Остановлена")
+            else:
+                raise FlowError("flow service start | stop | status")
+        elif command == "config":
+            if not args.sources:
+                print(json.dumps(config(), ensure_ascii=False, indent=2))
+            elif len(args.sources) == 2:
+                key, value = args.sources
+                if key not in config():
+                    raise FlowError("Неизвестная настройка")
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+                save_config({key: value})
+                print("Настройка сохранена")
+            else:
+                raise FlowError("flow config [ключ значение]")
+        elif command == "library":
+            from .catalog import audit, import_library
+
+            if args.sources and args.sources[0] == "import":
+                print(import_library(destination(args.dest or config()["destination"])))
+            else:
+                print(json.dumps(audit(), ensure_ascii=False, indent=2))
+        elif command == "update":
+            # Only update this isolated environment from a user-specified local source, not arbitrary remote code.
+            source = (
+                Path(args.sources[0]).expanduser().resolve()
+                if args.sources
+                else Path(Database().setting("source_path", str(Path(__file__).resolve().parent.parent)))
+            )
+            if not (source / "pyproject.toml").is_file():
+                raise FlowError("Укажите папку исходников Flow с pyproject.toml")
+            subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", str(source)], check=True)
+            print("Flow обновлён. Перезапустите фоновые службы: flow service stop, затем flow service start.")
+        elif command in ("pause", "resume", "cancel"):
+            if not args.sources:
+                raise FlowError("Укажите ID задания")
+            matches = [j for j in Database().jobs() if j["id"].startswith(args.sources[0])]
+            if len(matches) != 1:
+                raise FlowError("Нужен однозначный ID задания")
+            Database().control(matches[0]["id"], command)
+            if command == "resume":
+                from .services import ensure_worker
+
+                ensure_worker()
+            print("Состояние обновлено")
+        else:
+            upload = command == "upload"
+            sources = args.sources if upload else ([command] if command else []) + args.sources
+            if args.enqueue:
+                if not sources:
+                    raise FlowError("Добавьте хотя бы один источник")
+                enqueue(sources, args, upload)
+            else:
+                from .ui import FlowApp
+
+                FlowApp(sources, upload).run()
+    except KeyboardInterrupt:
+        print("\nFlow закрыт. Фоновая очередь сохраняется.", file=sys.stderr)
+    except Exception as e:
+        from .safety import redacted
+
+        print("Flow: " + redacted(str(e)), file=sys.stderr)
+        raise SystemExit(1) from None

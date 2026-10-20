@@ -1,0 +1,64 @@
+Screen { background: $background; color: $foreground; }
+#brand { height: 2; background: $surface; padding: 0 2; }
+#logo { width: 24; color: $primary; }
+#tagline { text-align: right; width: 1fr; color: $text-muted; }
+#health { height: 1; color: $text-muted; padding-top: 0; }
+TabbedContent { height: 1fr; }
+TabPane { padding: 1 2; }
+.section { text-style: bold; color: $primary; margin: 0 0 1 0; height: auto; }
+.muted { color: $text-muted; height: auto; margin: 1 0; }
+.row { height: auto; min-height: 3; margin-bottom: 1; }
+.row Input, .row Select { width: 1fr; margin-right: 1; }
+.row Checkbox { width: 1fr; }
+#season, #episode { width: 16; }
+#sources { height: 3; width: 1fr; border: round $primary-muted; margin-bottom: 0; }
+#source-type-row { height: 3; margin-bottom: 0; }
+#source-kind { width: 22; margin-right: 1; margin-bottom: 0; }
+#source-hint { margin: 0 0 1 0; }
+#source-actions { height: 3; margin-bottom: 0; }
+#native-file, #native-source-folder { width: auto; min-width: 12; margin: 0 1 0 0; }
+#new-form { height: 1fr; min-height: 3; }
+#primary-actions { height: 3; margin: 0; background: $surface; }
+#primary-actions #enqueue { width: auto; min-width: 27; }
+#primary-actions #analyze { width: 22; }
+#stop-analysis { display: none; width: 10; min-width: 8; }
+#destination-summary { height: auto; min-height: 3; width: 1fr; color: $foreground; margin-bottom: 0; padding: 1 0; }
+#download-summary { margin: 0 0 1 0; }
+#source-actions, #upload-options, #torrent-preview, #selection { display: none; }
+.hidden { display: none; }
+#tp-files { height: 1fr; min-height: 5; }
+#tp-size, #tp-policy-help { height: auto; max-height: 6; }
+#library-table { height: 12; }
+#library-summary { height: auto; padding: 1 0; }
+#job-summary { margin: 0; max-height: 4; overflow-y: auto; }
+#destination-dialog { width: 66; max-width: 95%; height: auto; max-height: 90%; padding: 1 2; background: $surface; border: round $primary; }
+#destination-dialog Button { width: 100%; margin-bottom: 1; }
+.buttons { height: auto; min-height: 3; layout: horizontal; margin: 1 0; }
+Button { min-width: 9; margin-right: 1; border: round $border; }
+Button.-primary { background: $primary; color: $background; }
+Input, Select { margin-bottom: 1; }
+#analysis { height: 15; min-height: 7; margin-top: 1; }
+#analysis-status { height: auto; min-height: 2; max-height: 6; overflow-y: auto; color: $foreground; padding: 0 1; }
+#jobs, #history-table, #library-table { height: 1fr; }
+#queue-status { height: auto; max-height: 5; overflow-y: auto; margin-bottom: 1; }
+#storage-list, #diagnostics { height: auto; margin: 1 0; }
+ModalScreen { align: center middle; background: $background 70%; }
+#dialog { width: 70; max-width: 95%; height: auto; max-height: 90%; padding: 2; background: $surface; border: round $primary; }
+#dialog Static { height: auto; max-height: 30; overflow-y: auto; }
+#large-dialog { width: 95%; max-width: 110; height: 85%; padding: 1 2; background: $surface; border: round $primary; }
+#directories { height: 1fr; border: round $border; }
+ListItem { padding: 1; }
+Footer { background: $surface; }
+.buttons { overflow-x: auto; height: 4; scrollbar-size-horizontal: 1; }
+.narrow .row { layout: vertical; height: auto; }
+.narrow .row Input, .narrow .row Select { width: 100%; margin-right: 0; }
+.narrow .row Checkbox { width: 100%; height: 3; }
+.narrow #destination-row { layout: horizontal; }
+.narrow #source-actions { layout: horizontal; }
+.narrow #destination-row Input { width: 1fr; margin-right: 1; }
+Collapsible { padding: 0; border: none; margin-bottom: 1; }
+
+.narrow TabPane { padding: 0 1; }
+.narrow #new-form .section { margin: 0; }
+.narrow #analysis-status { min-height: 1; max-height: 4; padding: 0; }
+.narrow #source-hint { margin-bottom: 0; }

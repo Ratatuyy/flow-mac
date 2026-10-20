@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+GIB = 1024**3
+HOME = Path(os.environ.get("FLOW_HOME", Path.home() / "Library/Application Support/Flow")).expanduser()
+DEFAULTS = {
+    "destination": "gdrive:",
+    "watch_root": "gdrive:Менталист",
+    "mode": "safe",
+    "parallelism": 2,
+    "quality": "best",
+    "container": "mkv",
+    "audio_only": False,
+    "audio_format": "m4a",
+    "audio_language": "",
+    "cookie_file": "",
+    "subtitles": "",
+    "metadata": True,
+    "thumbnail": False,
+    "min_free_gib": 15,
+    "temp_limit_gib": 20,
+    "retries": 4,
+    "rate_limit": "",
+    "temp_dir": str(HOME / "staging"),
+    "notifications": True,
+    "background": True,
+    "autostart": True,
+    "theme": "flow-dark",
+    "naming": "{title} [{id}]",
+    "favorites": [],
+    "recent": [],
+    "collision": "error",
+    "verify_hash": True,
+    "auto_cleanup": True,
+    "playlist_folders": True,
+    "series_folders": True,
+    "watch_port": 19080,
+    "torrent_port": 19091,
+    "torrent_seed_ratio": 1.0,
+    "torrent_seed_minutes": 60,
+}
+
+
+def init_paths() -> None:
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(HOME, 0o700)
+    for name in ("logs", "staging", "transmission"):
+        (HOME / name).mkdir(mode=0o700, exist_ok=True)
+
+
+def config() -> dict:
+    from .db import Database
+
+    result = DEFAULTS.copy()
+    result.update(Database().setting("config", {}))
+    return result
+
+
+def save_config(values: dict) -> None:
+    from .db import Database
+
+    current = config()
+    current.update(values)
+    validate_config(current)
+    Database().set_setting("config", current)
+
+
+def validate_config(c: dict) -> None:
+    if c["mode"] not in ("safe", "fast", "stream"):
+        raise ValueError("Режим: safe, fast или stream")
+    if not 1 <= int(c["parallelism"]) <= 4:
+        raise ValueError("Параллелизм должен быть от 1 до 4")
+    if float(c["min_free_gib"]) < 1 or float(c["temp_limit_gib"]) < 1:
+        raise ValueError("Резерв и рабочая область должны быть не меньше 1 ГиБ")
+    if str(c["quality"]) not in ("best", "2160", "1440", "1080", "720", "480", "360"):
+        raise ValueError("Качество: best или 2160/1440/1080/720/480/360")
+    if c["theme"] not in ("flow-dark", "flow-light"):
+        raise ValueError("Неизвестная тема")
+    if c["container"] not in ("mkv", "mp4"):
+        raise ValueError("Контейнер: mkv или mp4")
+    if c["audio_format"] not in ("m4a", "mp3", "opus", "flac"):
+        raise ValueError("Неподдерживаемый аудиоформат")
+    if not 0 <= int(c["retries"]) <= 20:
+        raise ValueError("Повторные попытки: от 0 до 20")
+    from .safety import safe_staging
+
+    safe_staging(Path(c["temp_dir"]).expanduser())
+
+
+def tool(name: str) -> str:
+    p = shutil.which(name)
+    if p:
+        return p
+    for base in (Path("/opt/homebrew/bin"), Path.home() / ".local/bin", Path("/usr/bin")):
+        if (base / name).is_file():
+            return str(base / name)
+    raise RuntimeError(f"Не найден инструмент {name}. Откройте диагностику Flow.")
+
+
+def pretty_bytes(value: float) -> str:
+    for unit in ("Б", "КиБ", "МиБ", "ГиБ", "ТиБ"):
+        if abs(value) < 1024:
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} ПиБ"

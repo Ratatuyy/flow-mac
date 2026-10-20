@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+import base64
+import time
+from pathlib import Path
+import httpx
+from .config import config
+from .safety import FlowError
+
+
+class Transmission:
+    def __init__(self):
+        self.address = f"http://127.0.0.1:{config()['torrent_port']}/transmission/rpc"
+        self.session = ""
+
+    def call(self, method, args=None):
+        for _ in range(2):
+            try:
+                r = httpx.post(
+                    self.address,
+                    json={"method": method, "arguments": args or {}},
+                    headers={"X-Transmission-Session-Id": self.session},
+                    timeout=15,
+                    trust_env=False,
+                )
+            except httpx.HTTPError:
+                raise FlowError("Transmission Flow недоступен. Запустите службу в настройках.") from None
+            if r.status_code == 409:
+                self.session = r.headers.get("X-Transmission-Session-Id", "")
+                continue
+            if r.status_code != 200:
+                raise FlowError(f"Transmission: ошибка связи {r.status_code}")
+            data = r.json()
+            if data.get("result") != "success":
+                raise FlowError("Transmission: " + str(data.get("result")))
+            return data.get("arguments", {})
+        raise FlowError("Transmission отклонил идентификатор сеанса")
+
+    def ensure(self):
+        try:
+            return self.call("session-get")
+        except FlowError:
+            from .services import install_service
+
+            install_service("torrent")
+            for _ in range(30):
+                time.sleep(0.3)
+                try:
+                    return self.call("session-get")
+                except FlowError:
+                    continue
+            raise FlowError("Transmission не запустился") from None
+
+    def add(self, source, path, selected=None, *, return_created=False):
+        args = {"download-dir": str(path), "paused": True}
+        if source.startswith("magnet:"):
+            args["filename"] = source
+        else:
+            args["metainfo"] = base64.b64encode(Path(source).read_bytes()).decode()
+        r = self.call("torrent-add", args)
+        t = r.get("torrent-added") or r.get("torrent-duplicate")
+        if not t:
+            raise FlowError("Не удалось добавить торрент")
+        tid = t["hashString"]
+        created = bool(r.get("torrent-added"))
+        if not created:
+            return (tid, False) if return_created else tid
+        if selected is not None:
+            self.select(tid, selected)
+        self.call(
+            "torrent-set",
+            {
+                "ids": [tid],
+                "seedRatioMode": 1,
+                "seedRatioLimit": float(config()["torrent_seed_ratio"]),
+                "seedIdleMode": 1,
+                "seedIdleLimit": int(config()["torrent_seed_minutes"]),
+            },
+        )
+        return (tid, True) if return_created else tid
+
+    def info(self, tid):
+        r = self.call(
+            "torrent-get",
+            {
+                "ids": [tid],
+                "fields": [
+                    "id",
+                    "hashString",
+                    "name",
+                    "files",
+                    "fileStats",
+                    "totalSize",
+                    "percentDone",
+                    "rateDownload",
+                    "rateUpload",
+                    "eta",
+                    "status",
+                    "errorString",
+                    "metadataPercentComplete",
+                    "downloadDir",
+                    "isFinished",
+                ],
+            },
+        )
+        if not r.get("torrents"):
+            raise FlowError("Торрент отсутствует в отдельной службе Flow")
+        return r["torrents"][0]
+
+    def select(self, tid, indices):
+        info = self.info(tid)
+        all_ids = set(range(len(info.get("files", []))))
+        chosen = set(map(int, indices))
+        if not chosen or not chosen <= all_ids:
+            raise FlowError("Неверный номер файла торрента")
+        self.call(
+            "torrent-set", {"ids": [tid], "files-wanted": sorted(chosen), "files-unwanted": sorted(all_ids - chosen)}
+        )
+
+    def start(self, tid):
+        self.call("torrent-start", {"ids": [tid]})
+
+    def pause(self, tid):
+        self.call("torrent-stop", {"ids": [tid]})
+
+
+def inspect(source, *, cancel=None):
+    """Read torrent contents in Flow's isolated session before queueing payload data."""
+    from .config import HOME
+    from .safety import Interrupted
+    import hashlib
+
+    tr = Transmission()
+    tr.ensure()
+    directory = HOME / "staging" / ("metadata-" + hashlib.sha256(source.encode()).hexdigest()[:16])
+    directory.mkdir(parents=True, exist_ok=True)
+    tid, created = tr.add(source, directory, return_created=True)
+    info = tr.info(tid)
+    owned_preview = created or Path(info.get("downloadDir", "")).absolute() == directory.absolute()
+    if info.get("metadataPercentComplete", 0) < 1:
+        # Magnets require contacting peers; bound incidental payload while discovering metadata.
+        if owned_preview:
+            tr.call("torrent-set", {"ids": [tid], "downloadLimited": True, "downloadLimit": 16})
+            tr.start(tid)
+        try:
+            for _ in range(120):
+                if cancel and cancel():
+                    raise Interrupted("Подготовка отменена")
+                time.sleep(0.5)
+                info = tr.info(tid)
+                if info.get("metadataPercentComplete", 0) >= 1:
+                    break
+            else:
+                raise FlowError("Метаданные magnet пока недоступны. Проверьте соединение и повторите анализ.")
+        finally:
+            if owned_preview:
+                tr.pause(tid)
+    return tid, info

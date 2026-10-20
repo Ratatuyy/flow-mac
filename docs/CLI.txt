@@ -1,0 +1,30 @@
+usage: flow [--help] [--version] [--dest DEST] [--enqueue] [--move] [--yes]
+            [--stop] [--no-open] [--json] [--offline] [--root ROOT]
+            [--mode {safe,fast,stream}] [--quality QUALITY]
+            [--container {mp4,mkv}]
+            [command] [sources ...]
+
+Flow · загрузки и облачная медиатека
+
+positional arguments:
+  command               watch, upload, status, doctor, service, config,
+                        library, update или ссылка
+  sources               Ссылки, пути или параметры команды
+
+options:
+  --help, -h            Показать справку
+  --version             Показать версию
+  --dest DEST           Папка: gdrive:Путь или локальный путь
+  --enqueue             Добавить без интерфейса (для скриптов)
+  --move                Удалить локальный оригинал после проверки копии
+  --yes                 Явное подтверждение удаления оригинала
+  --stop                Остановить Flow Watch
+  --no-open             Запустить просмотр без открытия браузера
+  --json                Машиночитаемый вывод
+  --offline             Диагностика без обращения к облаку
+  --root ROOT           Облачная папка для Flow Watch
+  --mode {safe,fast,stream}
+                        Режим обработки
+  --quality QUALITY     best или высота видео
+  --container {mp4,mkv}
+                        Контейнер видео

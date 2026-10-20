@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import json
+import os
+import queue
+import signal
+import subprocess
+import threading
+import time
+from .safety import FlowError, Interrupted, redacted
+
+
+class ToolTimeout(FlowError, TimeoutError):
+    """Readable to the user and retryable by the background worker."""
+
+
+def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
+    if cancel is None:
+        try:
+            p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ToolTimeout(f"Источник или хранилище не ответили за {timeout} с. Попробуйте ещё раз.") from None
+        output, error, code = p.stdout, p.stderr, p.returncode
+    else:
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        started = time.monotonic()
+        try:
+            while True:
+                if cancel():
+                    raise Interrupted("Подготовка отменена")
+                if time.monotonic() - started > timeout:
+                    raise ToolTimeout(f"Источник или хранилище не ответили за {timeout} с. Попробуйте ещё раз.")
+                try:
+                    output, error = p.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            code = p.returncode
+        finally:
+            terminate(p)
+            p.stdout.close()
+            p.stderr.close()
+    if check and code:
+        raise FlowError(redacted(error or output or "Инструмент завершился с ошибкой"))
+    return output
+
+
+def json_run(args, timeout=120, cancel=None):
+    try:
+        return json.loads(run(args, timeout, cancel=cancel))
+    except json.JSONDecodeError:
+        raise FlowError("Инструмент вернул неполный ответ") from None
+
+
+def terminate(p):
+    if p.poll() is not None:
+        return
+    try:
+        p.wait(timeout=0.2)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        # macOS may deny signalling the process group while still allowing the owned child.
+        try:
+            p.terminate()
+        except ProcessLookupError:
+            return
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            p.kill()
+        except ProcessLookupError:
+            pass
+        p.wait(timeout=5)
+
+
+def monitored(args, guard, progress=None, timeout=86400):
+    p = subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True
+    )
+    lines = queue.Queue()
+
+    def reader():
+        for line in p.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    tail = []
+    start = time.monotonic()
+    try:
+        while True:
+            guard()
+            if time.monotonic() - start > timeout:
+                raise FlowError("Превышено время ожидания инструмента")
+            try:
+                line = lines.get(timeout=0.4)
+            except queue.Empty:
+                continue
+            if line is None:
+                break
+            tail.append(line)
+            tail = tail[-25:]
+            if progress:
+                progress(line)
+        code = p.wait()
+        guard()
+        if code:
+            raise FlowError(redacted("".join(tail)))
+        return "".join(tail)
+    finally:
+        terminate(p)
+        p.stdout.close()
+        thread.join(timeout=2)
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def cookie_options(path=""):
+    """yt-dlp may update its cookie jar; never hand it the user's original file."""
+    if not path:
+        yield []
+        return
+    import tempfile
+    from pathlib import Path
+    from .config import HOME
+
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise FlowError("Выбранный файл cookies отсутствует")
+    folder = HOME / "credentials"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="cookies-", suffix=".txt", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(p.read_bytes())
+        yield ["--cookies", name]
+    finally:
+        os.unlink(name)

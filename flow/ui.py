@@ -1,0 +1,1672 @@
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+from rich.text import Text
+from textual import on, work
+from textual.app import App
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.theme import Theme
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Collapsible,
+    DataTable,
+    Footer,
+    Input,
+    Label,
+    ListItem,
+    ListView,
+    Markdown,
+    Select,
+    Static,
+    Switch,
+    TabbedContent,
+    TabPane,
+    TextArea,
+)
+from . import __version__
+from .catalog import analyze, audit, compare_or_wait, episode, import_library, output_name, video_details
+from .config import HOME, config, pretty_bytes, save_config
+from .db import Database, STATES
+from .dialogs import choose_folder, choose_file
+from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
+from .storage import listing, mkdir, remotes
+
+
+def destination_label(path):
+    if not path.strip():
+        return "Выберите папку на MacBook, внешнем накопителе или в облаке."
+    if remote(path):
+        name, folder = path.split(":", 1)
+        title = {"gdrive": "Google Drive · прежнее подключение", "gdrive-flow": "Google Drive"}.get(name, name)
+        return f"{title} › {folder or 'Мой диск'}"
+    expanded = str(Path(path).expanduser().absolute())
+    if expanded.startswith("/Volumes/"):
+        return "Внешний диск › " + expanded.removeprefix("/Volumes/")
+    return "MacBook › " + expanded.replace(str(Path.home()), "~", 1)
+
+
+class Confirm(ModalScreen[bool]):
+    def __init__(self, message):
+        super().__init__()
+        self.message = message
+
+    def compose(self):
+        with Vertical(id="dialog"):
+            yield Static(self.message)
+            with Horizontal(classes="buttons"):
+                yield Button("Подтвердить", id="yes", variant="primary")
+                yield Button("Отмена", id="no")
+
+    @on(Button.Pressed)
+    def pressed(self, event):
+        self.dismiss(event.button.id == "yes")
+
+
+class Details(ModalScreen):
+    BINDINGS = [("escape", "close", "Закрыть")]
+
+    def __init__(self, job):
+        super().__init__()
+        self.job = job
+
+    def compose(self):
+        with Vertical(id="large-dialog"):
+            yield Static(Text("Задание · " + self.job["title"]), classes="section")
+            with VerticalScroll():
+                yield Static(Text(STATES[self.job["state"]] + f" · {int(self.job['progress'] * 100)}%"))
+                yield Static(Text("Сохранить в: " + destination_label(self.job["dest"])), classes="muted")
+                if self.job["error"]:
+                    yield Static(Text(self.job["error"]), classes="muted")
+                if self.job.get("output"):
+                    yield Static(Text("Результат: " + self.job["output"]), classes="muted")
+                if self.job["kind"] == "torrent":
+                    yield Static("Для изменения файлов сначала приостановите торрент в очереди.", classes="muted")
+                    yield Button("Изменить выбранные файлы…", id="torrent-info", disabled=self.job["state"] != "paused")
+                with Collapsible(title="Технические сведения", collapsed=True):
+                    yield Static(
+                        Text(
+                            json.dumps(
+                                {
+                                    "источник": self.job["source"],
+                                    "попыток": self.job["attempts"],
+                                    "настройки": self.job["options"],
+                                    "события": Database().events(self.job["id"]),
+                                },
+                                ensure_ascii=False,
+                                indent=2,
+                            )
+                        )
+                    )
+            yield Button("Закрыть", id="close")
+
+    def action_close(self):
+        self.dismiss()
+
+    @on(Button.Pressed, "#close")
+    def close(self, event):
+        event.stop()
+        self.dismiss()
+
+    @on(Button.Pressed, "#torrent-info")
+    def torrent_info(self, event):
+        event.stop()
+        self.load_torrent()
+
+    @work(thread=True)
+    def load_torrent(self):
+        try:
+            from .torrent import Transmission
+
+            job = Database().get(self.job["id"])
+            if job["state"] != "paused":
+                raise FlowError("Сначала приостановите торрент")
+            tid = job["meta"].get("torrent_id")
+            if not tid:
+                raise FlowError("Список ещё не получен. Повторите подготовку торрента на вкладке «Добавить».")
+            self.app.call_from_thread(self.show_torrent, Transmission().info(tid), job)
+        except Exception as e:
+            self.app.call_from_thread(self.app.notify, str(e), severity="error")
+
+    def show_torrent(self, info, job):
+        from .ui_torrent import TorrentPicker
+
+        def selected(choice):
+            if choice:
+                self.save_torrent(choice)
+
+        self.app.push_screen(
+            TorrentPicker(
+                info,
+                job["dest"],
+                selected=job["options"].get("torrent_files"),
+                policy=job["options"].get("torrent_policy"),
+            ),
+            selected,
+        )
+
+    @work(thread=True)
+    def save_torrent(self, choice):
+        try:
+            from .torrent import Transmission
+
+            job = Database().get(self.job["id"])
+            if job["state"] != "paused":
+                raise FlowError("Состояние изменилось. Сначала приостановите торрент.")
+            tr = Transmission()
+            tr.pause(job["meta"]["torrent_id"])
+            tr.select(job["meta"]["torrent_id"], choice["indices"])
+            Database().update(
+                job["id"],
+                options={**job["options"], "torrent_files": choice["indices"], "torrent_policy": choice["policy"]},
+            )
+            self.app.call_from_thread(self.app.notify, "Выбор сохранён. Нажмите «Продолжить» в очереди.")
+        except Exception as e:
+            self.app.call_from_thread(self.app.notify, str(e), severity="error")
+
+
+class DestinationPicker(ModalScreen[tuple[str, str]]):
+    BINDINGS = [Binding("escape", "cancel", "Отмена")]
+
+    def __init__(self, current):
+        super().__init__()
+        self.current = current
+
+    def compose(self):
+        with VerticalScroll(id="destination-dialog"):
+            yield Static("Куда сохранять?", classes="section")
+            yield Button("На MacBook…", id="destination-local", variant="primary")
+            yield Button("На SD / внешний накопитель…", id="destination-external")
+            yield Static("Откроется окно macOS: выберите папку и нажмите «Выбрать».", classes="muted")
+            yield Static("В облако", classes="section")
+            yield Select([], prompt="Загружаем список облаков…", id="destination-cloud")
+            yield Button("Выбрать папку в облаке…", id="destination-cloud-open", disabled=True)
+            yield Static("", id="destination-cloud-status", classes="muted")
+            yield Button("Отмена", id="destination-cancel")
+
+    def on_mount(self):
+        self.load_clouds()
+
+    @work(thread=True, exclusive=True)
+    def load_clouds(self):
+        try:
+            self.app.call_from_thread(self.fill_clouds, remotes(), None)
+        except Exception:
+            self.app.call_from_thread(
+                self.fill_clouds, [], "Не удалось получить список облаков. Проверьте диагностику."
+            )
+
+    def fill_clouds(self, clouds, error):
+        if self not in self.app.screen_stack:
+            return
+        selector = self.query_one("#destination-cloud", Select)
+        options = [(destination_label(p), p) for p in clouds]
+        selector.set_options(options)
+        selector.prompt = "Выберите облако" if clouds else "Нет подключённых облаков"
+        if clouds:
+            current = self.current.split(":", 1)[0] + ":" if remote(self.current) else None
+            selector.value = current if current in clouds else clouds[0]
+        self.query_one("#destination-cloud-open", Button).disabled = not clouds
+        self.query_one("#destination-cloud-status", Static).update(
+            error or ("Сначала подключите облако в rclone." if not clouds else "")
+        )
+
+    @on(Button.Pressed)
+    def button(self, event):
+        event.stop()
+        action = event.button.id
+        if action == "destination-local":
+            start = self.current if not remote(self.current) else str(Path.home() / "Downloads")
+            self.dismiss(("local", start))
+        elif action == "destination-external":
+            self.dismiss(("local", "/Volumes"))
+        elif action == "destination-cloud-open":
+            cloud = self.query_one("#destination-cloud", Select).value
+            if cloud != Select.BLANK:
+                start = self.current if self.current.startswith(str(cloud)) else str(cloud)
+                self.dismiss(("cloud", start))
+        elif action == "destination-cancel":
+            self.dismiss(None)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class Browser(ModalScreen[str]):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        self.entries = []
+
+    def compose(self):
+        with Vertical(id="large-dialog"):
+            yield Static("Выберите папку назначения", classes="section")
+            yield Input(value=self.path, id="browser-path")
+            with Horizontal(classes="buttons"):
+                yield Button("Открыть", id="browser-open", variant="primary")
+                yield Button("↑ Выше", id="browser-up")
+                yield Button("Избранное ★", id="browser-favorite")
+            yield ListView(id="directories")
+            yield Input(placeholder="Название новой папки", id="new-folder")
+            with Horizontal(classes="buttons"):
+                yield Button("Создать папку", id="browser-mkdir")
+                yield Button("Выбрать эту папку", id="browser-select", variant="primary")
+                yield Button("Отмена", id="browser-cancel")
+
+    def on_mount(self):
+        self.load()
+
+    @work(thread=True, exclusive=True)
+    def load(self):
+        try:
+            path = destination(self.query_one("#browser-path", Input).value)
+            items = [f for f in listing(path) if f["IsDir"]]
+            self.path = path
+            self.app.call_from_thread(self.fill, items)
+        except Exception as e:
+            self.app.call_from_thread(self.app.notify, str(e), severity="error")
+
+    def fill(self, items):
+        view = self.query_one("#directories", ListView)
+        view.clear()
+        self.entries = sorted(items, key=lambda f: f["Name"].casefold())
+        view.extend(ListItem(Label(Text("▱  " + f["Name"]))) for f in self.entries)
+
+    @on(ListView.Selected)
+    def entered(self, event):
+        i = event.list_view.index
+        if i is not None and i < len(self.entries):
+            self.path = join(self.path, self.entries[i]["Name"])
+            self.query_one("#browser-path", Input).value = self.path
+            self.load()
+
+    @on(Button.Pressed)
+    def button(self, event):
+        action = event.button.id
+        if action == "browser-open":
+            self.load()
+        elif action == "browser-up":
+            p = self.query_one("#browser-path", Input).value
+            if remote(p):
+                name, rel = p.split(":", 1)
+                p = name + ":" + rel.rstrip("/").rsplit("/", 1)[0] if "/" in rel.rstrip("/") else name + ":"
+            else:
+                p = str(Path(p).expanduser().parent)
+            self.query_one("#browser-path", Input).value = p
+            self.load()
+        elif action == "browser-select":
+            try:
+                p = destination(self.query_one("#browser-path", Input).value)
+                volume_identity(p)
+                recent = [p] + [x for x in config()["recent"] if x != p]
+                save_config({"recent": recent[:12]})
+                self.dismiss(p)
+            except Exception as e:
+                self.app.notify(str(e), severity="error")
+        elif action == "browser-cancel":
+            self.dismiss(None)
+        elif action == "browser-mkdir":
+            self.create_folder()
+        elif action == "browser-favorite":
+            favorites = config()["favorites"]
+            p = self.query_one("#browser-path", Input).value
+            if p not in favorites:
+                save_config({"favorites": favorites + [p]})
+            self.app.notify("Папка добавлена в избранное")
+
+    @work(thread=True)
+    def create_folder(self):
+        try:
+            name = self.query_one("#new-folder", Input).value
+            if not name or "/" in name:
+                raise FlowError("Введите название одной папки")
+            mkdir(join(destination(self.query_one("#browser-path", Input).value), safe_relative(name)))
+            self.app.call_from_thread(self.load)
+        except Exception as e:
+            self.app.call_from_thread(self.app.notify, str(e), severity="error")
+
+
+SETTING_LABELS = {
+    "destination": "Папка назначения по умолчанию",
+    "watch_root": "Облачная папка Flow Watch",
+    "mode": "Способ скачивания",
+    "parallelism": "Параллельных заданий в быстром режиме (1–4)",
+    "quality": "Качество видео",
+    "container": "Формат видео",
+    "audio_only": "По умолчанию только аудио",
+    "audio_format": "Формат аудио",
+    "audio_language": "Предпочитаемый язык аудио (например ru)",
+    "cookie_file": "Файл cookies Netscape для источников с авторизацией (необязательно)",
+    "subtitles": "Языки субтитров (например ru,en; пусто — без субтитров)",
+    "metadata": "Встраивать метаданные",
+    "thumbnail": "Встраивать обложку",
+    "min_free_gib": "Защитный резерв свободного места, ГиБ",
+    "temp_limit_gib": "Лимит временной области, ГиБ",
+    "retries": "Число повторных попыток",
+    "rate_limit": "Лимит скорости (например 5M; пусто — без лимита)",
+    "temp_dir": "Рабочая папка внутри данных Flow",
+    "notifications": "Уведомления macOS",
+    "background": "Продолжать работу после закрытия интерфейса",
+    "autostart": "Автозапуск очереди при входе в macOS",
+    "naming": "Имена: {title}, {id}, {playlist}",
+    "auto_cleanup": "Удалять проверенные временные файлы Flow",
+    "playlist_folders": "Предлагать отдельную папку плейлиста",
+    "series_folders": "Предлагать папки сериала и сезона",
+    "torrent_seed_ratio": "Целевая доля раздачи торрентов",
+    "torrent_seed_minutes": "Остановить раздачу после простоя, минут",
+}
+
+
+class FlowApp(App):
+    CSS_PATH = "ui.tcss"
+    ENABLE_COMMAND_PALETTE = False
+    TITLE = "Flow"
+    BINDINGS = [
+        Binding("ctrl+q", "quit_flow", "Выход"),
+        Binding("ctrl+n", "new", "Новая загрузка"),
+        Binding("ctrl+r", "refresh", "Обновить", show=False),
+        Binding("ctrl+t", "theme_switch", "Свет / тьма", show=False),
+        Binding("space", "toggle", "Выбрать", show=False),
+        Binding("f5", "analyze", "Предпросмотр", show=False),
+        Binding("f6", "add", "Скачать"),
+        Binding("f1", "help", "Помощь"),
+    ]
+
+    def __init__(self, sources=None, upload=False):
+        super().__init__()
+        self.sources = sources or []
+        self.upload_mode = upload
+        self.results = []
+        self.analysis_destination = None
+        self.analysis_source = None
+        self.analysis_cancel = threading.Event()
+        self.preparing = False
+        self.analysis_phase = ""
+        self.analysis_started = 0
+        self.last_queue = None
+        self.worker_failure = ""
+        self.register_theme(
+            Theme(
+                name="flow-dark",
+                primary="#bada98",
+                secondary="#c9b99a",
+                accent="#bada98",
+                foreground="#e8ebe2",
+                background="#141915",
+                surface="#202720",
+                panel="#252e25",
+                dark=True,
+            )
+        )
+        self.register_theme(
+            Theme(
+                name="flow-light",
+                primary="#486d35",
+                secondary="#826644",
+                accent="#486d35",
+                foreground="#253020",
+                background="#f5f6ef",
+                surface="#ffffff",
+                panel="#e9eedf",
+                dark=False,
+            )
+        )
+        self.theme = config()["theme"]
+
+    def compose(self):
+        cfg = config()
+        with Horizontal(id="brand"):
+            yield Static(f"[b]Flow[/b]  [dim]{__version__}[/dim]", id="logo")
+            yield Static("Загрузки под контролем", id="tagline")
+        yield Static("", id="health")
+        with TabbedContent(initial="new", id="tabs"):
+            with TabPane("Добавить", id="new"):
+                with VerticalScroll(id="new-form"):
+                    yield Static("1. Что скачать или передать", classes="section")
+                    with Horizontal(id="source-type-row"):
+                        yield Select(
+                            [("Видео / ссылка", "link"), ("Торрент", "torrent"), ("Файл / папка", "upload")],
+                            value="upload" if self.upload_mode else "link",
+                            allow_blank=False,
+                            id="source-kind",
+                        )
+                        yield TextArea("\n".join(self.sources), id="sources", show_line_numbers=False)
+                    with Horizontal(id="source-actions", classes="row"):
+                        yield Button("Файл…", id="native-file")
+                        yield Button("Папка…", id="native-source-folder")
+                    yield Static(
+                        "Вставьте ссылку. Можно несколько — по одной на строку.", id="source-hint", classes="muted"
+                    )
+                    yield Static("2. Куда сохранить", classes="section")
+                    with Horizontal(classes="row", id="destination-row"):
+                        yield Static(destination_label(cfg["destination"]), id="destination-summary")
+                        yield Button("Изменить папку…", id="browse")
+                    with Collapsible(title="Недавние папки и точный путь", id="location-options", collapsed=True):
+                        yield Input(
+                            cfg["destination"], placeholder="Путь папки или подключение rclone", id="destination"
+                        )
+                        yield Select(
+                            [(x, x) for x in dict.fromkeys(cfg["favorites"] + cfg["recent"])],
+                            prompt="Избранные и недавние папки",
+                            id="favorite",
+                        )
+                    yield Static("", id="download-summary", classes="muted")
+                    with Collapsible(title="Качество и способ скачивания", id="download-options", collapsed=True):
+                        with Horizontal(classes="row"):
+                            yield Select(
+                                [
+                                    ("Лучшее качество", "best"),
+                                    ("4K", "2160"),
+                                    ("1440p", "1440"),
+                                    ("1080p", "1080"),
+                                    ("720p", "720"),
+                                    ("480p", "480"),
+                                    ("360p", "360"),
+                                ],
+                                value=str(cfg["quality"]),
+                                allow_blank=False,
+                                id="quality",
+                            )
+                            yield Select(
+                                [("MKV · исходные кодеки", "mkv"), ("MP4 · без перекодирования", "mp4")],
+                                value=cfg["container"],
+                                allow_blank=False,
+                                id="container",
+                            )
+                            yield Select(
+                                [
+                                    ("По одному файлу · надёжно", "safe"),
+                                    ("Параллельно · больше места", "fast"),
+                                    ("Поток для прямой ссылки", "stream"),
+                                ],
+                                value=cfg["mode"],
+                                allow_blank=False,
+                                id="mode",
+                            )
+                        with Collapsible(title="Звук, субтитры и имена", id="advanced-options", collapsed=True):
+                            with Horizontal(classes="row"):
+                                yield Checkbox("Только аудио", value=cfg["audio_only"], id="audio-only")
+                                yield Checkbox("Метаданные", value=cfg["metadata"], id="metadata")
+                                yield Checkbox("Обложка", value=cfg["thumbnail"], id="thumbnail")
+                            with Horizontal(classes="row"):
+                                yield Input(
+                                    cfg["audio_language"], placeholder="Язык аудио: ru / en", id="audio-language"
+                                )
+                                yield Input(cfg["subtitles"], placeholder="Субтитры: ru,en", id="subtitles")
+                            with Horizontal(classes="row"):
+                                yield Input(placeholder="Название сериала (необязательно)", id="series")
+                                yield Input(placeholder="Сезон", id="season")
+                                yield Input(placeholder="Серия для одного видео", id="episode")
+                            yield Input(placeholder="Точный ID формата yt-dlp (необязательно)", id="format-id")
+                            yield Select(
+                                [
+                                    ("Аудио M4A", "m4a"),
+                                    ("Аудио MP3", "mp3"),
+                                    ("Аудио Opus", "opus"),
+                                    ("Аудио FLAC", "flac"),
+                                ],
+                                value=cfg["audio_format"],
+                                allow_blank=False,
+                                id="audio-format",
+                            )
+                            yield Input(
+                                placeholder="Имя файла без расширения для одного видео (необязательно)", id="filename"
+                            )
+                    with Vertical(id="upload-options"):
+                        yield Checkbox(
+                            "Переместить: удалить оригинал только после проверки копии", id="delete-original"
+                        )
+                        yield Static(
+                            "Без этой отметки оригиналы остаются на месте. Перемещение потребует подтверждения.",
+                            classes="muted",
+                        )
+                    yield Static("", id="torrent-preview", classes="muted")
+                    yield Input(id="torrent-indices", classes="hidden")
+                    with Collapsible(title="Список видео и проверка совпадений", id="selection", collapsed=True):
+                        with Horizontal(classes="buttons"):
+                            yield Button("Выбрать всё", id="select-all")
+                            yield Button("Принять совпадения", id="accept-matches")
+                            yield Button("Форматы видео", id="formats")
+                            yield Button("Предложить папку", id="suggest-folder")
+                            yield Button("Файлы торрента…", id="torrent-choose")
+                        yield DataTable(id="analysis", cursor_type="row", zebra_stripes=True)
+                    with Collapsible(title="Предварительный просмотр списка", id="preview-options", collapsed=True):
+                        yield Button("Показать список до загрузки", id="analyze")
+                yield Static("Ссылка → папка → «Начать загрузку».", id="analysis-status")
+                with Horizontal(id="primary-actions"):
+                    yield Button("Начать загрузку", variant="primary", id="enqueue")
+                    yield Button("Отмена", id="stop-analysis")
+            with TabPane("Очередь", id="queue"):
+                yield Static(
+                    "Состояние каждого задания показано в таблице. Выберите строку для управления.", id="queue-status"
+                )
+                yield DataTable(id="jobs", cursor_type="row", zebra_stripes=True)
+                with Horizontal(classes="buttons"):
+                    for label, id_ in (
+                        ("Пауза", "pause"),
+                        ("Продолжить", "resume"),
+                        ("Подробности", "details"),
+                        ("Отменить", "cancel"),
+                    ):
+                        yield Button(label, id=id_)
+                with Collapsible(title="Порядок очереди", collapsed=True):
+                    yield Button("Выше в очереди", id="up")
+                yield Static("", id="job-summary", classes="muted")
+                yield Static(
+                    "Отмена сохраняет уже загруженные данные. Повторная попытка использует проверяемые результаты предыдущего запуска.",
+                    classes="muted",
+                )
+            with TabPane("Смотреть", id="library"):
+                with VerticalScroll():
+                    yield Static("Видео из Google Drive", classes="section")
+                    yield Static(
+                        "Выберите папку и откройте плеер. Видео читается из облака, вся медиатека на Mac не скачивается.",
+                        classes="muted",
+                    )
+                    yield Static(destination_label(cfg["watch_root"]), id="library-summary")
+                    with Horizontal(classes="buttons"):
+                        yield Button("Открыть просмотр ↗", id="watch", variant="primary")
+                        yield Button("Изменить папку…", id="library-browse")
+                    with Collapsible(title="Проверка медиатеки и плейлистов", collapsed=True):
+                        yield Input(cfg["watch_root"], id="library-path", placeholder="Облачная папка")
+                        with Horizontal(classes="buttons"):
+                            yield Button("Импортировать существующие файлы", id="import-library")
+                            yield Button("Проверить учтённые файлы", id="audit-library")
+                            yield Button("Остановить просмотр", id="watch-stop")
+                        yield Select(
+                            [
+                                (json.loads(p["metadata"]).get("title", p["source"]), p["source"])
+                                for p in Database().playlists()
+                            ],
+                            prompt="Ранее изученные плейлисты",
+                            id="saved-playlist",
+                        )
+                        yield Button("Сверить плейлист с источником", id="check-playlist")
+                        yield Static(
+                            "Импорт распознаёт ID в именах. Совпадения только по названиям требуют подтверждения при анализе.",
+                            classes="muted",
+                        )
+                        yield DataTable(id="library-table", cursor_type="row")
+            with TabPane("История", id="history"):
+                yield DataTable(id="history-table", cursor_type="row", zebra_stripes=True)
+                with Horizontal(classes="buttons"):
+                    yield Button("Подробности", id="history-details")
+                    yield Button("Удалить запись из истории", id="forget")
+            with TabPane("Настройки", id="settings"):
+                with VerticalScroll():
+                    yield Static("Flow · ваши правила загрузки", classes="section")
+                    groups = {
+                        "Загрузки и место": (
+                            "quality",
+                            "container",
+                            "mode",
+                            "parallelism",
+                            "retries",
+                            "rate_limit",
+                            "min_free_gib",
+                            "temp_limit_gib",
+                            "auto_cleanup",
+                        ),
+                        "Фоновая работа": ("background", "autostart", "notifications"),
+                        "Видео, аудио и имена": (
+                            "audio_only",
+                            "audio_format",
+                            "audio_language",
+                            "subtitles",
+                            "metadata",
+                            "thumbnail",
+                            "naming",
+                            "playlist_folders",
+                            "series_folders",
+                        ),
+                        "Хранилища и служебные параметры": (
+                            "destination",
+                            "watch_root",
+                            "cookie_file",
+                            "temp_dir",
+                            "torrent_seed_ratio",
+                            "torrent_seed_minutes",
+                        ),
+                    }
+                    choices = {
+                        "mode": [
+                            ("Надёжный · по одному файлу", "safe"),
+                            ("Быстрый · параллельно", "fast"),
+                            ("Потоковый · прямые ссылки", "stream"),
+                        ],
+                        "quality": [
+                            ("Лучшее доступное", "best"),
+                            *[(x + "p", x) for x in ("2160", "1440", "1080", "720", "480", "360")],
+                        ],
+                        "container": [("MKV", "mkv"), ("MP4", "mp4")],
+                        "audio_format": [(x.upper(), x) for x in ("m4a", "mp3", "opus", "flac")],
+                    }
+                    for title, keys in groups.items():
+                        with Collapsible(title=title, collapsed=title != "Загрузки и место"):
+                            for key in keys:
+                                yield Label(SETTING_LABELS[key])
+                                if isinstance(cfg[key], bool):
+                                    yield Switch(cfg[key], id="setting-" + key)
+                                elif key in choices:
+                                    yield Select(
+                                        choices[key], value=str(cfg[key]), allow_blank=False, id="setting-" + key
+                                    )
+                                else:
+                                    yield Input(str(cfg[key]), id="setting-" + key)
+                    with Collapsible(title="Диагностика и хранилища", collapsed=True):
+                        yield Button("Выбрать папку загрузки…", id="storage-browse")
+                        yield Button("Обновить список хранилищ", id="storage-refresh")
+                        yield Static("", id="storage-list")
+                        with Horizontal(classes="buttons"):
+                            yield Button("Диагностика", id="doctor")
+                            yield Button("Уведомление · тест", id="notify-test")
+                            yield Button("Запустить очередь", id="start-worker")
+                        yield Static("", id="diagnostics")
+                    yield Static(
+                        "Обновление Flow: flow update. Обновления внешних инструментов выполняются отдельно, чтобы не менять работающую среду неожиданно.",
+                        classes="muted",
+                    )
+                yield Button("Сохранить настройки", id="save-settings", variant="primary")
+            with TabPane("Помощь", id="help"):
+                with VerticalScroll():
+                    yield Markdown(Path(__file__).with_name("help.md").read_text())
+        yield Footer()
+
+    def on_mount(self):
+        for selector, columns in (
+            ("#analysis", ("Выбор", "Название", "Состояние", "Совпадение")),
+            ("#jobs", ("Задание", "Состояние", "Прогресс", "Скорость", "Осталось", "Ошибка")),
+            ("#history-table", ("Задание", "Состояние", "Назначение")),
+            ("#library-table", ("Файл", "Проверка")),
+        ):
+            self.query_one(selector, DataTable).add_columns(*columns)
+        self.set_interval(1, self.refresh_queue)
+        self.set_interval(1, self.refresh_preparation)
+        self.refresh_queue()
+        self.refresh_source_ui()
+        self.query_one("#selection").display = False
+        self.storage_refresh()
+        if config()["background"]:
+            self.start_worker()
+
+    def action_analyze(self):
+        self.analyze_sources()
+
+    def action_help(self):
+        self.query_one("#tabs", TabbedContent).active = "help"
+
+    def action_add(self):
+        # Preserve confirmation for destructive upload mode, including keyboard invocation.
+        self.query_one("#enqueue", Button).press()
+
+    def on_resize(self, event):
+        self.set_class(event.size.width < 85, "narrow")
+        self.last_queue = None
+
+    def action_new(self):
+        self.query_one("#tabs", TabbedContent).active = "new"
+        self.query_one("#sources").focus()
+
+    def action_refresh(self):
+        self.refresh_queue()
+        self.storage_refresh()
+
+    def action_theme_switch(self):
+        self.theme = "flow-light" if self.theme == "flow-dark" else "flow-dark"
+        save_config({"theme": self.theme})
+
+    def on_unmount(self):
+        self.analysis_cancel.set()
+        if not config()["background"]:
+            from .services import stop_service
+
+            stop_service("worker")
+
+    def action_quit_flow(self):
+        self.analysis_cancel.set()
+        if not config()["background"]:
+            from .services import stop_service
+
+            stop_service("worker")
+        self.exit()
+
+    def action_toggle(self):
+        if self.focused is self.query_one("#analysis"):
+            self.toggle_selected()
+
+    def refresh_source_ui(self):
+        if not self.query("#source-kind"):
+            return
+        kind = self.query_one("#source-kind", Select).value
+        self.upload_mode = kind == "upload"
+        self.query_one("#source-actions").display = kind in ("upload", "torrent")
+        self.query_one("#native-source-folder").display = kind == "upload"
+        self.query_one("#native-file", Button).label = ".torrent-файл…" if kind == "torrent" else "Файл…"
+        self.query_one("#upload-options").display = kind == "upload"
+        self.query_one("#download-options").display = kind == "link"
+        self.query_one("#preview-options").display = kind == "link"
+        self.query_one("#source-hint", Static).update(
+            {
+                "link": "Вставьте ссылку. Можно несколько — по одной на строку.",
+                "torrent": "Вставьте magnet-ссылку или выберите .torrent-файл.",
+                "upload": "Выберите файл или папку. Можно также вставить полный путь.",
+            }.get(kind, "")
+        )
+        self.refresh_download_summary()
+        if not self.preparing and not self.results:
+            self.query_one("#enqueue", Button).label = {
+                "link": "Начать загрузку",
+                "upload": "Передать файлы",
+                "torrent": "Выбрать файлы торрента",
+            }.get(kind, "Начать загрузку")
+
+    def refresh_download_summary(self):
+        if not self.query("#download-summary"):
+            return
+        kind = self.query_one("#source-kind", Select).value
+        if kind == "link":
+            quality = self.query_one("#quality", Select).value
+            mode = self.query_one("#mode", Select).value
+            text = (
+                ("Лучшее качество" if quality == "best" else str(quality) + "p")
+                + " · "
+                + str(self.query_one("#container", Select).value).upper()
+            )
+            text += " · " + {
+                "safe": "по одному файлу",
+                "fast": "параллельно",
+                "stream": "поток, если поддерживается",
+            }.get(mode, "")
+        elif kind == "torrent":
+            text = "Перед запуском покажем файлы, общий размер и правила раздачи."
+        else:
+            text = (
+                "Копирование: оригиналы останутся на месте."
+                if not self.query_one("#delete-original", Checkbox).value
+                else "Перемещение: оригиналы удалятся после проверки результата."
+            )
+        self.query_one("#download-summary", Static).update(Text(text))
+
+    @on(Select.Changed, "#source-kind")
+    def source_kind_changed(self, event):
+        if event.value != Select.BLANK:
+            if self.preparing:
+                self.cancel_preparation("Способ загрузки изменён. Проверьте источник и папку.")
+            self.results = []
+            self.analysis_source = None
+            self.query_one("#analysis", DataTable).clear()
+            self.query_one("#selection").display = False
+            if event.value != "upload":
+                self.query_one("#delete-original", Checkbox).value = False
+            self.refresh_source_ui()
+
+    @on(Select.Changed, "#quality, #container, #mode")
+    def option_changed(self):
+        self.refresh_download_summary()
+
+    @on(Checkbox.Changed, "#delete-original")
+    def move_changed(self):
+        self.refresh_download_summary()
+
+    def refresh_queue(self):
+        if not self.query("#health"):
+            return
+        db = Database()
+        jobs = db.jobs()
+        snapshot = [
+            (j["id"], j["state"], int(j["progress"] * 100), int(j["speed"]), int(j["eta"]), j["error"], j["priority"])
+            for j in jobs
+        ]
+        if snapshot != self.last_queue:
+            for selector, rows in (
+                ("#jobs", [j for j in jobs if j["state"] not in ("done", "cancelled")]),
+                ("#history-table", [j for j in jobs if j["state"] in ("done", "cancelled")]),
+            ):
+                table = self.query_one(selector, DataTable)
+                cursor = table.cursor_row
+                table.clear(columns=True)
+                if selector == "#jobs":
+                    table.add_column("Задание", width=24 if self.size.width < 85 else 40)
+                    table.add_columns("Состояние", "Готово")
+                    if self.size.width >= 85:
+                        table.add_columns("Скорость", "Осталось")
+                else:
+                    table.add_column("Задание", width=24 if self.size.width < 85 else 40)
+                    table.add_columns("Состояние", "Назначение")
+                for j in rows:
+                    if selector == "#jobs":
+                        percent = int(j["progress"] * 100)
+                        bar = "━" * (percent // 10) + "─" * (10 - percent // 10)
+                        cells = [
+                            Text(j["title"]),
+                            STATES[j["state"]],
+                            f"{percent}%" if self.size.width < 85 else f"{bar} {percent}%",
+                        ]
+                        if self.size.width >= 85:
+                            cells.extend(
+                                [
+                                    pretty_bytes(j["speed"]) + "/с" if j["speed"] else "—",
+                                    f"{int(j['eta'])} с" if j["eta"] > 0 else "—",
+                                ]
+                            )
+                        table.add_row(*cells, key=j["id"])
+                    else:
+                        table.add_row(Text(j["title"]), STATES[j["state"]], Text(j["dest"]), key=j["id"])
+                if table.row_count:
+                    table.move_cursor(row=min(cursor, table.row_count - 1))
+            self.last_queue = snapshot
+        free = shutil.disk_usage(HOME).free
+        active = sum(j["state"] not in ("done", "cancelled", "error", "paused") for j in jobs)
+        health = f"  SSD {pretty_bytes(free)} свободно     ·     В очереди {active}     ·     Резерв {config()['min_free_gib']} ГиБ"
+        if self.size.width < 85:
+            health = f"Свободно {pretty_bytes(free)} · Очередь {active} · Резерв {config()['min_free_gib']} ГиБ"
+        self.query_one("#health", Static).update(health)
+        self.refresh_job_summary()
+        pending = [
+            j
+            for j in jobs
+            if j["state"] not in ("done", "cancelled", "seeding")
+            and not (j["state"] == "paused" and j["kind"] == "torrent" and j["meta"].get("torrent_download_complete"))
+        ]
+        if self.worker_failure:
+            self.worker_status(self.worker_failure)
+        elif pending and pending[0]["state"] in ("waiting_network", "waiting_space", "waiting_disk", "error", "paused"):
+            self.worker_status(
+                "Очередь ждёт задания «"
+                + pending[0]["title"][:70]
+                + "». Нажмите «Продолжить» после исправления; «Отменить» пропустит задание."
+            )
+        elif pending:
+            self.worker_status("В надёжном режиме: скачать → отправить → проверить → очистить → следующий файл.")
+        else:
+            self.worker_status(
+                "Загрузки завершены. Раздача готовых торрентов, если включена, продолжается отдельно."
+                if any(j["state"] == "seeding" for j in jobs)
+                else "Добавьте ссылку, торрент или файл на вкладке «Добавить»."
+            )
+
+    @on(DataTable.RowHighlighted, "#jobs")
+    def job_highlighted(self):
+        self.refresh_job_summary()
+
+    def refresh_job_summary(self):
+        try:
+            job = self.selected_job()
+        except FlowError:
+            job = None
+        for name in ("pause", "resume", "details", "cancel", "up"):
+            button = self.query_one("#" + name, Button)
+            button.disabled = job is None
+            if job and name == "resume":
+                button.disabled = job["state"] not in (
+                    "paused",
+                    "error",
+                    "waiting_network",
+                    "waiting_space",
+                    "waiting_disk",
+                )
+            if job and name == "pause":
+                button.disabled = job["state"] == "paused"
+        text = "Очередь пуста. Новые задания появятся здесь после запуска."
+        if job:
+            text = job["title"] + " · " + destination_label(job["dest"])
+            if job["error"]:
+                text += "\n" + job["error"]
+            if job["state"] == "waiting_network":
+                text += f"\nАвтоматическая попытка через {max(0, int(job['next_try'] - time.time()))} с. Можно нажать «Продолжить» сейчас."
+        self.query_one("#job-summary", Static).update(Text(text))
+
+    def selected_job(self, history=False):
+        table = self.query_one("#history-table" if history else "#jobs", DataTable)
+        if not table.row_count:
+            raise FlowError("Выберите задание")
+        return Database().get(table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value)
+
+    @on(Button.Pressed)
+    async def button(self, event):
+        action = event.button.id
+        try:
+            if action in ("browse", "storage-browse"):
+                self.push_screen(
+                    DestinationPicker(self.query_one("#destination", Input).value), self.destination_chosen
+                )
+            elif action == "native-file":
+                self.native_file()
+            elif action == "native-source-folder":
+                self.native_source_folder()
+            elif action == "library-browse":
+                self.push_screen(Browser(self.query_one("#library-path", Input).value), self.library_chosen)
+            elif action == "torrent-choose":
+                table = self.query_one("#analysis", DataTable)
+                if table.row_count:
+                    self.pick_torrent(self.results[table.cursor_row])
+            elif action == "analyze":
+                self.analyze_sources()
+            elif action == "suggest-folder":
+                self.suggest_folder()
+            elif action == "formats":
+                self.formats()
+            elif action == "select-all":
+                for r in self.results:
+                    r["selected"] = True
+                self.fill_analysis()
+            elif action == "accept-matches":
+                rows = [r for r in self.results if r["selected"] and r["state"] == "uncertain" and r.get("file")]
+                if not rows:
+                    raise FlowError("Выберите строки с неподтверждёнными совпадениями")
+                self.push_screen(
+                    Confirm(
+                        "Подтвердить, что выбранные существующие файлы соответствуют видео источника?\nБудет сохранено ваше сопоставление; файлы не меняются."
+                    ),
+                    lambda yes: self.accept_matches(rows) if yes else None,
+                )
+            elif action == "enqueue":
+                self.start_download()
+            elif action == "stop-analysis":
+                self.cancel_preparation()
+            elif action in ("pause", "resume", "up", "cancel"):
+                j = self.selected_job()
+                Database().control(j["id"], action)
+                if action == "resume":
+                    self.start_worker()
+                self.refresh_queue()
+            elif action in ("details", "history-details"):
+                self.push_screen(Details(self.selected_job(action == "history-details")))
+            elif action == "forget":
+                j = self.selected_job(True)
+                self.push_screen(
+                    Confirm("Удалить только запись из истории? Файлы останутся."),
+                    lambda yes: self.forget(j["id"]) if yes else None,
+                )
+            elif action == "save-settings":
+                self.save_settings()
+            elif action == "doctor":
+                self.diagnostics()
+            elif action == "notify-test":
+                self.notification_test()
+            elif action == "start-worker":
+                self.start_worker()
+            elif action == "storage-refresh":
+                self.storage_refresh()
+            elif action == "watch":
+                self.watch()
+            elif action == "watch-stop":
+                from .services import stop_service
+
+                stop_service("watch")
+                self.notify("Flow Watch остановлен")
+            elif action == "import-library":
+                self.import_files()
+            elif action == "audit-library":
+                self.audit_files()
+            elif action == "check-playlist":
+                source = self.query_one("#saved-playlist", Select).value
+                if source == Select.BLANK:
+                    raise FlowError("Выберите плейлист")
+                self.query_one("#sources", TextArea).load_text(source)
+                self.query_one("#destination", Input).value = self.query_one("#library-path", Input).value
+                self.action_new()
+                self.analyze_sources()
+        except Exception as e:
+            self.notify(str(e), severity="error", timeout=8)
+
+    def picked(self, p):
+        if p:
+            volume_identity(p)
+            cfg = config()
+            recent = ([p] + [x for x in cfg["recent"] if x != p])[:12]
+            save_config({"destination": p, "recent": recent})
+            self.query_one("#destination", Input).value = p
+            self.query_one("#setting-destination", Input).value = p
+            choices = list(dict.fromkeys(cfg["favorites"] + recent))
+            self.query_one("#favorite", Select).set_options([(x, x) for x in choices])
+
+    def destination_chosen(self, choice):
+        if choice:
+            kind, start = choice
+            if kind == "local":
+                self.native_folder(start)
+            else:
+                self.push_screen(Browser(start), self.picked)
+
+    @work(thread=True, exclusive=True, group="native-folder")
+    def native_folder(self, start):
+        try:
+            selected = choose_folder(start)
+            if selected:
+                self.app.call_from_thread(self.picked, selected)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    @on(Input.Changed, "#destination")
+    def destination_changed(self, event):
+        if event.value != self.query_one("#destination", Input).value:
+            return
+        self.query_one("#destination-summary", Static).update(Text(destination_label(event.value)))
+        if event.value == self.analysis_destination:
+            return
+        if self.preparing:
+            self.cancel_preparation("Папка изменена. Нажмите «Начать загрузку».")
+        self.analysis_marker = uuid.uuid4().hex
+        if self.results:
+            self.results = []
+            self.query_one("#analysis", DataTable).clear()
+            self.query_one("#analysis-status", Static).update("Папка назначения изменена. Нажмите «Начать загрузку».")
+        self.query_one("#enqueue", Button).label = "Начать загрузку"
+        self.query_one("#enqueue", Button).disabled = False
+        self.refresh_source_ui()
+
+    @on(TextArea.Changed, "#sources")
+    def source_changed(self, event):
+        if event.text_area.text == self.analysis_source:
+            return
+        if self.preparing:
+            self.cancel_preparation("Ссылка изменена. Нажмите «Начать загрузку».")
+        self.results = []
+        self.analysis_source = None
+        self.query_one("#analysis", DataTable).clear()
+        self.query_one("#enqueue", Button).label = "Начать загрузку"
+        self.query_one("#enqueue", Button).disabled = False
+        first = event.text_area.text.strip().splitlines()[0] if event.text_area.text.strip() else ""
+        current = self.query_one("#source-kind", Select).value
+        inferred = None
+        if first.startswith("magnet:") or (first.lower().endswith(".torrent") and current != "upload"):
+            inferred = "torrent"
+        elif first.startswith(("/", "~/")):
+            inferred = "upload"
+        elif first.startswith(("https://", "http://")):
+            inferred = "link"
+        if inferred and inferred != current:
+            self.query_one("#source-kind", Select).value = inferred
+        self.query_one("#selection").display = False
+        self.refresh_source_ui()
+
+    @on(Select.Changed, "#favorite")
+    def favorite_changed(self, event):
+        if event.value != Select.BLANK:
+            self.query_one("#destination", Input).value = str(event.value)
+
+    @on(DataTable.RowSelected, "#analysis")
+    def table_selected(self, event):
+        self.toggle_selected()
+
+    def toggle_selected(self):
+        table = self.query_one("#analysis", DataTable)
+        if table.row_count:
+            i = table.cursor_row
+            self.results[i]["selected"] = not self.results[i]["selected"]
+            self.fill_analysis(i)
+
+    def fill_analysis(self, cursor=0):
+        table = self.query_one("#analysis", DataTable)
+        table.clear()
+        labels = {
+            "present": "Есть · ID/история",
+            "missing": "Отсутствует",
+            "uncertain": "Проверьте совпадение",
+            "corrupt": "Размер/хеш отличается",
+            "new": "Новое задание",
+            "unavailable": "Накопитель отсутствует · не проверено",
+        }
+        for i, r in enumerate(self.results):
+            table.add_row(
+                "●" if r["selected"] else "○",
+                Text(r["item"].get("title", "Без названия")),
+                labels[r["state"]],
+                Text(r.get("file", {}).get("Path", "") if r.get("file") else ""),
+                key=str(i),
+            )
+        if table.row_count:
+            table.move_cursor(row=min(cursor, table.row_count - 1))
+        counts = {k: sum(r["state"] == k for r in self.results) for k in ("present", "missing", "uncertain", "corrupt")}
+        selected = sum(r["selected"] for r in self.results)
+        self.query_one("#selection").display = bool(self.results)
+        self.query_one("#torrent-choose").display = any(r["kind"] == "torrent" for r in self.results)
+        for control in ("formats", "suggest-folder", "accept-matches"):
+            self.query_one("#" + control).display = any(r["kind"] == "video" for r in self.results)
+        self.query_one("#enqueue", Button).label = f"Скачать выбранное ({selected})"
+        self.query_one("#enqueue", Button).disabled = selected == 0
+        self.query_one("#analysis-status", Static).update(
+            f"Найдено {len(self.results)} · Выбрано {selected} · Уже есть {counts['present']} · Требуют проверки {counts['uncertain']}\nВыберите строки и нажмите «Скачать выбранное». Enter меняет выбор строки."
+        )
+
+    def analyze_sources(self, autostart=False):
+        if self.preparing:
+            return
+        raw = self.query_one("#sources", TextArea).text
+        if not raw.strip():
+            self.query_one("#analysis-status", Static).update("Сначала вставьте ссылку или выберите исходный файл.")
+            self.query_one("#sources", TextArea).focus()
+            return
+        try:
+            destination(self.query_one("#destination", Input).value)
+        except Exception as e:
+            self.query_one("#analysis-status", Static).update(Text(str(e)))
+            return
+        marker = uuid.uuid4().hex
+        self.analysis_marker = marker
+        self.analysis_cancel.set()
+        self.analysis_cancel = threading.Event()
+        self.analysis_destination = self.query_one("#destination", Input).value
+        self.analysis_source = raw
+        self.results = []
+        self.query_one("#analysis", DataTable).clear()
+        self.preparing = True
+        self.analysis_started = time.monotonic()
+        self.analysis_phase = "Получаем сведения об источнике…"
+        self.query_one("#enqueue", Button).label = "Подготовка…"
+        self.query_one("#enqueue", Button).disabled = True
+        self.query_one("#analyze", Button).disabled = True
+        self.query_one("#stop-analysis", Button).display = True
+        self.refresh_preparation()
+        self._analyze_sources(marker, raw, self.analysis_destination, autostart, self.analysis_cancel)
+
+    def refresh_preparation(self):
+        if self.preparing and self.query("#analysis-status"):
+            elapsed = int(time.monotonic() - self.analysis_started)
+            self.query_one("#analysis-status", Static).update(Text(f"{self.analysis_phase} · {elapsed} с"))
+
+    def analysis_step(self, marker, message):
+        if marker == self.analysis_marker and self.preparing:
+            self.analysis_phase = message
+            self.refresh_preparation()
+
+    def finish_preparation(self):
+        self.preparing = False
+        self.query_one("#enqueue", Button).disabled = False
+        self.query_one("#enqueue", Button).label = "Начать загрузку"
+        self.query_one("#analyze", Button).disabled = False
+        self.query_one("#stop-analysis", Button).display = False
+
+    def cancel_preparation(self, message="Подготовка отменена. Загрузка не запущена."):
+        self.analysis_cancel.set()
+        self.analysis_marker = uuid.uuid4().hex
+        self.results = []
+        self.analysis_source = None
+        self.finish_preparation()
+        self.query_one("#analysis-status", Static).update(Text(message))
+
+    def start_download(self):
+        if self.preparing:
+            return
+        if (
+            self.results
+            and self.analysis_source == self.query_one("#sources", TextArea).text
+            and self.analysis_destination == self.query_one("#destination", Input).value
+        ):
+            self.enqueue_confirmed()
+        else:
+            self.analyze_sources(autostart=True)
+
+    def enqueue_confirmed(self):
+        unreviewed = next(
+            (r for r in self.results if r["selected"] and r["kind"] == "torrent" and "selected_files" not in r["item"]),
+            None,
+        )
+        if unreviewed:
+            self.pick_torrent(unreviewed, launch=True)
+            return
+        if self.query_one("#delete-original", Checkbox).value and any(
+            r["selected"] and r["kind"] == "upload" for r in self.results
+        ):
+            self.push_screen(
+                Confirm("Удалить локальные оригиналы после проверки передачи? Удаление необратимо."),
+                lambda yes: self.enqueue() if yes else None,
+            )
+        else:
+            self.enqueue()
+
+    @work(thread=True, exclusive=True, group="analysis")
+    def _analyze_sources(self, marker, raw, raw_dest, autostart, cancel):
+        try:
+            sources = [s.strip() for s in raw.splitlines() if s.strip()]
+            dest = destination(raw_dest)
+            results = []
+            review = len(sources) > 1
+            for index, source in enumerate(sources, 1):
+                if cancel.is_set():
+                    return
+                self.app.call_from_thread(
+                    self.analysis_step, marker, f"Получаем сведения об источнике {index}/{len(sources)}…"
+                )
+                if self.upload_mode and Path(source).expanduser().exists():
+                    p = Path(source).expanduser().absolute()
+                    result = {"kind": "upload", "items": [{"id": str(p), "title": p.name, "webpage_url": str(p)}]}
+                else:
+                    result = analyze(source, cancel=cancel.is_set)
+                review = review or result.get("is_playlist", False) or result["kind"] == "torrent"
+                if result["kind"] == "torrent":
+                    from .torrent import inspect
+
+                    tid, info = inspect(source, cancel=cancel.is_set)
+                    result["items"][0].update(torrent_id=tid, title=info.get("name", "Торрент"), torrent_info=info)
+                    text = f"Торрент · {len(info.get('files', []))} файлов · {pretty_bytes(info.get('totalSize', 0))}. Перед запуском выберите нужные файлы."
+                    if cancel.is_set():
+                        return
+                    self.app.call_from_thread(self.query_one("#torrent-preview", Static).update, Text(text))
+                self.app.call_from_thread(
+                    self.analysis_step, marker, f"Найдено {len(result['items'])} · Проверяем файлы в папке назначения…"
+                )
+                rows = (
+                    compare_or_wait(result["items"], dest, cancel=cancel.is_set)
+                    if result["kind"] == "video"
+                    else [{"item": i, "state": "new", "selected": True, "file": None} for i in result["items"]]
+                )
+                for row in rows:
+                    row.update(kind=result["kind"], group=source)
+                results += rows
+            if cancel.is_set():
+                return
+            self.app.call_from_thread(self.analysis_complete, marker, results, autostart and not review, autostart)
+        except Exception as e:
+            if not cancel.is_set():
+                self.app.call_from_thread(self.analysis_failed, marker, str(e))
+
+    def analysis_complete(self, marker, results, autostart, requested_start=False):
+        if marker != self.analysis_marker:
+            return
+        self.finish_preparation()
+        self.results = results
+        self.fill_analysis()
+        if len(results) == 1 and results[0]["kind"] == "torrent":
+            self.pick_torrent(results[0], launch=requested_start)
+            return
+        if len(results) == 1:
+            ep = episode(results[0]["item"])
+            for key in ("series", "season", "episode"):
+                if ep.get(key) is not None:
+                    self.query_one("#" + key, Input).value = str(ep[key])
+        if autostart and len(results) == 1 and results[0]["selected"]:
+            self.enqueue_confirmed()
+            return
+        self.query_one("#selection", Collapsible).collapsed = False
+        self.query_one("#selection", Collapsible).scroll_visible()
+        count = sum(r["selected"] for r in results)
+        self.query_one("#enqueue", Button).label = f"Скачать выбранное ({count})"
+        if results and all(r["state"] == "present" for r in results):
+            self.query_one("#analysis-status", Static).update("Все найденные видео уже есть в выбранной папке.")
+
+    def pick_torrent(self, row, launch=False):
+        if row["kind"] != "torrent":
+            self.notify("Выберите строку торрента", severity="warning")
+            return
+        from .ui_torrent import TorrentPicker
+
+        item = row["item"]
+
+        def selected(choice):
+            if choice is None:
+                self.query_one("#analysis-status", Static).update(
+                    "Торрент не запущен. Выбор файлов можно открыть повторно."
+                )
+                return
+            item["selected_files"] = choice["indices"]
+            item["torrent_policy"] = choice["policy"]
+            row["selected"] = bool(choice["indices"])
+            self.fill_analysis()
+            self.query_one("#enqueue", Button).label = "Начать загрузку торрента"
+            self.query_one("#analysis-status", Static).update(
+                f"Выбрано файлов торрента: {len(choice['indices'])}. Назначение: "
+                + destination_label(self.analysis_destination)
+            )
+            if launch:
+                self.enqueue_confirmed()
+
+        self.push_screen(
+            TorrentPicker(
+                item["torrent_info"],
+                self.analysis_destination,
+                selected=item.get("selected_files"),
+                policy=item.get("torrent_policy"),
+                launch=launch,
+            ),
+            selected,
+        )
+
+    def analysis_failed(self, marker, error):
+        if marker != self.analysis_marker:
+            return
+        self.finish_preparation()
+        self.results = []
+        from .safety import redacted
+
+        error = redacted(error)
+        lowered = error.lower()
+        if any(x in lowered for x in ("clip was deleted", "video has been removed", "video is unavailable")):
+            error = "Источник сообщает, что видео удалено или недоступно. Проверьте ссылку на сайте."
+        elif any(x in lowered for x in ("login required", "sign in to confirm", "private video", "members-only")):
+            error = "Для этого видео требуется вход или разрешение на сайте. Проверьте доступ в браузере; для поддерживаемых источников можно указать ваш файл cookies в настройках."
+        elif any(x in lowered for x in ("invalid_grant", "token has been expired", "invalid credentials")):
+            error = "Нужно повторно подключить Google Drive. Откройте диагностику в настройках. Загрузка не началась."
+        self.query_one("#analysis-status", Static).update(Text("Не удалось подготовить загрузку: " + error))
+        self.notify("Загрузка не началась. Причина показана над кнопкой запуска.", severity="error")
+
+    @work(thread=True)
+    def accept_matches(self, rows):
+        try:
+            from .storage import stat_file
+
+            dest = destination(self.query_one("#destination", Input).value)
+            for r in rows:
+                path = join(dest, r["file"]["Path"])
+                actual = stat_file(path)
+                if not actual or actual["IsDir"] or actual["Size"] <= 0:
+                    raise FlowError("Файл исчез или пуст; сопоставление не сохранено")
+                Database().record(
+                    {**r["item"], "confirmed_by_user": True}, path, actual["Size"], actual.get("Hashes", {})
+                )
+                r["state"] = "present"
+                r["selected"] = False
+            self.app.call_from_thread(self.fill_analysis)
+            self.app.call_from_thread(self.notify, f"Подтверждено соответствий: {len(rows)}")
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    def enqueue(self):
+        selected = [r for r in self.results if r["selected"]]
+        if not selected:
+            self.query_one("#analysis-status", Static).update(
+                "Ничего не выбрано. Отметьте нужные строки в списке видео."
+            )
+            return
+        try:
+            dest = destination(self.query_one("#destination", Input).value)
+            opts = {
+                **config(),
+                "quality": self.query_one("#quality", Select).value,
+                "container": self.query_one("#container", Select).value,
+                "mode": self.query_one("#mode", Select).value,
+                "audio_only": self.query_one("#audio-only", Checkbox).value,
+                "metadata": self.query_one("#metadata", Checkbox).value,
+                "thumbnail": self.query_one("#thumbnail", Checkbox).value,
+                "audio_format": self.query_one("#audio-format", Select).value,
+                "format_id": self.query_one("#format-id", Input).value,
+                "audio_language": self.query_one("#audio-language", Input).value,
+                "subtitles": self.query_one("#subtitles", Input).value,
+                "delete_original": self.query_one("#delete-original", Checkbox).value,
+                "volume": planned_volume(dest),
+            }
+            for key in ("series", "season"):
+                if self.query_one("#" + key, Input).value:
+                    opts[key] = self.query_one("#" + key, Input).value
+            if len(selected) == 1:
+                if self.query_one("#episode", Input).value:
+                    opts["episode"] = self.query_one("#episode", Input).value
+                if self.query_one("#filename", Input).value:
+                    from .safety import filename
+
+                    opts["name"] = filename(self.query_one("#filename", Input).value)
+            groups = {r["group"]: uuid.uuid4().hex for r in selected}
+            db = Database()
+            active = {
+                (j["kind"], j["source"], j["dest"])
+                for j in db.jobs()
+                if j["state"] not in ("done", "cancelled", "error")
+            }
+            added = 0
+            for r in selected:
+                item = r["item"]
+                options = opts.copy()
+                source = item["webpage_url"]
+                if (r["kind"], source, dest) in active:
+                    continue
+                if r["kind"] == "torrent":
+                    raw = self.query_one("#torrent-indices", Input).value.strip()
+                    if raw:
+                        options["torrent_files"] = [int(x.strip()) for x in raw.split(",")]
+                    if "selected_files" in item:
+                        options["torrent_files"] = item["selected_files"]
+                        options["torrent_policy"] = item["torrent_policy"]
+                    if any(
+                        j["kind"] == "torrent"
+                        and j["meta"].get("torrent_id") == item.get("torrent_id")
+                        and j["state"] not in ("cancelled", "done")
+                        for j in db.jobs()
+                    ):
+                        raise FlowError("Этот торрент уже находится в очереди")
+                if r["kind"] == "upload":
+                    options["source_volume"] = volume_identity(source)
+                    if options["delete_original"] and synced(Path(source)):
+                        raise FlowError("Оригинал в синхронизируемой папке: выберите копирование")
+                if r["kind"] == "video":
+                    output_name(item, options)
+                db.add(
+                    r["kind"],
+                    source,
+                    item.get("title", source),
+                    dest,
+                    options,
+                    item,
+                    groups[r["group"]] if len(selected) > 1 else None,
+                )
+                added += 1
+                active.add((r["kind"], source, dest))
+            save_config({"destination": dest})
+            self.start_worker()
+            self.query_one("#tabs", TabbedContent).active = "queue"
+            self.refresh_queue()
+            self.results = []
+            self.query_one("#selection").display = False
+            self.analysis_source = None
+            self.query_one("#analysis", DataTable).clear()
+            self.query_one("#enqueue", Button).label = "Начать загрузку"
+            self.query_one("#analysis-status", Static).update("Задания переданы на вкладку «Очередь».")
+            self.notify(f"Добавлено заданий: {added}" if added else "Эти задания уже находятся в очереди")
+        except Exception as e:
+            self.query_one("#analysis-status", Static).update(Text("Не удалось добавить задание: " + str(e)))
+            self.notify(str(e), severity="error")
+
+    def suggest_folder(self):
+        if not self.results:
+            self.notify("Сначала проанализируйте источник", severity="warning")
+            return
+        item = self.results[0]["item"]
+        cfg = config()
+        ep = episode(item)
+        from .safety import filename
+
+        current = destination(self.query_one("#destination", Input).value)
+        proposed = None
+        if cfg["series_folders"] and ep.get("series") and ep.get("season"):
+            proposed = join(join(current, filename(ep["series"])), f"Сезон {int(ep['season']):02}")
+        elif cfg["playlist_folders"] and item.get("playlist_title"):
+            proposed = join(current, filename(item["playlist_title"]))
+        if proposed:
+            self.push_screen(
+                Confirm("Использовать предложенную папку?\n" + proposed),
+                lambda yes: self.picked(proposed) if yes else None,
+            )
+        else:
+            self.notify("Источник не сообщил достаточно данных о сериале или плейлисте")
+
+    def save_settings(self):
+        c = config()
+        try:
+            for key in SETTING_LABELS:
+                w = self.query_one("#setting-" + key)
+                if isinstance(c[key], bool):
+                    c[key] = w.value
+                elif isinstance(c[key], int):
+                    c[key] = int(w.value)
+                elif isinstance(c[key], float):
+                    c[key] = float(w.value)
+                else:
+                    c[key] = w.value
+            save_config(c)
+            for name, key in (
+                ("quality", "quality"),
+                ("container", "container"),
+                ("mode", "mode"),
+                ("audio-format", "audio_format"),
+            ):
+                self.query_one("#" + name, Select).value = str(c[key])
+            for name, key in (("audio-only", "audio_only"), ("metadata", "metadata"), ("thumbnail", "thumbnail")):
+                self.query_one("#" + name, Checkbox).value = c[key]
+            self.query_one("#destination", Input).value = str(c["destination"])
+            self.query_one("#library-path", Input).value = str(c["watch_root"])
+            self.query_one("#library-summary", Static).update(Text(destination_label(c["watch_root"])))
+            from .services import configure_autostart
+
+            configure_autostart(c["autostart"])
+            from .services import ensure_worker
+
+            if c["background"]:
+                ensure_worker()
+            self.notify("Настройки сохранены")
+        except Exception as e:
+            self.notify(str(e), severity="error")
+
+    def forget(self, jid):
+        Database().control(jid, "forget")
+        self.refresh_queue()
+
+    @work(thread=True)
+    def start_worker(self):
+        try:
+            from .services import ensure_worker
+
+            ensure_worker()
+            self.app.call_from_thread(
+                self.worker_status, "Обработчик работает. Состояние каждого задания показано в таблице."
+            )
+        except Exception as e:
+            self.app.call_from_thread(
+                self.worker_status,
+                "Обработчик не запустился: " + str(e) + " Задания сохранены; повторите запуск кнопкой «Продолжить».",
+            )
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    def worker_status(self, message):
+        if message.startswith("Обработчик не запустился"):
+            self.worker_failure = message
+        elif message.startswith("Обработчик работает"):
+            self.worker_failure = ""
+        if self.query("#queue-status"):
+            self.query_one("#queue-status", Static).update(Text(message))
+
+    @work(thread=True)
+    def diagnostics(self):
+        from .services import doctor
+
+        result = doctor()
+        text = "\n".join(("✓ " if ok else "! ") + name + " · " + detail for name, ok, detail in result)
+        self.app.call_from_thread(self.query_one("#diagnostics", Static).update, Text(text))
+
+    @work(thread=True)
+    def notification_test(self):
+        from .services import notify
+
+        notify("Flow", "Загрузки под контролем. Проверка уведомлений.", "test", 0)
+        self.app.call_from_thread(
+            self.notify, "Уведомление отправлено macOS; отображение зависит от разрешений и фокусирования"
+        )
+
+    @work(thread=True)
+    def watch(self):
+        try:
+            from .watch import start
+
+            start(self.query_one("#library-path", Input).value)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    @work(thread=True)
+    def storage_refresh(self):
+        try:
+            clouds = remotes()
+            disks = [str(p) for p in Path("/Volumes").iterdir() if p.is_mount()]
+            text = (
+                "Облака: "
+                + ", ".join(clouds)
+                + "\n\nНакопители: "
+                + ", ".join(disks)
+                + "\n\nИзбранное:\n"
+                + "\n".join(config()["favorites"])
+            )
+            self.app.call_from_thread(self.query_one("#storage-list", Static).update, Text(text))
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    @work(thread=True)
+    def native_file(self):
+        try:
+            path = choose_file(torrent=self.query_one("#source-kind", Select).value == "torrent")
+            if path:
+                self.app.call_from_thread(self.query_one("#sources", TextArea).load_text, path)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    @work(thread=True)
+    def native_source_folder(self):
+        try:
+            path = choose_folder(str(Path.home()), source=True)
+            if path:
+                self.app.call_from_thread(self.query_one("#sources", TextArea).load_text, path)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    def library_chosen(self, path):
+        if path:
+            if not remote(path):
+                self.notify("Для просмотра выберите папку Google Drive", severity="warning")
+                return
+            self.query_one("#library-path", Input).value = path
+            self.query_one("#library-summary", Static).update(Text(destination_label(path)))
+            self.query_one("#setting-watch_root", Input).value = path
+            save_config({"watch_root": path})
+
+    @work(thread=True)
+    def import_files(self):
+        try:
+            imported, uncertain = import_library(destination(self.query_one("#library-path", Input).value))
+            self.app.call_from_thread(
+                self.notify, f"Распознано ID: {imported}. Без надёжного ID: {uncertain}.", timeout=10
+            )
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    @work(thread=True)
+    def audit_files(self):
+        try:
+            rows = audit()
+            self.app.call_from_thread(self.fill_library, rows)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
+    def fill_library(self, rows):
+        table = self.query_one("#library-table", DataTable)
+        table.clear()
+        labels = {
+            "present": "Есть · размер/доступные хеши",
+            "missing": "Отсутствует",
+            "corrupt": "Повреждён или изменён",
+        }
+        for path, state in rows.items():
+            table.add_row(Text(path), Text(labels.get(state, state)))
+        self.notify(f"Проверено файлов: {len(rows)}")
+
+    @work(thread=True)
+    def formats(self):
+        try:
+            source = self.query_one("#sources", TextArea).text.splitlines()[0]
+            data = video_details(source)
+            rows = []
+            for f in data.get("formats", []):
+                rows.append(
+                    f"{f.get('format_id')} · {f.get('resolution', 'аудио')} · {f.get('ext')} · {f.get('vcodec')} / {f.get('acodec')} · {f.get('language', '')}"
+                )
+            message = (
+                "Доступные форматы\n\n"
+                + "\n".join(rows)
+                + "\n\nВыберите разрешение и контейнер в форме. MP4 сам по себе не гарантирует поддержку кодека проигрывателем."
+            )
+            self.app.call_from_thread(self.push_screen, Confirm(message))
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")

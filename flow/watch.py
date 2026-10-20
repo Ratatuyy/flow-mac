@@ -1,0 +1,498 @@
+from __future__ import annotations
+
+import hmac
+import json
+import mimetypes
+import re
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
+import webbrowser
+import signal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit, urlencode
+from .config import HOME, config, tool
+from .db import Database
+from .safety import FlowError, Lock, join, safe_relative
+from .storage import listing, stat_file
+from .cloud_errors import cloud_problem
+from . import __version__
+
+
+class MetadataCache:
+    def __init__(self):
+        self.values = {}
+        self.lock = threading.RLock()
+
+    def put(self, key, value):
+        with self.lock:
+            self.values[key] = (time.monotonic(), value)
+            while len(self.values) > 256:
+                self.values.pop(next(iter(self.values)))
+
+    def get(self, key, loader):
+        with self.lock:
+            cached = self.values.get(key)
+            if cached and time.monotonic() - cached[0] < 30:
+                return cached[1]
+            value = loader()
+            if value is not None:
+                self.put(key, value)
+            return value
+
+
+METADATA = MetadataCache()
+STREAM_ERRORS = MetadataCache()
+
+
+def folder_entries(path, *, refresh=False):
+    if refresh:
+        with METADATA.lock:
+            METADATA.values.pop(("list", path), None)
+
+    def load():
+        items = listing(path, cancel=lambda: False)
+        for f in items:
+            METADATA.put(("stat", join(path, f["Path"])), f)
+        return items
+
+    return METADATA.get(("list", path), load)
+
+
+def watch_positions(root, path=None, position=None):
+    """Positions belong to a library root; atomic writes avoid losing other tabs' updates."""
+    db = Database()
+    with db.connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT value FROM settings WHERE key='watch_positions_v2'").fetchone()
+        if row:
+            libraries = json.loads(row[0])
+        else:
+            old = c.execute("SELECT value FROM settings WHERE key='watch_positions'").fetchone()
+            libraries = {root: json.loads(old[0]) if old else {}}
+        values = libraries.setdefault(root, {})
+        if path is not None:
+            values.pop(path, None)
+            values[path] = position
+            while len(values) > 2000:
+                values.pop(next(iter(values)))
+        c.execute(
+            "INSERT OR REPLACE INTO settings VALUES('watch_positions_v2',?)",
+            (json.dumps(libraries, ensure_ascii=False),),
+        )
+        return dict(values)
+
+
+def external_player():
+    for name in ("IINA", "VLC"):
+        if any((base / (name + ".app")).is_dir() for base in (Path("/Applications"), Path.home() / "Applications")):
+            return name
+    return None
+
+
+def player_command(player, url, rel):
+    # Launch Services also delivers the URL to an already-running player.
+    return ["/usr/bin/open", "-a", player, url]
+
+
+def token():
+    db = Database()
+    value = db.setting("watch_token")
+    if not value:
+        value = secrets.token_urlsafe(32)
+        db.set_setting("watch_token", value)
+    return value
+
+
+def address():
+    return f"http://127.0.0.1:{config()['watch_port']}/?token={token()}"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "FlowWatch/1.0"
+    # Pipe reads can be small. Nagle + delayed ACK otherwise throttles loopback playback.
+    disable_nagle_algorithm = True
+
+    def log_message(self, *args):
+        # Never log signed URLs or the local access token.
+        return
+
+    def reply(self, code, data, ctype="application/json; charset=utf-8"):
+        payload = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if code == 503:
+            self.send_header("Retry-After", "60")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(payload)
+
+    def authorized(self):
+        parsed = urlsplit(self.path)
+        query = parse_qs(parsed.query)
+        host = self.headers.get("Host", "")
+        if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
+            self.reply(403, {"error": "Неверный адрес сервера"})
+            return None
+        provided = query.get("token", [""])[0]
+        if not hmac.compare_digest(provided, token()):
+            self.reply(403, {"error": "Откройте просмотр командой flow watch"})
+            return None
+        return parsed, query
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        auth = self.authorized()
+        if not auth:
+            return
+        parsed, q = auth
+        self.streaming_started = False
+        try:
+            if parsed.path == "/":
+                self.reply(200, Path(__file__).with_name("watch.html").read_bytes(), "text/html; charset=utf-8")
+            elif parsed.path == "/health":
+                self.reply(200, {"app": "flow-watch", "version": __version__})
+            elif parsed.path == "/api/list":
+                rel = safe_relative(q.get("path", [""])[0])
+                root = config()["watch_root"]
+                self.reply(
+                    200,
+                    {
+                        "root": root,
+                        "path": rel,
+                        "entries": folder_entries(join(root, rel) if rel else root, refresh=q.get("refresh") == ["1"]),
+                        "positions": watch_positions(root),
+                        "player": external_player(),
+                    },
+                )
+            elif parsed.path == "/media":
+                self.media(
+                    safe_relative(q.get("path", [""])[0]), prefill=(16 if q.get("prebuffer") == ["1"] else 1) * 1024**2
+                )
+            elif parsed.path == "/api/media-error":
+                rel = safe_relative(q.get("path", [""])[0])
+                key = join(config()["watch_root"], rel)
+                self.reply(200, {"problem": STREAM_ERRORS.get(key, lambda: None)})
+            elif parsed.path == "/hls.min.js":
+                self.reply(200, Path(__file__).with_name("hls.min.js").read_bytes(), "text/javascript; charset=utf-8")
+            elif parsed.path == "/browser-playlist":
+                session = self.server.browser.get(q.get("session", [""])[0])
+                self.reply(
+                    200, session.playlist(token(), float(q.get("start", ["0"])[0])), "application/vnd.apple.mpegurl"
+                )
+            elif parsed.path == "/browser-segment":
+                session = self.server.browser.get(q.get("session", [""])[0])
+                self.reply(200, session.segment(int(q.get("number", ["-1"])[0])), "video/mp2t")
+            elif parsed.path == "/api/browser-status":
+                session = self.server.browser.get(q.get("session", [""])[0])
+                self.reply(200, {"ready_seconds": session.ready_seconds(float(q.get("position", ["0"])[0]))})
+            else:
+                self.reply(404, {"error": "Страница не найдена"})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as e:
+            problem = cloud_problem(e)
+            if parsed.path == "/media":
+                try:
+                    rel = safe_relative(q.get("path", [""])[0])
+                    STREAM_ERRORS.put(join(config()["watch_root"], rel), problem)
+                except FlowError:
+                    pass
+            if self.streaming_started:
+                self.close_connection = True
+            else:
+                self.reply(503 if problem["code"] == "rate_limit" else 502, problem)
+
+    def do_POST(self):
+        auth = self.authorized()
+        if not auth:
+            return
+        parsed, q = auth
+        origin = self.headers.get("Origin", "")
+        if origin and origin not in (
+            f"http://127.0.0.1:{self.server.server_port}",
+            f"http://localhost:{self.server.server_port}",
+        ):
+            self.reply(403, {"error": "Чужой источник запроса"})
+            return
+        length = int(self.headers.get("Content-Length", 0))
+        if length > 4096:
+            self.reply(413, {"error": "Слишком большой запрос"})
+            return
+        try:
+            data = json.loads(self.rfile.read(length))
+            if parsed.path == "/api/position":
+                key = safe_relative(str(data["path"]))
+                position = max(0, min(float(data["position"]), 1e7))
+                watch_positions(config()["watch_root"], key, position)
+                self.reply(200, {"saved": True})
+            elif parsed.path == "/api/open-player":
+                rel = safe_relative(str(data["path"]))
+                if not rel:
+                    raise FlowError("Выберите видео")
+                player = external_player()
+                if not player:
+                    self.reply(409, {"error": "Установите IINA или VLC либо скопируйте адрес потока."})
+                    return
+                url = f"http://127.0.0.1:{self.server.server_port}/media?" + urlencode(
+                    {"path": rel, "token": token(), "prebuffer": "1"}
+                )
+                result = subprocess.run(player_command(player, url, rel), capture_output=True, timeout=10)
+                if result.returncode:
+                    self.reply(502, {"error": "Плеер не открылся. Скопируйте адрес потока и откройте его в плеере."})
+                else:
+                    self.reply(200, {"opened": player})
+            elif parsed.path == "/api/browser-start":
+                rel = safe_relative(str(data["path"]))
+                if not rel:
+                    raise FlowError("Выберите видео")
+                root = config()["watch_root"]
+                url = f"http://127.0.0.1:{self.server.server_port}/media?" + urlencode({"path": rel, "token": token()})
+                session = self.server.browser.start(root, rel, url)
+                if session is None:
+                    self.reply(200, {"mode": "direct"})
+                else:
+                    self.reply(200, {"mode": "hls", "session": session.id, **session.metadata})
+            elif parsed.path == "/api/browser-stop":
+                self.server.browser.stop(str(data.get("session", "")))
+                self.reply(200, {"stopped": True})
+            else:
+                self.reply(404, {"error": "Не найдено"})
+        except (ValueError, KeyError, TypeError, FlowError, subprocess.TimeoutExpired):
+            self.reply(400, {"error": "Не удалось подготовить просмотр. Повторите или откройте оригинал в IINA."})
+
+    def media(self, rel, *, prefill=1024**2):
+        if not rel:
+            raise FlowError("Выберите файл")
+        path = join(config()["watch_root"], rel)
+        info = METADATA.get(("stat", path), lambda: stat_file(path))
+        if not info or info.get("IsDir"):
+            problem = {
+                "code": "not_found",
+                "error": "Видео не найдено. Обновите список папки и повторите.",
+                "retry": True,
+            }
+            STREAM_ERRORS.put(path, problem)
+            self.reply(404, problem)
+            return
+        size = info["Size"]
+        if size <= 0:
+            self.reply(404, {"error": "Файл пуст"})
+            return
+        start = 0
+        end = size - 1
+        range_header = self.headers.get("Range")
+        if range_header:
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+            if not m or not any(m.groups()):
+                self.reply(416, {"error": "Неверный диапазон"})
+                return
+            if not m[1]:
+                start = max(0, size - int(m[2]))
+            else:
+                start = int(m[1])
+                end = min(size - 1, int(m[2])) if m[2] else size - 1
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+        count = end - start + 1
+
+        def headers():
+            self.streaming_started = True
+            self.send_response(206 if range_header else 200)
+            self.send_header("Content-Type", mimetypes.guess_type(rel)[0] or "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(count))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if range_header:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+
+        if self.command == "HEAD":
+            headers()
+            return
+        if count >= 8 * 1024**2:
+            from .streaming import ParallelCloudStream
+
+            def range_command(offset, length):
+                return [
+                    tool("rclone"),
+                    "cat",
+                    path,
+                    "--offset",
+                    str(start + offset),
+                    "--count",
+                    str(length),
+                    "--buffer-size",
+                    "1M",
+                    "--retries",
+                    "1",
+                    "--low-level-retries",
+                    "2",
+                    "--contimeout",
+                    "10s",
+                    "--timeout",
+                    "30s",
+                ]
+
+            reader = ParallelCloudStream(range_command, count, prefill=prefill)
+            active = getattr(self.server, "active_streams", set())
+            active.add(reader)
+            stream = iter(reader)
+            try:
+                for block in stream:
+                    if not self.streaming_started:
+                        STREAM_ERRORS.put(path, None)
+                        headers()
+                    self.wfile.write(block)
+            finally:
+                stream.close()
+                active.discard(reader)
+            return
+        with tempfile.TemporaryFile() as errors:
+
+            def open_source(offset):
+                errors.seek(0)
+                errors.truncate()
+                return subprocess.Popen(
+                    [
+                        tool("rclone"),
+                        "cat",
+                        path,
+                        "--offset",
+                        str(start + offset),
+                        "--count",
+                        str(count - offset),
+                        "--buffer-size",
+                        "1M",
+                        "--retries",
+                        "1",
+                        "--low-level-retries",
+                        "2",
+                        "--contimeout",
+                        "10s",
+                        "--timeout",
+                        "5m",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=errors,
+                    start_new_session=True,
+                )
+
+            p = open_source(0)
+
+            def read_errors():
+                errors.seek(0)
+                return errors.read(8192).decode(errors="replace")
+
+            from .streaming import BufferedCloudStream
+
+            reader = BufferedCloudStream(p, count, read_errors, prefill=prefill, restart=open_source)
+            active = getattr(self.server, "active_streams", set())
+            active.add(reader)
+            try:
+                for block in reader:
+                    if not self.streaming_started:
+                        STREAM_ERRORS.put(path, None)
+                        headers()
+                    self.wfile.write(block)
+            finally:
+                from .process import terminate
+
+                terminate(p)
+                p.stdout.close()
+                active.discard(reader)
+
+
+class WatchServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, handler=Handler):
+        from .browser_stream import BrowserStreams
+
+        super().__init__(address, handler)
+        self.browser = BrowserStreams()
+        self.active_streams = set()
+        self.last_expire = 0
+
+    def service_actions(self):
+        if time.monotonic() - self.last_expire > 15:
+            self.browser.expire()
+            self.last_expire = time.monotonic()
+
+    def server_close(self):
+        self.browser.close()
+        for reader in list(self.active_streams):
+            reader.cancel()
+        super().server_close()
+
+
+def serve():
+    Database()
+    with Lock(HOME / "watch.lock"):
+        from .browser_stream import ROOT
+        import shutil
+
+        if ROOT.is_symlink():
+            raise FlowError("Небезопасная папка кэша просмотра")
+        ROOT.mkdir(mode=0o700, exist_ok=True)
+        for path in ROOT.iterdir():
+            if re.fullmatch(r"[0-9a-f]{32}", path.name) and path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+        server = WatchServer(("127.0.0.1", int(config()["watch_port"])))
+
+        def stop(*_):
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        try:
+            server.serve_forever()
+        finally:
+            server.server_close()
+
+
+def start(root=None, open_browser=True):
+    from .config import save_config
+    from .services import install_service
+
+    if root:
+        from .safety import destination, remote
+
+        if not remote(destination(root)):
+            raise FlowError("Для просмотра выберите облачное расположение rclone")
+        save_config({"watch_root": destination(root)})
+    import httpx
+
+    endpoint = address()
+    health = endpoint.replace("/?", "/health?")
+    try:
+        response = httpx.get(health, timeout=2, trust_env=False)
+        if response.status_code != 200 or response.json().get("app") != "flow-watch":
+            raise FlowError("Порт просмотра занят другим приложением")
+    except httpx.RequestError:
+        install_service("watch")
+        for _ in range(40):
+            time.sleep(0.25)
+            try:
+                if httpx.get(health, timeout=1, trust_env=False).status_code == 200:
+                    break
+            except httpx.RequestError:
+                continue
+        else:
+            raise FlowError("Не удалось запустить Flow Watch; смотрите диагностику")
+    if open_browser:
+        webbrowser.open(endpoint)
+    return endpoint

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>Flow Watch</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#e9ebe6;background:#151815;--panel:#202620;--line:#394339;--accent:#bbdf95;--muted:#aab5a6}*{box-sizing:border-box}body{margin:0}main{max-width:1100px;margin:auto;padding:36px 28px}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:24px;gap:16px}h1{font-size:28px;font-weight:650;letter-spacing:-1px;margin:0}.tag{font-size:11px;letter-spacing:2px;color:var(--accent)}p{color:var(--muted);line-height:1.6}button,a,input{font:inherit}button,input{background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:10px;padding:11px 14px}button{cursor:pointer}button:hover{border-color:var(--accent)}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:#172011}nav,.actions{display:flex;gap:10px;align-items:center;margin:20px 0;flex-wrap:wrap}#crumb{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1}#crumb button{padding:7px 10px}#search{width:100%;margin:0 0 8px}#items{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}#items button{text-align:left;min-height:90px;overflow-wrap:anywhere}#items button.active{border-color:var(--accent)}small{display:block;color:var(--muted);margin-top:8px}.error{color:#f2b3a6}video{width:100%;max-height:62vh;background:#080a08;border-radius:12px}#player{margin:20px 0 32px;padding:20px;background:var(--panel);border:1px solid var(--line);border-radius:14px}#title{overflow-wrap:anywhere;margin-top:0;font-size:20px}a{color:var(--accent)}[hidden]{display:none!important}footer{border-top:1px solid var(--line);margin-top:32px;padding-top:20px;font-size:13px;color:var(--muted)}#message,#play-status{min-height:24px}#play-status{margin:10px 0}@media(max-width:600px){main{padding:22px 16px}header{align-items:start}header>span{font-size:12px}#player{padding:12px}.actions button{flex:1}#items{grid-template-columns:1fr}}@media(prefers-color-scheme:light){:root{color:#253022;background:#f5f6f0;--panel:#fff;--line:#c8d1c0;--accent:#4d722d;--muted:#56664e}.primary{color:white}.error{color:#a73721}}
+</style>
+<main><header><div><div class="tag">ВАША ОБЛАЧНАЯ МЕДИАТЕКА</div><h1>Flow <span style="font-weight:350">Watch</span></h1></div><span style="color:var(--muted)">Только на этом Mac</span></header>
+<nav aria-label="Папка медиатеки"><button id="up">↑ Назад</button><div id="crumb"></div><button id="refresh">Обновить</button></nav>
+<section id="player" aria-label="Воспроизведение" hidden><h2 id="title"></h2><video id="video" controls preload="metadata" playsinline></video><p id="play-status" role="status" aria-live="polite"></p><p id="codec" hidden class="error" role="alert"></p><div class="actions"><button id="retry-play" hidden>Повторить</button><button id="play-browser" class="primary" disabled>Подготовка…</button><button id="open-player">Открыть в IINA / VLC</button><button id="copy">Скопировать адрес</button><button id="close-player">Закрыть видео</button></div><div class="actions"><button id="previous">← Предыдущее</button><button id="next">Следующее →</button></div></section>
+<label for="search" style="display:block;margin-bottom:8px">Найти в этой папке</label><input type="search" id="search" placeholder="Название видео или папки…" autocomplete="off"><p id="message" role="status" aria-live="polite"></p><section id="items" aria-label="Видео и папки"></section>
+<footer>IINA читает оригинал с подгрузкой в памяти. Для браузера Flow подготавливает совместимые фрагменты до 1080p и небольшой временный кэш, который удаляется после закрытия просмотра. Вся медиатека на Mac не скачивается. Адрес потока содержит локальный ключ доступа — не передавайте его другим людям.</footer></main>
+<script>
+const token = new URLSearchParams(location.search).get('token');
+let folder = '', playing = '', mediaURL = '', positions = {}, entries = [], playlist = [], loadVersion = 0, playerName = null, saved = 0, positionReady = false, hls = null, browserSession = '', playVersion = 0, hlsScriptPromise = null, serverReadySeconds = 0, loadTimer = null;
+const $ = id => document.getElementById(id);
+function endpoint(path, args = {}) { return path + '?' + new URLSearchParams({...args, token}); }
+function size(n) { for (const u of ['Б','КиБ','МиБ','ГиБ','ТиБ']) { if (n < 1024) return n.toFixed(1) + ' ' + u; n /= 1024; } }
+function time(n) { return Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'); }
+function full(name) { return [folder,name].filter(Boolean).join('/'); }
+function render() {
+  const term = $('search').value.trim().toLocaleLowerCase('ru');
+  const shown = entries.filter(f => f.Name.toLocaleLowerCase('ru').includes(term));
+  $('items').replaceChildren();
+  for (const f of shown) {
+    const b = document.createElement('button'), path = full(f.Name);
+    b.classList.toggle('active', path === playing);
+    b.textContent = (f.IsDir ? '▱  ' : '▷  ') + f.Name;
+    const small = document.createElement('small');
+    small.textContent = f.IsDir ? 'Папка · открыть' : size(f.Size) + (positions[path] > 5 ? ' · продолжить с ' + time(positions[path]) : ' · смотреть');
+    b.append(small);
+    b.onclick = () => f.IsDir ? load(path) : play(path,f.Name);
+    $('items').append(b);
+  }
+  $('message').className = '';
+  $('message').textContent = entries.length ? (shown.length ? `Показано ${shown.length} из ${entries.length} · видео открывается кнопкой ▷` : 'Совпадений нет. Измените поиск.') : 'В этой папке пока нет видео или аудио.';
+}
+async function load(path = '', refresh = false) {
+  const current = ++loadVersion;
+  $('message').className = ''; $('message').textContent = 'Открываем облачную папку…';
+  $('items').replaceChildren(); $('refresh').disabled = true; $('search').disabled = true;
+  try {
+    const r = await fetch(endpoint('/api/list', {path, refresh:refresh?'1':'0'}));
+    const d = await r.json();
+    if (current !== loadVersion) return;
+    if (!r.ok) throw Error(d.error || 'Нет ответа от облака');
+    folder = path; positions = d.positions; playerName = d.player;
+    $('open-player').textContent = playerName ? 'Открыть в ' + playerName : 'Открыть в IINA / VLC';
+    $('search').value = ''; $('up').disabled = !folder;
+    $('crumb').replaceChildren();
+    const labels = [(d.root.split(':').slice(1).join(':') || 'Мой диск'),...path.split('/').filter(Boolean)];
+    labels.forEach((label,i) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => load(path.split('/').slice(0,i).join('/')); if(i === labels.length-1) b.setAttribute('aria-current','page'); $('crumb').append(b); });
+    entries = d.entries.filter(f => f.IsDir || /\.(mp4|mkv|webm|mov|m4v|avi|ts|mpeg|mpg|m4a|mp3|opus|flac|ogg)$/i.test(f.Name)).sort((a,b) => Number(b.IsDir)-Number(a.IsDir) || a.Name.localeCompare(b.Name,'ru',{numeric:true}));
+    render();
+  } catch (e) {
+    if (current !== loadVersion) return;
+    $('message').textContent = 'Не удалось открыть папку: ' + e.message + ' Нажмите «Обновить», чтобы повторить.';
+    $('message').className = 'error';
+  } finally { if (current === loadVersion) { $('refresh').disabled = false; $('search').disabled = false; } }
+}
+async function playbackError(path, code) {
+  let problem;
+  try { const r = await fetch(endpoint('/api/media-error', {path})); if (r.ok) problem = (await r.json()).problem; } catch (_) {}
+  if (playing !== path) return;
+  $('play-status').textContent = '';
+  $('codec').textContent = problem ? problem.error : code === 2 ? 'Соединение прервалось. Нажмите «Повторить».' : browserSession ? 'Не удалось получить совместимый фрагмент. Повторите открытие или используйте IINA.' : code === 3 || code === 4 ? 'Браузер не смог воспроизвести этот формат. Откройте видео в IINA / VLC или повторите попытку.' : 'Не удалось открыть видео. Проверьте соединение и повторите.';
+  $('codec').hidden = false; $('retry-play').hidden = false;
+}
+function savePosition() {
+  if (!positionReady || !playing || $('video').seeking || !Number.isFinite($('video').currentTime)) return;
+  const position = $('video').currentTime;
+  positions[playing] = position;
+  fetch(endpoint('/api/position'), {method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({path:playing,position})}).catch(() => {});
+}
+function releaseBrowser() {
+  if(loadTimer) {clearInterval(loadTimer);loadTimer=null;}
+  serverReadySeconds = 0;
+  if (hls) { hls.destroy(); hls = null; }
+  if (browserSession) {
+    const session = browserSession; browserSession = '';
+    return fetch(endpoint('/api/browser-stop'),{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({session})}).catch(()=>{});
+  }
+}
+function ensureHls() {
+  if (!hlsScriptPromise) hlsScriptPromise = new Promise((resolve,reject) => {
+    const script = document.createElement('script'); script.src = endpoint('/hls.min.js');
+    script.onload = resolve; script.onerror = () => reject(Error('Не удалось загрузить плеер. Обновите страницу.'));
+    document.head.append(script);
+  });
+  return hlsScriptPromise;
+}
+function bufferedSeconds() {
+  const video = $('video');
+  for (let i=0;i<video.buffered.length;i++) if(video.buffered.start(i)<=video.currentTime+.2 && video.buffered.end(i)>video.currentTime) return browserSession ? Math.min(serverReadySeconds,video.buffered.end(i)-video.currentTime) : video.buffered.end(i)-video.currentTime;
+  return 0;
+}
+function showBuffer() {
+  const video = $('video'), seconds = bufferedSeconds();
+  if (!positionReady || video.hidden || !playing) return;
+  const target = Math.max(.1, Math.min(30, video.duration-video.currentTime-.1));
+  $('play-browser').disabled = seconds < target;
+  $('play-browser').textContent = seconds < target ? 'Готовим запас…' : 'Смотреть в браузере';
+  if (video.paused) $('play-status').textContent = seconds < target ? 'Готовим запас перед просмотром: '+Math.floor(seconds)+' из '+Math.ceil(target)+' с…' : 'Готово · подготовлено вперёд: '+Math.floor(seconds)+' с';
+  else $('play-status').textContent = 'Подготовлено вперёд: '+Math.floor(seconds)+' с'+(browserSession?' · совместимый режим, до 1080p':'');
+  if (!$('play-browser').disabled) video.controls = true;
+}
+async function play(path, name) {
+  savePosition(); const stopping=releaseBrowser();
+  const current = ++playVersion;
+  positionReady = false;
+  const video = $('video'); video.pause(); video.hidden = true;
+  video.removeAttribute('src'); video.load();
+  if (!playlist.some(f => f.path === path)) playlist = entries.filter(f => !f.IsDir).map(f => ({path:full(f.Name),name:f.Name}));
+  playing = path; saved = 0; mediaURL = location.origin + endpoint('/media', {path});
+  $('player').hidden = false; $('play-browser').hidden=false; $('play-browser').disabled=true; $('play-browser').textContent='Подготовка…'; video.controls=false; $('title').textContent = name; $('codec').hidden = true; $('retry-play').hidden = true;
+  $('play-status').textContent = 'Подготавливаем видео и запас для просмотра…';
+  const started = Date.now();
+  const timer = setInterval(()=>{if(current===playVersion && !positionReady) $('play-status').textContent='Подготавливаем видео для браузера… '+Math.floor((Date.now()-started)/1000)+' с. Оригинал также можно открыть в IINA.';},1000);
+  loadTimer=timer;
+  video.onloadedmetadata = () => {
+    if(current!==playVersion) return;
+    clearInterval(timer);
+    const position = positions[path] || 0;
+    if (!hls && position > 0 && position < video.duration-5) video.currentTime = position;
+    video.hidden = false; $('codec').hidden = true; $('retry-play').hidden = true; positionReady = true; showBuffer();
+  };
+  video.onprogress = showBuffer;
+  video.oncanplay = showBuffer;
+  video.onplay = () => { $('play-browser').hidden=true; showBuffer(); };
+  video.onseeking = () => { serverReadySeconds=0; $('play-status').textContent='Подготавливаем выбранное место…'; };
+  video.onwaiting = () => { $('play-status').textContent='Подгружаем следующие фрагменты из облака…'; };
+  video.onplaying = showBuffer;
+  video.onerror = () => {if(current===playVersion && video.getAttribute('src')) playbackError(path,video.error?.code);};
+  const index = playlist.findIndex(f => f.path === playing);
+  $('previous').disabled = index <= 0; $('next').disabled = index < 0 || index >= playlist.length-1;
+  render(); $('player').scrollIntoView({behavior:'smooth'});
+  try {
+    await stopping;
+    if(current!==playVersion) return;
+    const response = await fetch(endpoint('/api/browser-start'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path})});
+    const data = await response.json();
+    if(current!==playVersion) {
+      if(data.session) fetch(endpoint('/api/browser-stop'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session:data.session})}).catch(()=>{});
+      return;
+    }
+    if(!response.ok) throw Error(data.error || 'Не удалось подготовить видео');
+    if(data.mode==='direct') {video.src=mediaURL;return;}
+    browserSession=data.session;
+    const position=(positions[path]||0)<data.duration-5?(positions[path]||0):0;
+    const source=endpoint('/browser-playlist',{session:browserSession,start:position});
+    await ensureHls();
+    if(current!==playVersion) return;
+    if(Hls.isSupported()) {
+      hls=new Hls({startPosition:position,maxBufferLength:45,maxMaxBufferLength:60,maxBufferSize:48*1024*1024,backBufferLength:18,fragLoadingTimeOut:110000,manifestLoadingTimeOut:45000});
+      hls.on(Hls.Events.ERROR,(_event,detail)=>{
+        if(detail.fatal && current===playVersion) {
+          clearInterval(timer);
+          $('codec').textContent='Не удалось получить следующий фрагмент. Повторите открытие или используйте IINA.';
+          $('codec').hidden=false; $('retry-play').hidden=false;
+        }
+      });
+      hls.loadSource(source); hls.attachMedia(video);
+    } else if(video.canPlayType('application/vnd.apple.mpegurl')) video.src=source;
+    else throw Error('Этот браузер не поддерживает потоковый плеер. Откройте видео в IINA.');
+  } catch(error) {
+    clearInterval(timer);
+    if(current!==playVersion) return;
+    $('codec').textContent=error.message; $('codec').hidden=false; $('retry-play').hidden=false;
+    $('play-status').textContent='';
+  } finally { if(positionReady || current!==playVersion) clearInterval(timer); }
+}
+function adjacent(offset) { const i = playlist.findIndex(f => f.path === playing), next = playlist[i+offset]; if(next) play(next.path,next.name); }
+$('previous').onclick = () => adjacent(-1); $('next').onclick = () => adjacent(1);
+$('play-browser').onclick = () => $('video').play().catch(()=>{ $('play-status').textContent='Нажмите ▶ в самом видео для начала просмотра.'; $('video').controls=true; });
+$('video').ontimeupdate = () => { if (Date.now()-saved >= 10000) { saved = Date.now(); savePosition(); } };
+$('video').onpause = () => { savePosition(); showBuffer(); };
+setInterval(async()=>{
+  const session=browserSession; if(!session || !playing) return;
+  try { const response=await fetch(endpoint('/api/browser-status',{session,position:$('video').currentTime}));
+    if(response.ok && session===browserSession) {serverReadySeconds=(await response.json()).ready_seconds;showBuffer();}
+  } catch(_) {}
+},2500); window.addEventListener('pagehide',()=>{savePosition();releaseBrowser();});
+$('video').onended = () => { savePosition(); $('play-status').textContent = 'Видео закончилось. Следующее можно открыть кнопкой ниже.'; };
+$('close-player').onclick = () => { savePosition(); ++playVersion; releaseBrowser(); positionReady = false; playing = ''; $('video').pause(); $('video').removeAttribute('src'); $('video').load(); $('player').hidden = true; render(); };
+$('retry-play').onclick = () => play(playing,$('title').textContent);
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText(mediaURL); $('play-status').textContent = 'Адрес скопирован. Вставьте его в сетевой поток плеера.'; } catch (_) { $('play-status').textContent = 'Браузер запретил копирование. Разрешите доступ к буферу обмена.'; } };
+$('open-player').onclick = async () => {
+  try {
+    const r = await fetch(endpoint('/api/open-player'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:playing})});
+    const d = await r.json(); if(!r.ok) throw Error(d.error);
+    savePosition(); ++playVersion; releaseBrowser(); positionReady=false; $('video').pause(); $('video').removeAttribute('src'); $('video').load(); $('video').hidden=true; $('play-browser').hidden=true; $('play-status').textContent = 'Видео открыто в ' + d.opened + '. Браузер можно оставить открытым.';
+  } catch(e) { $('play-status').textContent = e.message; }
+};
+$('search').oninput = render; $('up').onclick = () => load(folder.split('/').slice(0,-1).join('/')); $('refresh').onclick = () => load(folder,true);
+load();
+</script></html>

@@ -1,0 +1,32 @@
+"""Validate release version references and browser JS without reading runtime state."""
+
+import ast
+import re
+import subprocess
+import tempfile
+import tomllib
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+assert re.fullmatch(r"\d+\.\d+\.\d+", version), "Use MAJOR.MINOR.PATCH"
+module = ast.parse((root / "flow/__init__.py").read_text())
+runtime = next(
+    ast.literal_eval(node.value)
+    for node in module.body
+    if isinstance(node, ast.Assign)
+    and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
+)
+assert runtime == version, "Runtime and package versions differ"
+for name in ("README.md", "flow/help.md", "ИНСТРУКЦИЯ.md"):
+    assert version in (root / name).read_text().splitlines()[0], f"Stale version in {name}"
+assert f"## {version} —" in (root / "CHANGELOG.md").read_text(), "Missing release changelog"
+html = (root / "flow/watch.html").read_text()
+scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S | re.I)
+assert scripts, "No browser script found"
+with tempfile.TemporaryDirectory(prefix="flow-js-check-") as directory:
+    for index, script in enumerate(scripts):
+        path = Path(directory) / f"script-{index}.js"
+        path.write_text(script)
+        subprocess.run(["node", "--check", str(path)], check=True)
+print(f"Version {version} and browser JavaScript verified")

@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+import httpx
+from .config import tool
+from .process import monitored, run, terminate, cookie_options
+from .safety import FlowError, filename, remote, url
+from .storage import stat_file
+
+
+def video(source, stage, options, guard, progress):
+    ready = stage / "output.json"
+    if ready.exists():
+        p = stage / json.loads(ready.read_text())["name"]
+        if p.is_file() and p.stat().st_size:
+            return p
+    quality = options.get("quality", "best")
+    cap = "" if quality == "best" else f"[height<=?{int(quality)}]"
+    language = options.get("audio_language", "").strip()
+    if language and not re.fullmatch(r"[A-Za-z0-9_-]+", language):
+        raise FlowError("Неверный код языка аудиодорожки")
+    audio = f"[language^={language}]" if language else ""
+    fmt = f"bv*{cap}+ba{audio}/b{cap}" if language else f"bv*{cap}+ba/b{cap}"
+    args = [
+        tool("yt-dlp"),
+        "--ignore-config",
+        "--no-playlist",
+        "--newline",
+        "--progress",
+        "--no-colors",
+        "--continue",
+        "--socket-timeout",
+        "20",
+        "--retries",
+        "2",
+        "--fragment-retries",
+        "2",
+        "--concurrent-fragments",
+        "1" if options.get("rate_limit") else "4",
+        "--paths",
+        str(stage),
+        "-o",
+        "media.%(ext)s",
+        "--print-to-file",
+        "after_move:filepath",
+        str(stage / "result.txt"),
+        "--progress-template",
+        "download:FLOW:%(progress)j",
+        "--format",
+        options.get("format_id") or ("ba/b" if options.get("audio_only") else fmt),
+    ]
+    if options.get("audio_only"):
+        args += ["--extract-audio", "--audio-format", options.get("audio_format", "m4a")]
+    else:
+        args += [
+            "--merge-output-format",
+            options.get("container", "mkv"),
+            "--remux-video",
+            options.get("container", "mkv"),
+        ]
+    if options.get("subtitles"):
+        args += ["--write-subs", "--sub-langs", options["subtitles"], "--embed-subs"]
+    if options.get("metadata", True):
+        args += ["--embed-metadata", "--write-info-json"]
+    if options.get("thumbnail"):
+        args += ["--embed-thumbnail", "--write-thumbnail"]
+    if options.get("rate_limit"):
+        args += ["--limit-rate", str(options["rate_limit"])]
+    args += ["--", url(source)]
+
+    def on_line(line):
+        if line.startswith("FLOW:"):
+            try:
+                d = json.loads(line[5:])
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                progress(
+                    d.get("downloaded_bytes", 0) / total if total else 0,
+                    d.get("speed") or 0,
+                    d.get("eta") or 0,
+                    "processing" if d.get("status") == "finished" else "downloading",
+                )
+            except (ValueError, TypeError):
+                return
+
+    with cookie_options(options.get("cookie_file", "")) as cookie_args:
+        args[-2:-2] = cookie_args
+        monitored(args, guard, on_line)
+    candidates = [
+        p
+        for p in stage.iterdir()
+        if p.is_file()
+        and p.suffix.lower() in (".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".ogg", ".mov")
+    ]
+    if not candidates:
+        raise FlowError("Загрузчик не создал готовый медиафайл")
+    media = max(candidates, key=lambda p: p.stat().st_size)
+    probe = subprocess.run(
+        [tool("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "json", str(media)],
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode:
+        raise FlowError("ffprobe не смог прочитать загруженный файл; он сохранён для проверки")
+    ready.write_text(json.dumps({"name": media.name}))
+    return media
+
+
+def direct(source, stage, options, guard, progress):
+    source = url(source)
+    name = filename(Path(urlsplit(source).path).name or "download")
+    target = stage / name
+    marker = stage / "direct-ready"
+    if target.exists() and marker.exists():
+        return target
+    part = stage / (name + ".part")
+    offset = part.stat().st_size if part.exists() else 0
+    resume = stage / "resume.json"
+    previous = json.loads(resume.read_text()) if resume.exists() else {}
+    validator = previous.get("etag") or previous.get("modified")
+    if not validator:
+        offset = 0
+    headers = (
+        {"Range": f"bytes={offset}-", "If-Range": validator, "Accept-Encoding": "identity"}
+        if offset
+        else {"Accept-Encoding": "identity"}
+    )
+    start = time.monotonic()
+    with httpx.Client(follow_redirects=True, timeout=30) as client:
+        with client.stream("GET", source, headers=headers) as response:
+            response.raise_for_status()
+            if offset and response.status_code != 206:
+                offset = 0
+            if offset and not response.headers.get("Content-Range", "").startswith(f"bytes {offset}-"):
+                raise FlowError("Сервер вернул неверный диапазон продолжения")
+            current_validator = response.headers.get("etag") or response.headers.get("last-modified")
+            if offset and validator != current_validator:
+                raise FlowError(
+                    "Источник изменился во время продолжения. Частичный файл сохранён; создайте новое задание."
+                )
+            resume.write_text(
+                json.dumps({"etag": response.headers.get("etag"), "modified": response.headers.get("last-modified")})
+            )
+            length = int(response.headers.get("content-length", 0))
+            total = offset + length
+            current = offset
+            with part.open("ab" if offset else "wb") as out:
+                for chunk in response.iter_bytes(256 * 1024):
+                    guard()
+                    out.write(chunk)
+                    current += len(chunk)
+                    speed = (current - offset) / max(0.01, time.monotonic() - start)
+                    progress(
+                        current / total if total else 0, speed, (total - current) / speed if speed else 0, "downloading"
+                    )
+                    limit = str(options.get("rate_limit", "")).strip()
+                    if limit:
+                        match = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmMgG]?)", limit)
+                        if not match:
+                            raise FlowError("Лимит скорости: число с необязательным K, M или G")
+                        rate = float(match[1]) * 1024 ** ({"": 0, "k": 1, "m": 2, "g": 3}[match[2].lower()])
+                        delay = (current - offset) / max(rate, 1) - (time.monotonic() - start)
+                        if delay > 0:
+                            time.sleep(min(delay, 0.5))
+                out.flush()
+                os.fsync(out.fileno())
+            if length and current != total:
+                raise FlowError("Прямая загрузка оборвалась до конца файла")
+    part.rename(target)
+    marker.write_text("ready")
+    return target
+
+
+def stream_direct(source, dest, guard, progress):
+    if not remote(dest):
+        raise FlowError("Потоковый режим предназначен для прямой ссылки → облако")
+    if stat_file(dest):
+        raise FlowError("В назначении уже есть файл; потоковая перезапись запрещена")
+    # Own uniquely named remote object is never published as the final file before verification.
+    import uuid
+
+    partial = dest + ".flow-" + uuid.uuid4().hex + ".partial"
+    p = subprocess.Popen(
+        [
+            tool("rclone"),
+            "rcat",
+            partial,
+            "--retries",
+            "1",
+            "--buffer-size",
+            "1M",
+            "--timeout",
+            "20s",
+            "--contimeout",
+            "10s",
+            "--low-level-retries",
+            "1",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    count = 0
+    h = hashlib.md5()
+    sha = hashlib.sha256()
+    start = time.monotonic()
+    try:
+        with httpx.stream(
+            "GET", url(source), follow_redirects=True, timeout=30, headers={"Accept-Encoding": "identity"}
+        ) as response:
+            response.raise_for_status()
+            total = int(response.headers.get("Content-Length", 0))
+            for chunk in response.iter_bytes(256 * 1024):
+                guard()
+                p.stdin.write(chunk)
+                h.update(chunk)
+                sha.update(chunk)
+                count += len(chunk)
+                speed = count / max(0.01, time.monotonic() - start)
+                progress(count / total if total else 0, speed, (total - count) / speed if speed else 0, "uploading")
+        p.stdin.close()
+        deadline = time.monotonic() + 120
+        while p.poll() is None:
+            guard()
+            if time.monotonic() > deadline:
+                raise FlowError(
+                    "Облако не завершило потоковую передачу вовремя; промежуточный объект сохранён: " + partial
+                )
+            time.sleep(0.3)
+        if p.returncode:
+            from .safety import redacted
+
+            detail = redacted(p.stderr.read().decode(errors="replace"))
+            raise FlowError(detail + "\nПромежуточный объект: " + partial)
+        actual = stat_file(partial)
+        if not actual or actual["Size"] != count or actual.get("Hashes", {}).get("md5") != h.hexdigest():
+            raise FlowError("Облако не подтвердило MD5 потоковой передачи; объект не опубликован: " + partial)
+        guard()
+        run([tool("rclone"), "moveto", partial, dest, "--immutable"], timeout=180)
+        actual = stat_file(dest)
+        if not actual or actual.get("Hashes", {}).get("md5") != h.hexdigest():
+            raise FlowError("Не подтверждён конечный потоковый файл")
+        return count, {"md5": h.hexdigest(), "sha256": sha.hexdigest()}
+    finally:
+        terminate(p)
+        p.stderr.close()

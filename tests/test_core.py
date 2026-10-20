@@ -1,0 +1,145 @@
+import concurrent.futures
+from pathlib import Path
+import pytest
+from flow.config import HOME, config, save_config
+from flow.db import Database
+from flow.safety import (
+    FlowError,
+    WaitDisk,
+    WaitSpace,
+    filename,
+    safe_relative,
+    safe_staging,
+    space_guard,
+    volume_identity,
+    hashes,
+    Lock,
+)
+from flow.storage import transfer, verify, remove_original
+from flow.catalog import classify, compare, episode, output_name
+
+
+def test_path_defenses():
+    for value in ("../secret", "/etc/passwd", "a/../b", "a\\b", "a\x00b"):
+        with pytest.raises(FlowError):
+            safe_relative(value)
+    for p in (Path.home(), Path("/tmp"), HOME, HOME / "CloudStorage/x"):
+        with pytest.raises(FlowError):
+            safe_staging(p)
+    assert "/" not in filename("a/b; $(touch nope)")
+    with pytest.raises(WaitDisk):
+        volume_identity("/Volumes/Flow-absent-9421/result")
+
+
+def test_classify_episode_and_no_invention(tmp_path):
+    assert classify("https://example.org/video.mp4?token=secret") == "direct"
+    assert classify("https://rutube.ru/plst/345272/") == "video"
+    assert classify("magnet:?xt=urn:btih:123") == "torrent"
+    assert episode({"title": "Менталист - S04E12"}) == {"series": "Менталист", "season": 4, "episode": 12}
+    assert episode({"title": "Случайное видео"}) == {}
+    assert output_name({"title": "Пример", "id": "abc"}, {}) == "Пример [abc]"
+    with pytest.raises(FlowError):
+        classify("file:///etc/passwd")
+
+
+def test_queue_atomic_claim():
+    db = Database()
+    ids = {db.add("direct", "https://example.org/x", "x", "gdrive:", {}) for _ in range(20)}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        claimed = list(pool.map(lambda _: Database().claim(), range(20)))
+    assert {j["id"] for j in claimed} == ids
+    assert len(claimed) == len({j["id"] for j in claimed})
+    db.control(claimed[0]["id"], "pause")
+    assert db.get(claimed[0]["id"])["control"] == "pause"
+
+
+def test_local_transfer_no_overwrite_and_move(tmp_path):
+    src = tmp_path / "source"
+    src.write_bytes(b"Flow verified file")
+    dst = tmp_path / "target"
+    transfer(src, str(dst), lambda: None)
+    assert dst.read_bytes() == src.read_bytes()
+    transfer(src, str(dst), lambda: None)
+    dst.write_bytes(b"different")
+    with pytest.raises(FlowError):
+        transfer(src, str(dst), lambda: None)
+    assert src.exists() and dst.read_bytes() == b"different"
+    with pytest.raises(FlowError):
+        verify(src, str(dst))
+    s = src.stat()
+    snapshot = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+    expected = hashes(src)
+    src.write_bytes(b"changed")
+    with pytest.raises(FlowError):
+        remove_original(src, expected, snapshot)
+    assert src.exists()
+
+
+def test_disk_reserve_and_singleton():
+    with pytest.raises(WaitSpace):
+        space_guard(HOME / "staging", 10**8, 2)
+    with Lock(HOME / "test.lock"):
+        with pytest.raises(FlowError):
+            with Lock(HOME / "test.lock"):
+                pass
+
+
+def test_catalog_actual_files_override_history(tmp_path):
+    db = Database()
+    p = tmp_path / "Film [id1].mp4"
+    p.write_bytes(b"video")
+    meta = {"id": "id1", "title": "Film", "webpage_url": "https://example.org/1"}
+    db.record(meta, str(p), 5, hashes(p))
+    assert compare([meta], str(tmp_path))[0]["state"] == "present"
+    p.write_bytes(b"bad")
+    assert compare([meta], str(tmp_path))[0]["state"] == "corrupt"
+    p.unlink()
+    assert compare([meta], str(tmp_path))[0]["state"] == "missing"
+    (tmp_path / "Film.mp4").write_bytes(b"video")
+    row = compare([meta], str(tmp_path))[0]
+    assert row["state"] == "uncertain" and not row["selected"]
+
+
+def test_settings_survive_and_validation():
+    save_config({"quality": "1080"})
+    assert config()["quality"] == "1080"
+    with pytest.raises(ValueError):
+        save_config({"parallelism": 99})
+    assert config()["parallelism"] == 2
+
+
+def test_cookie_original_never_modified(tmp_path):
+    from flow.process import cookie_options
+
+    p = tmp_path / "cookies.txt"
+    p.write_text("# Netscape HTTP Cookie File\n")
+    original = p.read_bytes()
+    with cookie_options(str(p)) as args:
+        copy = Path(args[1])
+        assert copy != p
+        copy.write_text("tool changed jar")
+        assert p.read_bytes() == original
+    assert not copy.exists() and p.read_bytes() == original
+
+
+def test_external_fallback_no_overwrite_and_interrupted_copy(tmp_path):
+    from flow.storage import publish_exclusive_copy
+    from flow.safety import Interrupted
+
+    partial = tmp_path / "own.part"
+    target = tmp_path / "result"
+    partial.write_bytes(b"own payload")
+    target.write_bytes(b"precious existing")
+    with pytest.raises(FlowError):
+        publish_exclusive_copy(partial, target, lambda: None)
+    assert target.read_bytes() == b"precious existing"
+    target.unlink()
+
+    def stop():
+        raise Interrupted("test")
+
+    with pytest.raises(Interrupted):
+        publish_exclusive_copy(partial, target, stop)
+    assert partial.read_bytes() == b"own payload" and not target.exists()
+    publish_exclusive_copy(partial, target, lambda: None)
+    assert target.read_bytes() == b"own payload" and not partial.exists()

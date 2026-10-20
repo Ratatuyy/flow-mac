@@ -1,0 +1,246 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from .config import tool
+from .process import json_run, run, monitored
+from .safety import FlowError, destination, hashes, remote, require_volume, synced
+
+
+class VerificationError(FlowError):
+    """Confirmed mismatch, distinct from an unavailable verification service."""
+
+
+def publish_exclusive_copy(partial, target, guard, identity=None):
+    """exFAT may reject RENAME_EXCL and hardlinks. O_EXCL still prevents replacement."""
+    from .safety import hashes
+
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise FlowError("Файл назначения появился во время передачи; он не перезаписан") from None
+    owned = os.fstat(fd)
+    try:
+        with os.fdopen(fd, "wb") as out, partial.open("rb") as source:
+            for block in iter(lambda: source.read(1024**2), b""):
+                guard()
+                require_volume(str(target), identity)
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        if hashes(target) != hashes(partial):
+            raise VerificationError("Проверка записи на внешний диск не пройдена. Исходные данные сохранены.")
+    except BaseException:
+        try:
+            current = target.stat()
+            if (current.st_dev, current.st_ino) == (owned.st_dev, owned.st_ino):
+                target.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    partial.unlink()
+
+
+def remotes() -> list[str]:
+    return [r.strip() for r in run([tool("rclone"), "listremotes"]).splitlines() if r.strip()]
+
+
+def listing(path: str, recursive=False, *, cancel=None) -> list[dict]:
+    path = destination(path)
+    if remote(path):
+        args = [tool("rclone"), "lsjson", path, "--hash", "--retries", "1", "--low-level-retries", "2"]
+        if recursive:
+            args.append("--recursive")
+        if cancel is not None:
+            args += ["--contimeout", "10s", "--timeout", "20s", "--max-duration", "60s"]
+        try:
+            return json_run(args, timeout=60 if cancel else 180, cancel=cancel)
+        except FlowError as e:
+            if "directory not found" in str(e).lower():
+                return []  # A user-selected new folder has no existing duplicates.
+            raise
+    require_volume(path)
+    p = Path(path)
+    if not p.exists():
+        return []
+    entries = p.rglob("*") if recursive else p.iterdir()
+    result = []
+    for f in entries:
+        if cancel and cancel():
+            from .safety import Interrupted
+
+            raise Interrupted("Подготовка отменена")
+        if f.is_symlink():
+            continue
+        try:
+            s = f.stat()
+        except FileNotFoundError:
+            continue
+        result.append(
+            {"Path": str(f.relative_to(p)), "Name": f.name, "IsDir": f.is_dir(), "Size": s.st_size, "Hashes": {}}
+        )
+    return result
+
+
+def stat_file(path: str) -> dict | None:
+    if remote(path):
+        try:
+            return json_run(
+                [
+                    tool("rclone"),
+                    "lsjson",
+                    path,
+                    "--stat",
+                    "--hash",
+                    "--retries",
+                    "1",
+                    "--low-level-retries",
+                    "1",
+                    "--max-duration",
+                    "45s",
+                    "--timeout",
+                    "20s",
+                ]
+            )
+        except FlowError as e:
+            if any(
+                t in str(e).lower() for t in ("not found", "doesn't exist", "directory not found", "object not found")
+            ):
+                return None
+            raise
+    p = Path(path)
+    if not p.exists():
+        return None
+    if p.is_symlink():
+        raise FlowError("Символические ссылки не используются как целевые файлы")
+    return {"Size": p.stat().st_size, "IsDir": p.is_dir(), "Hashes": {} if p.is_dir() else hashes(p)}
+
+
+def mkdir(path: str):
+    path = destination(path)
+    if remote(path):
+        run([tool("rclone"), "mkdir", path])
+    else:
+        require_volume(path)
+        Path(path).mkdir(parents=True, exist_ok=True)
+
+
+def verify(path: Path, dest: str, known_hashes=None) -> dict:
+    expected = known_hashes or hashes(path)
+    actual = stat_file(dest)
+    if not actual or actual["IsDir"] or actual["Size"] != path.stat().st_size:
+        raise VerificationError("Проверка передачи: размер или наличие файла не подтверждены; оригинал сохранён")
+    common = [n for n in ("sha256", "sha1", "md5") if expected.get(n) and actual.get("Hashes", {}).get(n)]
+    if common:
+        n = common[0]
+        if expected[n].lower() != actual["Hashes"][n].lower():
+            raise VerificationError("Контрольные суммы различаются; оригинал сохранён")
+    elif remote(dest):
+        # A provider without hashes must support a bytewise read-back before any cleanup.
+        import subprocess, hashlib
+
+        p = subprocess.Popen([tool("rclone"), "cat", dest], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        h = hashlib.sha256()
+        for chunk in iter(lambda: p.stdout.read(1024**2), b""):
+            h.update(chunk)
+        p.stdout.close()
+        if p.wait() != 0 or h.hexdigest() != expected["sha256"]:
+            raise FlowError("Побайтовая проверка облачного файла не пройдена")
+    else:
+        raise FlowError("Не удалось проверить контрольную сумму")
+    return expected
+
+
+def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None):
+    expected = hashes(path)
+    guard()
+    existing = stat_file(dest)
+    if existing:
+        if existing.get("IsDir"):
+            raise FlowError("Вместо файла назначения существует папка")
+        try:
+            if on_verify:
+                on_verify()
+            verify(path, dest, expected)
+            return expected
+        except VerificationError:
+            raise FlowError("В назначении уже есть другой файл. Измените имя; перезапись запрещена.") from None
+    if remote(dest):
+        args = [
+            tool("rclone"),
+            "copyto",
+            str(path),
+            dest,
+            "--immutable",
+            "--retries",
+            "1",
+            "--low-level-retries",
+            "2",
+            "--contimeout",
+            "15s",
+            "--timeout",
+            "60s",
+            "--drive-chunk-size",
+            "64M",
+            "--stats",
+            "1s",
+            "--use-json-log",
+        ]
+        if rate:
+            args += ["--bwlimit", rate]
+        monitored(args, guard, progress)
+    else:
+        require_volume(dest, identity)
+        target = Path(dest)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        import hashlib
+
+        partial = target.with_name(
+            "." + target.name + ".flow-" + hashlib.sha256(str(path).encode()).hexdigest()[:12] + ".part"
+        )
+        if partial.is_symlink():
+            raise FlowError("Небезопасный временный файл назначения")
+        with path.open("rb") as src, partial.open("wb") as out:
+            for block in iter(lambda: src.read(1024**2), b""):
+                guard()
+                require_volume(dest, identity)
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        if hashes(partial) != expected:
+            raise FlowError("Проверка локального временного файла не пройдена")
+        import sys
+
+        if sys.platform == "darwin":
+            import ctypes, errno
+
+            libc = ctypes.CDLL(None, use_errno=True)
+            rename_exclusive = libc.renamex_np
+            rename_exclusive.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            rename_exclusive.restype = ctypes.c_int
+            # RENAME_EXCL: publish atomically and refuse replacement, including on supported external filesystems.
+            if rename_exclusive(os.fsencode(partial), os.fsencode(target), 4) != 0:
+                code = ctypes.get_errno()
+                if code == errno.EEXIST:
+                    raise FlowError("Файл назначения появился во время передачи; он не перезаписан")
+                if code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
+                    publish_exclusive_copy(partial, target, guard, identity)
+                else:
+                    raise OSError(code, os.strerror(code), str(target))
+        else:
+            os.link(partial, target)
+            partial.unlink()
+    guard()
+    if on_verify:
+        on_verify()
+    verify(path, dest, expected)
+    return expected
+
+
+def remove_original(path: Path, expected: dict, original_stat: tuple):
+    if synced(path) or path.is_symlink():
+        raise FlowError("Автоматическое удаление из синхронизируемой папки запрещено; локальный оригинал сохранён")
+    s = path.stat()
+    if (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) != original_stat or hashes(path) != expected:
+        raise FlowError("Оригинал изменился во время передачи и сохранён")
+    path.unlink()

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flow-mac"
+version = "1.2.0"
+description = "Надёжные загрузки и облачная медиатека для macOS"
+requires-python = ">=3.11"
+dependencies = ["textual>=6,<7", "httpx>=0.28,<0.29"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.9"]
+
+[project.scripts]
+flow = "flow.cli:main"
+
+[tool.setuptools]
+packages = ["flow"]
+
+[tool.setuptools.package-data]
+flow = ["*.tcss", "*.html", "*.md", "*.js", "*.LICENSE", "*.VERSION"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
