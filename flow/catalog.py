@@ -166,7 +166,9 @@ def analyze(source: str, *, cancel=None):
     }
 
 
-def video_details(source):
+def video_details(source, *, options=None, cancel=None):
+    from .engines import video_format
+
     with cookie_options(config().get("cookie_file", "")) as cookie_args:
         return json_run(
             [
@@ -177,12 +179,23 @@ def video_details(source):
                 "--skip-download",
                 "--socket-timeout",
                 "20",
+                *(["--format", video_format(options)] if options is not None else []),
                 *cookie_args,
                 "--",
                 url(source),
             ],
             timeout=120,
+            cancel=cancel,
         )
+
+
+def size_details(item, options, *, cancel=None):
+    from .sizes import selected_size
+
+    data = video_details(item["webpage_url"], options=options, cancel=cancel)
+    size, _approximate = selected_size(data)
+    # A final remux/transcode can differ from the source streams' sum.
+    return {"bytes": size, "approximate": True}
 
 
 def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:

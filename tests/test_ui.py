@@ -1,5 +1,5 @@
 import pytest
-from textual.widgets import TextArea, Input, TabbedContent
+from textual.widgets import TextArea, Input, TabbedContent, DataTable
 from flow.ui import FlowApp, Browser, DestinationPicker
 
 
@@ -81,13 +81,23 @@ async def test_destination_picker_native_and_cancel(tmp_path, monkeypatch, size)
         await click_browse(app, pilot)
         await pilot.pause(0.2)
         assert isinstance(app.screen, DestinationPicker)
-        app.results = [{"selected": True}]
+        app.results = [
+            {
+                "selected": True,
+                "kind": "direct",
+                "group": "fixture",
+                "state": "new",
+                "file": None,
+                "item": {"id": "fixture", "title": "Own file", "webpage_url": "https://example.org/own.bin"},
+            }
+        ]
         await pilot.click("#destination-local")
         await pilot.pause(0.2)
         assert app.query_one("#destination", Input).value == str(selected)
         assert config()["destination"] == str(selected)
         assert config()["recent"][0] == str(selected)
-        assert app.results == []
+        assert len(app.results) == 1 and app.results[0]["selected"]
+        assert app.query_one("#analysis", DataTable).row_count == 1
         assert app.query_one("#setting-destination", Input).value == str(selected)
         assert app.query_one("#sources", TextArea).text == "https://example.com/video.mp4"
         await click_browse(app, pilot)

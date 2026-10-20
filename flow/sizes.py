@@ -1,0 +1,53 @@
+"""Honest source-size estimates and byte progress; unknown is never zero."""
+
+import math
+from .config import pretty_bytes
+
+
+def positive(value):
+    try:
+        value = float(value)
+        return int(value) if math.isfinite(value) and value > 0 else 0
+    except (ValueError, TypeError, OverflowError):
+        return 0
+
+
+def selected_size(data, duration=None):
+    duration = data.get("duration") or duration
+    parts = data.get("requested_formats") or data.get("requested_downloads")
+    if parts:
+        estimates = [selected_size(part, duration) for part in parts]
+        if any(not n for n, _ in estimates):
+            return 0, True
+        return sum(n for n, _ in estimates), any(a for _, a in estimates)
+    exact = positive(data.get("filesize"))
+    if exact:
+        return exact, False
+    approximate = positive(data.get("filesize_approx"))
+    if not approximate:
+        approximate = positive(positive(duration) * positive(data.get("tbr")) * 1000 / 8)
+    return approximate, True
+
+
+def size_label(info):
+    if not info:
+        return "Уточняется…"
+    if not info.get("bytes"):
+        return "Не сообщён"
+    return ("≈ " if info.get("approximate") else "") + pretty_bytes(info["bytes"])
+
+
+def total_label(items):
+    known = [i.get("_size", {}) for i in items if i.get("_size", {}).get("bytes")]
+    unknown = len(items) - len(known)
+    if not known:
+        return "уточняется" if any("_size" not in i for i in items) else "размер не сообщён"
+    prefix = "≥ " if unknown else ("≈ " if any(i.get("approximate") for i in known) else "")
+    return prefix + pretty_bytes(sum(i["bytes"] for i in known)) + (f" · ещё {unknown} без размера" if unknown else "")
+
+
+def byte_progress(job):
+    done, total = positive(job.get("bytes_done")), positive(job.get("bytes_total"))
+    if total:
+        return pretty_bytes(done) + " / " + ("≈ " if job.get("bytes_approx") else "") + pretty_bytes(total)
+    return pretty_bytes(done) + " / ?" if done else "Размер уточняется"

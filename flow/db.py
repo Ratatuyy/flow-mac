@@ -58,6 +58,17 @@ class Database:
                 CREATE INDEX IF NOT EXISTS media_id ON media(source_id, extractor);
                 PRAGMA user_version=1;
                 """)
+                columns = {row[1] for row in c.execute("PRAGMA table_info(jobs)")}
+                migrating = "bytes_total" not in columns
+                for name in ("bytes_done", "bytes_total", "bytes_approx"):
+                    if name not in columns:
+                        c.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+                if migrating:
+                    c.execute("""UPDATE jobs SET
+                        bytes_done=(SELECT size FROM media WHERE media.dest=jobs.output),
+                        bytes_total=(SELECT size FROM media WHERE media.dest=jobs.output)
+                        WHERE state='done' AND EXISTS(SELECT 1 FROM media WHERE media.dest=jobs.output AND size>0)""")
+                c.execute("PRAGMA user_version=2")
             self._schemas.add(self.path)
         self.path.chmod(0o600)
 
@@ -97,6 +108,11 @@ class Database:
             c.execute(
                 "INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)", (jid, time.time(), "queued", "Добавлено")
             )
+            if options.get("expected_bytes"):
+                c.execute(
+                    "UPDATE jobs SET bytes_total=?, bytes_approx=? WHERE id=?",
+                    (int(options["expected_bytes"]), int((meta or {}).get("_size", {}).get("approximate", True)), jid),
+                )
         return jid
 
     @staticmethod
@@ -134,6 +150,9 @@ class Database:
             "control",
             "meta",
             "options",
+            "bytes_done",
+            "bytes_total",
+            "bytes_approx",
         }
         if not values or not set(values) <= allowed:
             raise ValueError("Недопустимое поле задания")

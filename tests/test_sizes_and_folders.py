@@ -1,0 +1,264 @@
+import json
+import sqlite3
+import subprocess
+import threading
+
+import pytest
+from textual.widgets import Button, Collapsible, DataTable, Input, Static
+
+from flow.config import config, save_config
+from flow.db import Database
+from flow.safety import FlowError
+from flow.sizes import selected_size, size_label, total_label, byte_progress
+from flow.ui import FlowApp
+
+
+def test_selected_formats_sum_and_unknown_are_honest():
+    assert selected_size({"requested_formats": [{"filesize": 100}, {"filesize_approx": 20}]}) == (120, True)
+    assert selected_size({"requested_formats": [{"filesize": 100}, {}]}) == (0, True)
+    assert selected_size({"duration": 10, "tbr": 800}) == (1000000, True)
+    assert selected_size({"duration": 10, "requested_formats": [{"tbr": 800}, {"tbr": 80}]}) == (1100000, True)
+    assert selected_size({"filesize": float("inf")}) == (0, True)
+    assert size_label({"bytes": 0}) == "Не сообщён"
+    assert "≥ " in total_label([{"_size": {"bytes": 1024}}, {}])
+    assert "ещё 1" in total_label([{"_size": {"bytes": 1024}}, {}])
+    assert byte_progress({"bytes_done": 1024, "bytes_total": 2048}) == "1.0 КиБ / 2.0 КиБ"
+
+
+def test_estimate_uses_same_format_as_download_and_does_not_save_media(monkeypatch):
+    from flow import catalog
+    from flow.engines import video_format
+
+    calls = []
+    monkeypatch.setattr(catalog, "tool", lambda name: "yt-dlp-test")
+    monkeypatch.setattr(
+        catalog,
+        "json_run",
+        lambda args, **kw: calls.append(args) or {"requested_formats": [{"filesize": 100}, {"filesize": 20}]},
+    )
+    options = {**config(), "quality": "720", "audio_language": "ru"}
+    assert catalog.size_details({"webpage_url": "https://example.test/video"}, options)["bytes"] == 120
+    args = calls[0]
+    assert args[args.index("--format") + 1] == video_format(options)
+    assert "--skip-download" in args and "--no-playlist" in args
+
+
+def test_video_progress_accumulates_separate_audio_and_video(tmp_path, monkeypatch):
+    from flow import engines
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    samples = []
+
+    def downloader(args, guard, callback):
+        for name, got, total in [("video", 50, 100), ("video", 100, 100), ("audio", 20, 30)]:
+            callback("FLOW:" + json.dumps({"filename": name, "downloaded_bytes": got, "total_bytes": total}))
+        (stage / "own.mkv").write_bytes(b"own fixture")
+
+    monkeypatch.setattr(engines, "tool", lambda name: name)
+    monkeypatch.setattr(engines, "monitored", downloader)
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "{}", ""))
+    engines.video(
+        "https://example.test/video",
+        stage,
+        {**config(), "expected_bytes": 130},
+        lambda: None,
+        lambda *a, **kw: samples.append((a, kw)),
+    )
+    assert [s[1]["downloaded"] for s in samples] == [50, 100, 120]
+    assert samples[-1][1]["total"] == 130
+
+
+def test_legacy_database_migration_preserves_jobs_and_adds_byte_counters(tmp_path, monkeypatch):
+    from flow import db as module
+
+    old = Database()
+    jid = old.add("direct", "https://example.test/own", "Own job", "gdrive:own", config())
+    folder = tmp_path / "legacy"
+    folder.mkdir()
+    target = folder / "flow.sqlite3"
+    with old.connect() as source, sqlite3.connect(target) as legacy:
+        source.backup(legacy)
+        for name in ("bytes_done", "bytes_total", "bytes_approx"):
+            legacy.execute("ALTER TABLE jobs DROP COLUMN " + name)
+    monkeypatch.setattr(module, "HOME", folder)
+    monkeypatch.setattr(module, "init_paths", lambda: None)
+    migrated = Database()
+    row = migrated.get(jid)
+    assert row["title"] == "Own job" and row["state"] == "queued"
+    assert row["bytes_done"] == row["bytes_total"] == row["bytes_approx"] == 0
+
+
+def test_finder_choice_verifies_identity_and_never_returns_local_path(tmp_path, monkeypatch):
+    from flow import drive_folders as d
+
+    root = tmp_path / "My Drive"
+    root.mkdir()
+    folder = root / "Season"
+    folder.mkdir()
+    monkeypatch.setattr(d, "item_id", lambda p: "own-id")
+    monkeypatch.setattr(d, "listing", lambda p: [{"Name": "Season", "IsDir": True, "ID": "own-id"}])
+    assert d.cloud_choice("gdrive-flow:", root, folder) == "gdrive-flow:Season"
+    monkeypatch.setattr(d, "listing", lambda p: [{"Name": "Season", "IsDir": True, "ID": "other-account"}])
+    with pytest.raises(FlowError):
+        d.cloud_choice("gdrive-flow:", root, folder)
+    with pytest.raises(FlowError):
+        d.cloud_choice("gdrive-flow:", root, tmp_path)
+    monkeypatch.setattr(d, "listing", lambda p: [{"Name": "Season", "IsDir": True, "ID": "own-id"}] * 2)
+    with pytest.raises(FlowError):
+        d.cloud_choice("gdrive-flow:", root, folder)
+
+
+async def test_suggest_folder_keeps_rows_choices_and_sizes_and_rechecks(tmp_path, monkeypatch):
+    save_config({"destination": str(tmp_path)})
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    calls = []
+    monkeypatch.setattr(
+        "flow.ui.compare_or_wait",
+        lambda items, dest, **kw: (
+            calls.append(dest) or [{"item": i, "state": "missing", "selected": True, "file": None} for i in items]
+        ),
+    )
+    app = FlowApp(["https://example.test/list"])
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        app.analysis_source = "https://example.test/list"
+        app.analysis_destination = str(tmp_path)
+        app.results = [
+            {
+                "kind": "video",
+                "group": "source",
+                "state": "missing",
+                "selected": i == 1,
+                "file": None,
+                "item": {
+                    "id": str(i),
+                    "title": f"Own episode {i}",
+                    "webpage_url": f"https://example.test/{i}",
+                    "playlist_title": "Own playlist",
+                    "_size": {"bytes": 1024 * (i + 1), "approximate": True},
+                },
+            }
+            for i in range(3)
+        ]
+        app.fill_analysis()
+        app.query_one("#selection", Collapsible).collapsed = False
+        app.suggest_folder()
+        await pilot.pause()
+        await pilot.click("#yes")
+        await pilot.pause(0.3)
+        assert app.query_one("#analysis", DataTable).row_count == 3
+        assert [r["selected"] for r in app.results] == [False, True, False]
+        assert all("_size" in r["item"] for r in app.results)
+        assert app.analysis_destination == str(tmp_path / "Own playlist") == calls[-1]
+        assert str(app.query_one("#analyze", Button).label) == "Обновить список и совпадения"
+        assert app.query_one("#analysis-status", Static).display
+        assert "Весь список (3)" in str(app.query_one("#size-summary", Static).render())
+
+
+async def test_late_old_destination_cannot_replace_new_rows(tmp_path, monkeypatch):
+    save_config({"destination": str(tmp_path)})
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    release = threading.Event()
+
+    def compare(items, dest, **kw):
+        if dest.endswith("slow"):
+            release.wait(2)
+        return [{"item": i, "state": "missing", "selected": True, "file": None} for i in items]
+
+    monkeypatch.setattr("flow.ui.compare_or_wait", compare)
+    app = FlowApp(["https://example.test/list"])
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        app.analysis_source = "https://example.test/list"
+        app.analysis_destination = str(tmp_path)
+        app.results = [
+            {
+                "kind": "video",
+                "group": "s",
+                "state": "missing",
+                "selected": True,
+                "file": None,
+                "item": {"id": "1", "title": "Own", "webpage_url": "https://example.test/1"},
+            }
+        ]
+        app.fill_analysis()
+        app.query_one("#destination", Input).value = str(tmp_path / "slow")
+        await pilot.pause(0.1)
+        app.query_one("#destination", Input).value = str(tmp_path / "latest")
+        await pilot.pause(0.2)
+        release.set()
+        await pilot.pause(0.2)
+        assert app.analysis_destination == str(tmp_path / "latest")
+        assert len(app.results) == 1 and not app.preparing
+
+
+async def test_finder_button_keeps_cloud_transfer_destination(tmp_path, monkeypatch):
+    from flow import drive_folders as d
+
+    save_config({"destination": "gdrive-flow:"})
+    native = tmp_path / "My Drive"
+    native.mkdir()
+    selected = native / "Own folder"
+    selected.mkdir()
+    starts = []
+    monkeypatch.setattr("flow.ui.remotes", lambda: ["gdrive-flow:"])
+    monkeypatch.setattr(d, "finder_root", lambda remote: native)
+    monkeypatch.setattr(d, "cloud_choice", lambda remote, root, path: "gdrive-flow:Own folder")
+    monkeypatch.setattr("flow.ui.choose_folder", lambda start: starts.append(start) or str(selected))
+    app = FlowApp()
+    async with app.run_test(size=(100, 40)) as pilot:
+        app.destination_chosen(("drive-finder", "gdrive-flow:"))
+        await pilot.pause(0.2)
+        assert starts == [str(native)]
+        assert app.query_one("#destination", Input).value == "gdrive-flow:Own folder"
+        assert config()["destination"] == "gdrive-flow:Own folder"
+
+
+def test_byte_counters_follow_current_transfer_stage(tmp_path):
+    from flow.worker import Executor
+
+    db = Database()
+    jid = db.add("direct", "https://example.test/file", "Own", str(tmp_path), config())
+    executor = Executor(db.get(jid))
+    executor.progress(0.5, downloaded=500, total=1000, approximate=True)
+    assert db.get(jid)["bytes_done"] == 500 and db.get(jid)["bytes_approx"] == 1
+    executor.state("uploading")
+    executor.transfer_total = 1100
+    executor.upload_progress(json.dumps({"stats": {"bytes": 600}}))
+    row = db.get(jid)
+    assert row["bytes_done"] == 600 and row["bytes_total"] == 1100 and row["bytes_approx"] == 0
+
+
+async def test_preview_refresh_keeps_visible_rows_and_manual_selection(tmp_path, monkeypatch):
+    save_config({"destination": str(tmp_path)})
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    gate = threading.Event()
+    items = [{"id": str(i), "title": f"Own {i}", "webpage_url": f"https://example.test/{i}"} for i in range(2)]
+
+    def analyze(source, **kwargs):
+        gate.wait(2)
+        return {"kind": "video", "items": items, "is_playlist": True}
+
+    monkeypatch.setattr("flow.ui.analyze", analyze)
+    monkeypatch.setattr(
+        "flow.ui.compare_or_wait",
+        lambda items, dest, **kw: [{"item": i, "state": "missing", "selected": True, "file": None} for i in items],
+    )
+    app = FlowApp(["https://example.test/list"])
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        app.analysis_source = "https://example.test/list"
+        app.analysis_destination = str(tmp_path)
+        app.results = [
+            {"kind": "video", "group": "source", "state": "missing", "selected": i == 1, "file": None, "item": item}
+            for i, item in enumerate(items)
+        ]
+        app.fill_analysis()
+        app.analyze_sources()
+        await pilot.pause(0.1)
+        assert app.query_one("#analysis", DataTable).row_count == 2
+        gate.set()
+        await pilot.pause(0.3)
+        assert [r["selected"] for r in app.results] == [False, True]
+        assert app.query_one("#analysis", DataTable).row_count == 2

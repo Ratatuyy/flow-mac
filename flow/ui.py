@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 import uuid
+import concurrent.futures
 from pathlib import Path
 from rich.text import Text
 from textual import on, work
@@ -32,12 +33,13 @@ from textual.widgets import (
     TextArea,
 )
 from . import __version__
-from .catalog import analyze, audit, compare_or_wait, episode, import_library, output_name, video_details
+from .catalog import analyze, audit, compare_or_wait, episode, import_library, output_name, video_details, size_details
 from .config import HOME, config, pretty_bytes, save_config
 from .db import Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
 from .storage import listing, mkdir, remotes
+from .sizes import size_label, total_label, byte_progress
 
 
 def destination_label(path):
@@ -82,6 +84,7 @@ class Details(ModalScreen):
             yield Static(Text("Задание · " + self.job["title"]), classes="section")
             with VerticalScroll():
                 yield Static(Text(STATES[self.job["state"]] + f" · {int(self.job['progress'] * 100)}%"))
+                yield Static(Text(byte_progress(self.job)))
                 yield Static(Text("Сохранить в: " + destination_label(self.job["dest"])), classes="muted")
                 if self.job["error"]:
                     yield Static(Text(self.job["error"]), classes="muted")
@@ -187,6 +190,7 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
             yield Static("Откроется окно macOS: выберите папку и нажмите «Выбрать».", classes="muted")
             yield Static("В облако", classes="section")
             yield Select([], prompt="Загружаем список облаков…", id="destination-cloud")
+            yield Button("Google Drive в Finder…", id="destination-drive-finder", disabled=True)
             yield Button("Выбрать папку в облаке…", id="destination-cloud-open", disabled=True)
             yield Static("", id="destination-cloud-status", classes="muted")
             yield Button("Отмена", id="destination-cancel")
@@ -212,8 +216,12 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
         selector.prompt = "Выберите облако" if clouds else "Нет подключённых облаков"
         if clouds:
             current = self.current.split(":", 1)[0] + ":" if remote(self.current) else None
-            selector.value = current if current in clouds else clouds[0]
+            selector.value = (
+                current if current in clouds else ("gdrive-flow:" if "gdrive-flow:" in clouds else clouds[0])
+            )
         self.query_one("#destination-cloud-open", Button).disabled = not clouds
+        self.query_one("#destination-cloud-open", Button).label = "Облачный список папок…"
+        self.query_one("#destination-drive-finder", Button).disabled = not clouds
         self.query_one("#destination-cloud-status", Static).update(
             error or ("Сначала подключите облако в rclone." if not clouds else "")
         )
@@ -227,11 +235,11 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
             self.dismiss(("local", start))
         elif action == "destination-external":
             self.dismiss(("local", "/Volumes"))
-        elif action == "destination-cloud-open":
+        elif action in ("destination-cloud-open", "destination-drive-finder"):
             cloud = self.query_one("#destination-cloud", Select).value
             if cloud != Select.BLANK:
                 start = self.current if self.current.startswith(str(cloud)) else str(cloud)
-                self.dismiss(("cloud", start))
+                self.dismiss(("drive-finder" if action == "destination-drive-finder" else "cloud", start))
         elif action == "destination-cancel":
             self.dismiss(None)
 
@@ -390,6 +398,12 @@ class FlowApp(App):
         self.preparing = False
         self.analysis_phase = ""
         self.analysis_started = 0
+        self.size_cancel = threading.Event()
+        self.size_marker = None
+        self.size_cache = {}
+        self.size_timer = None
+        self.recheck_rows = None
+        self.previous_analysis = []
         self.last_queue = None
         self.worker_failure = ""
         self.register_theme(
@@ -529,6 +543,7 @@ class FlowApp(App):
                         )
                     yield Static("", id="torrent-preview", classes="muted")
                     yield Input(id="torrent-indices", classes="hidden")
+                    yield Button("Показать список до загрузки", id="analyze")
                     with Collapsible(title="Список видео и проверка совпадений", id="selection", collapsed=True):
                         with Horizontal(classes="buttons"):
                             yield Button("Выбрать всё", id="select-all")
@@ -537,8 +552,7 @@ class FlowApp(App):
                             yield Button("Предложить папку", id="suggest-folder")
                             yield Button("Файлы торрента…", id="torrent-choose")
                         yield DataTable(id="analysis", cursor_type="row", zebra_stripes=True)
-                    with Collapsible(title="Предварительный просмотр списка", id="preview-options", collapsed=True):
-                        yield Button("Показать список до загрузки", id="analyze")
+                        yield Static("", id="size-summary", classes="muted")
                 yield Static("Ссылка → папка → «Начать загрузку».", id="analysis-status")
                 with Horizontal(id="primary-actions"):
                     yield Button("Начать загрузку", variant="primary", id="enqueue")
@@ -681,12 +695,17 @@ class FlowApp(App):
 
     def on_mount(self):
         for selector, columns in (
-            ("#analysis", ("Выбор", "Название", "Состояние", "Совпадение")),
             ("#jobs", ("Задание", "Состояние", "Прогресс", "Скорость", "Осталось", "Ошибка")),
             ("#history-table", ("Задание", "Состояние", "Назначение")),
             ("#library-table", ("Файл", "Проверка")),
         ):
             self.query_one(selector, DataTable).add_columns(*columns)
+        table = self.query_one("#analysis", DataTable)
+        table.add_column("Выбор", key="selected", width=5)
+        table.add_column("Название", key="title", width=34 if self.size.width >= 100 else 24)
+        table.add_column("Размер", key="size", width=17)
+        table.add_column("Состояние", key="state", width=24)
+        table.add_column("Совпадение", key="match", width=30)
         self.set_interval(1, self.refresh_queue)
         self.set_interval(1, self.refresh_preparation)
         self.refresh_queue()
@@ -724,6 +743,7 @@ class FlowApp(App):
 
     def on_unmount(self):
         self.analysis_cancel.set()
+        self.size_cancel.set()
         if not config()["background"]:
             from .services import stop_service
 
@@ -731,6 +751,7 @@ class FlowApp(App):
 
     def action_quit_flow(self):
         self.analysis_cancel.set()
+        self.size_cancel.set()
         if not config()["background"]:
             from .services import stop_service
 
@@ -751,7 +772,7 @@ class FlowApp(App):
         self.query_one("#native-file", Button).label = ".torrent-файл…" if kind == "torrent" else "Файл…"
         self.query_one("#upload-options").display = kind == "upload"
         self.query_one("#download-options").display = kind == "link"
-        self.query_one("#preview-options").display = kind == "link"
+        self.query_one("#analyze").display = kind == "link"
         self.query_one("#source-hint", Static).update(
             {
                 "link": "Вставьте ссылку. Можно несколько — по одной на строку.",
@@ -797,6 +818,8 @@ class FlowApp(App):
     @on(Select.Changed, "#source-kind")
     def source_kind_changed(self, event):
         if event.value != Select.BLANK:
+            self.size_cancel.set()
+            self.size_marker = None
             if self.preparing:
                 self.cancel_preparation("Способ загрузки изменён. Проверьте источник и папку.")
             self.results = []
@@ -807,9 +830,32 @@ class FlowApp(App):
                 self.query_one("#delete-original", Checkbox).value = False
             self.refresh_source_ui()
 
-    @on(Select.Changed, "#quality, #container, #mode")
-    def option_changed(self):
+    @on(Select.Changed, "#quality, #container, #mode, #audio-format")
+    def option_changed(self, event):
         self.refresh_download_summary()
+        if self.results and event.select.id in ("quality", "audio-format"):
+            self.start_sizes()
+
+    @on(Checkbox.Changed, "#audio-only")
+    def audio_size_changed(self):
+        self.refresh_download_summary()
+        if self.results:
+            self.start_sizes()
+
+    @on(Input.Changed, "#audio-language, #format-id")
+    def format_size_changed(self):
+        if not self.results:
+            return
+        self.size_cancel.set()
+        self.size_marker = None
+        for row in self.results:
+            row["item"].pop("_size", None)
+        for i in range(self.query_one("#analysis", DataTable).row_count):
+            self.query_one("#analysis", DataTable).update_cell(str(i), "size", "Уточняется…")
+        self.refresh_size_summary()
+        if self.size_timer:
+            self.size_timer.stop()
+        self.size_timer = self.set_timer(0.8, self.start_sizes)
 
     @on(Checkbox.Changed, "#delete-original")
     def move_changed(self):
@@ -821,7 +867,17 @@ class FlowApp(App):
         db = Database()
         jobs = db.jobs()
         snapshot = [
-            (j["id"], j["state"], int(j["progress"] * 100), int(j["speed"]), int(j["eta"]), j["error"], j["priority"])
+            (
+                j["id"],
+                j["state"],
+                int(j["progress"] * 100),
+                int(j["speed"]),
+                int(j["eta"]),
+                j["error"],
+                j["priority"],
+                j["bytes_done"],
+                j["bytes_total"],
+            )
             for j in jobs
         ]
         if snapshot != self.last_queue:
@@ -836,10 +892,12 @@ class FlowApp(App):
                     table.add_column("Задание", width=24 if self.size.width < 85 else 40)
                     table.add_columns("Состояние", "Готово")
                     if self.size.width >= 85:
-                        table.add_columns("Скорость", "Осталось")
+                        table.add_columns("Получено / всего", "Скорость", "Осталось")
                 else:
                     table.add_column("Задание", width=24 if self.size.width < 85 else 40)
                     table.add_columns("Состояние", "Назначение")
+                    if self.size.width >= 85:
+                        table.add_column("Размер")
                 for j in rows:
                     if selector == "#jobs":
                         percent = int(j["progress"] * 100)
@@ -852,13 +910,19 @@ class FlowApp(App):
                         if self.size.width >= 85:
                             cells.extend(
                                 [
+                                    byte_progress(j),
                                     pretty_bytes(j["speed"]) + "/с" if j["speed"] else "—",
                                     f"{int(j['eta'])} с" if j["eta"] > 0 else "—",
                                 ]
                             )
                         table.add_row(*cells, key=j["id"])
                     else:
-                        table.add_row(Text(j["title"]), STATES[j["state"]], Text(j["dest"]), key=j["id"])
+                        cells = [Text(j["title"]), STATES[j["state"]], Text(j["dest"])]
+                        if self.size.width >= 85:
+                            cells.append(
+                                size_label({"bytes": j["bytes_total"], "approximate": bool(j["bytes_approx"])})
+                            )
+                        table.add_row(*cells, key=j["id"])
                 if table.row_count:
                     table.move_cursor(row=min(cursor, table.row_count - 1))
             self.last_queue = snapshot
@@ -917,6 +981,7 @@ class FlowApp(App):
         text = "Очередь пуста. Новые задания появятся здесь после запуска."
         if job:
             text = job["title"] + " · " + destination_label(job["dest"])
+            text += "\n" + STATES[job["state"]] + " · " + byte_progress(job)
             if job["error"]:
                 text += "\n" + job["error"]
             if job["state"] == "waiting_network":
@@ -1033,8 +1098,26 @@ class FlowApp(App):
             kind, start = choice
             if kind == "local":
                 self.native_folder(start)
+            elif kind == "drive-finder":
+                self.native_drive_folder(start)
             else:
                 self.push_screen(Browser(start), self.picked)
+
+    @work(thread=True, exclusive=True, group="native-folder")
+    def native_drive_folder(self, start):
+        try:
+            from .drive_folders import finder_root, cloud_choice
+
+            self.app.call_from_thread(self.notify, "Открываем Google Drive в окне выбора папки macOS…")
+            root = finder_root(start)
+            relative = start.split(":", 1)[1]
+            initial = root / relative if relative else root
+            selected = choose_folder(str(initial if initial.is_dir() else root))
+            if selected:
+                cloud = cloud_choice(start, root, selected)
+                self.app.call_from_thread(self.picked, cloud)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error", timeout=12)
 
     @work(thread=True, exclusive=True, group="native-folder")
     def native_folder(self, start):
@@ -1050,7 +1133,10 @@ class FlowApp(App):
         if event.value != self.query_one("#destination", Input).value:
             return
         self.query_one("#destination-summary", Static).update(Text(destination_label(event.value)))
-        if event.value == self.analysis_destination:
+        if event.value == self.analysis_destination and not (self.preparing and self.results):
+            return
+        if self.results:
+            self.recheck_destination(event.value)
             return
         if self.preparing:
             self.cancel_preparation("Папка изменена. Нажмите «Начать загрузку».")
@@ -1070,10 +1156,13 @@ class FlowApp(App):
         if self.preparing:
             self.cancel_preparation("Ссылка изменена. Нажмите «Начать загрузку».")
         self.results = []
+        self.size_cancel.set()
+        self.size_marker = None
         self.analysis_source = None
         self.query_one("#analysis", DataTable).clear()
         self.query_one("#enqueue", Button).label = "Начать загрузку"
         self.query_one("#enqueue", Button).disabled = False
+        self.query_one("#analyze", Button).label = "Показать список до загрузки"
         first = event.text_area.text.strip().splitlines()[0] if event.text_area.text.strip() else ""
         current = self.query_one("#source-kind", Select).value
         inferred = None
@@ -1114,11 +1203,13 @@ class FlowApp(App):
             "corrupt": "Размер/хеш отличается",
             "new": "Новое задание",
             "unavailable": "Накопитель отсутствует · не проверено",
+            "checking": "Проверяем новую папку…",
         }
         for i, r in enumerate(self.results):
             table.add_row(
                 "●" if r["selected"] else "○",
                 Text(r["item"].get("title", "Без названия")),
+                size_label(r["item"].get("_size")),
                 labels[r["state"]],
                 Text(r.get("file", {}).get("Path", "") if r.get("file") else ""),
                 key=str(i),
@@ -1133,13 +1224,179 @@ class FlowApp(App):
             self.query_one("#" + control).display = any(r["kind"] == "video" for r in self.results)
         self.query_one("#enqueue", Button).label = f"Скачать выбранное ({selected})"
         self.query_one("#enqueue", Button).disabled = selected == 0
+        if self.preparing:
+            self.query_one("#enqueue", Button).disabled = True
+        self.query_one("#analyze", Button).label = "Обновить список и совпадения"
+        self.refresh_size_summary()
         self.query_one("#analysis-status", Static).update(
             f"Найдено {len(self.results)} · Выбрано {selected} · Уже есть {counts['present']} · Требуют проверки {counts['uncertain']}\nВыберите строки и нажмите «Скачать выбранное». Enter меняет выбор строки."
+        )
+
+    def refresh_size_summary(self):
+        if not self.query("#size-summary"):
+            return
+        all_items = [r["item"] for r in self.results]
+        chosen = [r["item"] for r in self.results if r["selected"]]
+        quality = self.query_one("#quality", Select).value
+        label = "лучшее качество" if quality == "best" else str(quality) + "p"
+        self.query_one("#size-summary", Static).update(
+            Text(
+                f"Весь список ({len(all_items)}): {total_label(all_items)} · Выбрано ({len(chosen)}): "
+                + (total_label(chosen) if chosen else "0 Б")
+                + f"\nРазмеры: {label}. ≈ — оценка; после объединения потоков размер может измениться."
+            )
+        )
+
+    def size_options(self):
+        return {
+            **config(),
+            "quality": self.query_one("#quality", Select).value,
+            "audio_only": self.query_one("#audio-only", Checkbox).value,
+            "audio_format": self.query_one("#audio-format", Select).value,
+            "audio_language": self.query_one("#audio-language", Input).value,
+            "format_id": self.query_one("#format-id", Input).value,
+        }
+
+    def start_sizes(self):
+        self.size_cancel.set()
+        self.size_cancel = threading.Event()
+        marker = self.size_marker = uuid.uuid4().hex
+        options = self.size_options()
+        self.size_options_key = tuple(
+            str(options.get(k) or "")
+            for k in ("quality", "audio_only", "audio_format", "audio_language", "format_id", "cookie_file")
+        )
+        items = [(r["item"], r["kind"]) for r in self.results]
+        for item, kind in items:
+            item.pop("_size", None)
+            cached = self.size_cache.get((item["webpage_url"], self.size_options_key)) if kind == "video" else None
+            if cached and time.monotonic() - cached[0] < 600:
+                item["_size"] = cached[1]
+        table = self.query_one("#analysis", DataTable)
+        for i in range(table.row_count):
+            table.update_cell(str(i), "size", size_label(self.results[i]["item"].get("_size")))
+        self.refresh_size_summary()
+        self.load_sizes(marker, [(i, k) for i, k in items if "_size" not in i], options, self.size_cancel)
+
+    @work(thread=True, exclusive=True, group="sizes")
+    def load_sizes(self, marker, items, options, cancel):
+        def resolve(entry):
+            item, kind = entry
+            if cancel.is_set():
+                return None
+            try:
+                if kind == "video":
+                    return size_details(item, options, cancel=cancel.is_set)
+                if kind == "upload":
+                    from .safety import tree_size
+
+                    path = Path(item["webpage_url"]).expanduser()
+                    return {"bytes": path.stat().st_size if path.is_file() else tree_size(path), "approximate": False}
+                if kind == "torrent":
+                    files = item.get("torrent_info", {}).get("files", [])
+                    wanted = item.get("selected_files", range(len(files)))
+                    return {"bytes": sum(f["length"] for i, f in enumerate(files) if i in wanted), "approximate": False}
+                import httpx
+
+                with httpx.Client(follow_redirects=True, timeout=15) as client:
+                    response = client.head(item["webpage_url"], headers={"Accept-Encoding": "identity"})
+                    response.raise_for_status()
+                    return {"bytes": int(response.headers.get("content-length") or 0), "approximate": False}
+            except Exception:
+                return {"bytes": 0, "approximate": True}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            # A bounded queue also lets a changed source cancel a long playlist promptly.
+            pending = {}
+            iterator = iter(items)
+            while not cancel.is_set():
+                while len(pending) < 2:
+                    entry = next(iterator, None)
+                    if entry is None:
+                        break
+                    pending[pool.submit(resolve, entry)] = entry[0]
+                if not pending:
+                    break
+                done, _ = concurrent.futures.wait(pending, timeout=0.2, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    item = pending.pop(future)
+                    info = future.result()
+                    if info is not None and not cancel.is_set():
+                        self.app.call_from_thread(self.size_complete, marker, item, info)
+
+    def size_complete(self, marker, item, info):
+        if marker != self.size_marker:
+            return
+        item["_size"] = info
+        if info.get("bytes") and any(r["item"] is item and r["kind"] == "video" for r in self.results):
+            self.size_cache[(item["webpage_url"], self.size_options_key)] = (time.monotonic(), info)
+            if len(self.size_cache) > 2000:
+                self.size_cache.pop(next(iter(self.size_cache)))
+        table = self.query_one("#analysis", DataTable)
+        for i, row in enumerate(self.results):
+            if row["item"] is item and table.row_count > i:
+                table.update_cell(str(i), "size", size_label(info))
+        self.refresh_size_summary()
+
+    def recheck_destination(self, target):
+        self.analysis_cancel.set()
+        self.analysis_cancel = threading.Event()
+        marker = self.analysis_marker = uuid.uuid4().hex
+        rows = self.results[:]
+        for row in rows:
+            row["state"] = "checking"
+            row["file"] = None
+        self.preparing = True
+        self.analysis_started = time.monotonic()
+        self.analysis_phase = "Список сохранён · проверяем совпадения в новой папке…"
+        self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
+        self.query_one("#analyze", Button).disabled = True
+        self.query_one("#stop-analysis", Button).display = True
+        self.recheck_rows = rows
+        self.check_destination(marker, rows, target, self.analysis_cancel)
+
+    @work(thread=True, exclusive=True, group="destination-check")
+    def check_destination(self, marker, rows, target, cancel):
+        try:
+            dest = destination(target)
+            videos = [r for r in rows if r["kind"] == "video"]
+            checked = compare_or_wait([r["item"] for r in videos], dest, cancel=cancel.is_set) if videos else []
+            iterator = iter(checked)
+            result = []
+            for old in rows:
+                row = next(iterator) if old["kind"] == "video" else {**old, "state": "new"}
+                row.update(kind=old["kind"], group=old["group"], selected=old["selected"] and row["state"] != "present")
+                result.append(row)
+            if not cancel.is_set():
+                self.app.call_from_thread(self.destination_checked, marker, result, target)
+        except Exception as error:
+            if not cancel.is_set():
+                self.app.call_from_thread(self.destination_check_failed, marker, str(error))
+
+    def destination_checked(self, marker, rows, target):
+        if marker != self.analysis_marker or target != self.query_one("#destination", Input).value:
+            return
+        self.finish_preparation()
+        self.recheck_rows = None
+        self.results, self.analysis_destination = rows, target
+        self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
+
+    def destination_check_failed(self, marker, error):
+        if marker != self.analysis_marker:
+            return
+        self.finish_preparation()
+        for row in self.results:
+            row["state"] = "unavailable"
+        self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
+        self.query_one("#enqueue", Button).disabled = True
+        self.query_one("#analysis-status", Static).update(
+            Text("Список сохранён. Не удалось проверить новую папку: " + error)
         )
 
     def analyze_sources(self, autostart=False):
         if self.preparing:
             return
+        self.size_cancel.set()
         raw = self.query_one("#sources", TextArea).text
         if not raw.strip():
             self.query_one("#analysis-status", Static).update("Сначала вставьте ссылку или выберите исходный файл.")
@@ -1154,10 +1411,12 @@ class FlowApp(App):
         self.analysis_marker = marker
         self.analysis_cancel.set()
         self.analysis_cancel = threading.Event()
+        self.previous_analysis = self.results[:] if self.analysis_source == raw else []
         self.analysis_destination = self.query_one("#destination", Input).value
         self.analysis_source = raw
-        self.results = []
-        self.query_one("#analysis", DataTable).clear()
+        if not self.previous_analysis:
+            self.results = []
+            self.query_one("#analysis", DataTable).clear()
         self.preparing = True
         self.analysis_started = time.monotonic()
         self.analysis_phase = "Получаем сведения об источнике…"
@@ -1188,9 +1447,17 @@ class FlowApp(App):
     def cancel_preparation(self, message="Подготовка отменена. Загрузка не запущена."):
         self.analysis_cancel.set()
         self.analysis_marker = uuid.uuid4().hex
-        self.results = []
+        if self.recheck_rows is None:
+            self.results = []
+        else:
+            self.recheck_rows = None
+            self.analysis_destination = None
+            for row in self.results:
+                row["state"] = "unavailable"
+            self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
         self.analysis_source = None
         self.finish_preparation()
+        self.query_one("#enqueue", Button).disabled = bool(self.results)
         self.query_one("#analysis-status", Static).update(Text(message))
 
     def start_download(self):
@@ -1273,8 +1540,16 @@ class FlowApp(App):
         if marker != self.analysis_marker:
             return
         self.finish_preparation()
+        previous = {r["item"]["webpage_url"]: r["selected"] for r in self.previous_analysis}
+        for row in results:
+            source = row["item"]["webpage_url"]
+            if source in previous:
+                row["selected"] = previous[source] and row["state"] != "present"
+        self.previous_analysis = []
         self.results = results
         self.fill_analysis()
+        if not (autostart and len(results) == 1 and results[0]["selected"]):
+            self.start_sizes()
         if len(results) == 1 and results[0]["kind"] == "torrent":
             self.pick_torrent(results[0], launch=requested_start)
             return
@@ -1309,6 +1584,11 @@ class FlowApp(App):
                 return
             item["selected_files"] = choice["indices"]
             item["torrent_policy"] = choice["policy"]
+            files = item["torrent_info"]["files"]
+            item["_size"] = {
+                "bytes": sum(f["length"] for i, f in enumerate(files) if i in choice["indices"]),
+                "approximate": False,
+            }
             row["selected"] = bool(choice["indices"])
             self.fill_analysis()
             self.query_one("#enqueue", Button).label = "Начать загрузку торрента"
@@ -1334,7 +1614,11 @@ class FlowApp(App):
         if marker != self.analysis_marker:
             return
         self.finish_preparation()
-        self.results = []
+        self.results = self.previous_analysis
+        if self.results:
+            self.analysis_destination = None
+            self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
+            self.query_one("#enqueue", Button).disabled = True
         from .safety import redacted
 
         error = redacted(error)
@@ -1414,6 +1698,8 @@ class FlowApp(App):
             for r in selected:
                 item = r["item"]
                 options = opts.copy()
+                if item.get("_size", {}).get("bytes"):
+                    options["expected_bytes"] = item["_size"]["bytes"]
                 source = item["webpage_url"]
                 if (r["kind"], source, dest) in active:
                     continue
@@ -1452,6 +1738,7 @@ class FlowApp(App):
             self.start_worker()
             self.query_one("#tabs", TabbedContent).active = "queue"
             self.refresh_queue()
+            self.size_cancel.set()
             self.results = []
             self.query_one("#selection").display = False
             self.analysis_source = None

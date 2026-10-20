@@ -15,12 +15,7 @@ from .safety import FlowError, filename, remote, url
 from .storage import stat_file
 
 
-def video(source, stage, options, guard, progress):
-    ready = stage / "output.json"
-    if ready.exists():
-        p = stage / json.loads(ready.read_text())["name"]
-        if p.is_file() and p.stat().st_size:
-            return p
+def video_format(options):
     quality = options.get("quality", "best")
     cap = "" if quality == "best" else f"[height<=?{int(quality)}]"
     language = options.get("audio_language", "").strip()
@@ -28,6 +23,15 @@ def video(source, stage, options, guard, progress):
         raise FlowError("Неверный код языка аудиодорожки")
     audio = f"[language^={language}]" if language else ""
     fmt = f"bv*{cap}+ba{audio}/b{cap}" if language else f"bv*{cap}+ba/b{cap}"
+    return options.get("format_id") or ("ba/b" if options.get("audio_only") else fmt)
+
+
+def video(source, stage, options, guard, progress):
+    ready = stage / "output.json"
+    if ready.exists():
+        p = stage / json.loads(ready.read_text())["name"]
+        if p.is_file() and p.stat().st_size:
+            return p
     args = [
         tool("yt-dlp"),
         "--ignore-config",
@@ -54,7 +58,7 @@ def video(source, stage, options, guard, progress):
         "--progress-template",
         "download:FLOW:%(progress)j",
         "--format",
-        options.get("format_id") or ("ba/b" if options.get("audio_only") else fmt),
+        video_format(options),
     ]
     if options.get("audio_only"):
         args += ["--extract-audio", "--audio-format", options.get("audio_format", "m4a")]
@@ -75,16 +79,24 @@ def video(source, stage, options, guard, progress):
         args += ["--limit-rate", str(options["rate_limit"])]
     args += ["--", url(source)]
 
+    parts = {}
+
     def on_line(line):
         if line.startswith("FLOW:"):
             try:
                 d = json.loads(line[5:])
-                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                parts[d.get("filename", "media")] = d
+                downloaded = sum(p.get("downloaded_bytes") or 0 for p in parts.values())
+                known = sum(p.get("total_bytes") or p.get("total_bytes_estimate") or 0 for p in parts.values())
+                total = max(known, options.get("expected_bytes") or 0)
                 progress(
-                    d.get("downloaded_bytes", 0) / total if total else 0,
+                    downloaded / total if total else 0,
                     d.get("speed") or 0,
                     d.get("eta") or 0,
                     "processing" if d.get("status") == "finished" else "downloading",
+                    downloaded=downloaded,
+                    total=total,
+                    approximate=total > known or any(not p.get("total_bytes") for p in parts.values()),
                 )
             except (ValueError, TypeError):
                 return
@@ -148,7 +160,7 @@ def direct(source, stage, options, guard, progress):
                 json.dumps({"etag": response.headers.get("etag"), "modified": response.headers.get("last-modified")})
             )
             length = int(response.headers.get("content-length", 0))
-            total = offset + length
+            total = offset + length if length else 0
             current = offset
             with part.open("ab" if offset else "wb") as out:
                 for chunk in response.iter_bytes(256 * 1024):
@@ -157,7 +169,12 @@ def direct(source, stage, options, guard, progress):
                     current += len(chunk)
                     speed = (current - offset) / max(0.01, time.monotonic() - start)
                     progress(
-                        current / total if total else 0, speed, (total - current) / speed if speed else 0, "downloading"
+                        current / total if total else 0,
+                        speed,
+                        (total - current) / speed if speed else 0,
+                        "downloading",
+                        downloaded=current,
+                        total=total,
                     )
                     limit = str(options.get("rate_limit", "")).strip()
                     if limit:
@@ -224,7 +241,14 @@ def stream_direct(source, dest, guard, progress):
                 sha.update(chunk)
                 count += len(chunk)
                 speed = count / max(0.01, time.monotonic() - start)
-                progress(count / total if total else 0, speed, (total - count) / speed if speed else 0, "uploading")
+                progress(
+                    count / total if total else 0,
+                    speed,
+                    (total - count) / speed if speed else 0,
+                    "uploading",
+                    downloaded=count,
+                    total=total,
+                )
         p.stdin.close()
         deadline = time.monotonic() + 120
         while p.poll() is None:

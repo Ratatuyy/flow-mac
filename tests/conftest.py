@@ -29,6 +29,13 @@ def source_server(tmp_path):
 
 @pytest.fixture(autouse=True)
 def isolated_db(monkeypatch, request):
+    from flow.sizes import selected_size
+
+    def synthetic_size(item, options, **kwargs):
+        value, approximate = selected_size(item)
+        return {"bytes": value, "approximate": approximate}
+
+    monkeypatch.setattr("flow.ui.size_details", synthetic_size)
     monkeypatch.setattr("flow.services.stop_service", lambda *a, **kw: None)
     monkeypatch.setattr("flow.services.ensure_worker", lambda *a, **kw: None)
     monkeypatch.setattr("flow.services.install_service", lambda *a, **kw: None)

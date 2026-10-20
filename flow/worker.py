@@ -62,30 +62,46 @@ class Executor:
             if shutil.disk_usage(p).free < float(self.cfg["min_free_gib"]) * GIB:
                 raise WaitSpace("На накопителе назначения достигнут резерв свободного места")
 
-    def progress(self, value, speed=0, eta=0, state=None):
-        if time.monotonic() - self.last_progress < 0.4:
+    def progress(self, value, speed=0, eta=0, state=None, *, downloaded=None, total=None, approximate=False):
+        if value < 1 and time.monotonic() - self.last_progress < 0.4:
             return
         self.last_progress = time.monotonic()
         fields = {"progress": min(1, max(0, value)), "speed": speed, "eta": eta}
         if state:
             fields["state"] = state
+        if downloaded is not None:
+            fields.update(
+                bytes_done=max(0, int(downloaded)), bytes_total=max(0, int(total or 0)), bytes_approx=int(approximate)
+            )
         self.db.update(self.job["id"], **fields)
 
     def state(self, s):
-        self.db.update(self.job["id"], state=s, speed=0, eta=0, error="")
+        self.last_progress = 0
+        fields = {"state": s, "speed": 0, "eta": 0, "error": ""}
+        if s in ("downloading", "uploading", "processing"):
+            fields.update(progress=0, bytes_done=0, bytes_total=0, bytes_approx=0)
+        self.db.update(self.job["id"], **fields)
 
     def upload_progress(self, line):
         try:
             data = json.loads(line)
             stats = data.get("stats", {})
-            total = stats.get("totalBytes", 0)
-            self.progress(stats.get("bytes", 0) / total if total else 0, stats.get("speed", 0), stats.get("eta") or 0)
+            total = stats.get("totalBytes") or getattr(self, "transfer_total", 0)
+            self.progress(
+                stats.get("bytes", 0) / total if total else 0,
+                stats.get("speed", 0),
+                stats.get("eta") or 0,
+                downloaded=stats.get("bytes", 0),
+                total=total,
+            )
         except (ValueError, TypeError):
             return
 
     def publish(self, path, dest, meta):
         self.guard()
         self.state("uploading" if remote(dest) else "processing")
+        self.transfer_total = path.stat().st_size
+        self.db.update(self.job["id"], bytes_total=self.transfer_total)
         hs = transfer(
             path,
             dest,
@@ -96,6 +112,7 @@ class Executor:
             on_verify=lambda: self.state("verifying"),
         )
         self.db.record(meta, dest, path.stat().st_size, hs)
+        self.db.update(self.job["id"], bytes_done=path.stat().st_size, bytes_total=path.stat().st_size, bytes_approx=0)
         return hs
 
     def execute(self):
@@ -285,7 +302,12 @@ class Executor:
                 info = tr.info(tid)
                 if info.get("errorString"):
                     raise FlowError(info["errorString"])
-                self.progress(info["percentDone"], info.get("rateDownload", 0), info.get("eta", 0))
+                current = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
+                total = sum(f["length"] for f in current)
+                done = total if info["percentDone"] >= 1 else sum(f.get("bytesCompleted", 0) for f in current)
+                self.progress(
+                    info["percentDone"], info.get("rateDownload", 0), info.get("eta", 0), downloaded=done, total=total
+                )
                 if info["percentDone"] >= 1:
                     break
                 time.sleep(1)
