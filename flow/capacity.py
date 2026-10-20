@@ -1,9 +1,8 @@
 """Read-only local volume and cloud quota snapshots for the header."""
 
-import plistlib
+import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from .config import tool, GIB
 from .process import json_run
@@ -11,27 +10,25 @@ from .safety import remote
 
 
 def capacity_snapshot(destination, watch_root=""):
-    result = {"mac": shutil.disk_usage(Path.home()).free, "external": [], "cloud": None, "cloud_state": "none"}
-    if sys.platform == "darwin":
-        try:
-            raw = subprocess.run(["/usr/sbin/diskutil", "list", "-plist", "external"],
-                                 capture_output=True, timeout=5, check=True)
-            disks = plistlib.loads(raw.stdout).get("AllDisksAndPartitions", [])
-            for disk in disks:
-                # APFS volumes may be nested below containers. Only mounted
-                # external storage is inspected; disk images/internal volumes
-                # are not mistaken for a second MacBook disk.
-                pending = [disk]
-                while pending:
-                    entry = pending.pop()
-                    pending.extend(entry.get("Partitions", []))
-                    pending.extend(entry.get("APFSVolumes", []))
-                    mount = entry.get("MountPoint")
-                    if mount and Path(mount).is_dir():
-                        result["external"].append((entry.get("VolumeName") or Path(mount).name,
-                                                   shutil.disk_usage(mount).free))
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+    result = {"mac": shutil.disk_usage(Path.home()).free, "storage": None,
+              "storage_state": "disconnected", "cloud": None, "cloud_state": "none"}
+    try:
+        mounts = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5, check=True).stdout
+        for line in mounts.splitlines():
+            match = re.search(r" on (.+) \(([^,)]+)", line)
+            if not match:
+                continue
+            mount, filesystem = match.groups()
+            # The requested NAS only. diskutil's "external" list can include
+            # CoreSimulator disk images and misses SMB shares entirely.
+            if Path(mount).name != "Storage" or filesystem not in ("smbfs", "nfs", "afpfs"):
+                continue
+            result["storage_state"] = "unavailable"
+            usage = subprocess.run(["/bin/df", "-kP", mount], capture_output=True, text=True, timeout=5, check=True)
+            result.update(storage=int(usage.stdout.splitlines()[-1].split()[3]) * 1024, storage_state="ready")
+            break
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
     cloud = next((value.split(":", 1)[0] + ":" for value in (destination, watch_root) if remote(value)), None)
     if cloud:
         result.update(cloud_state="unavailable", cloud_remote=cloud)
@@ -49,18 +46,19 @@ def capacity_snapshot(destination, watch_root=""):
 
 def capacity_label(snapshot, active, reserve, width):
     def free(value):
-        return f"{value / GIB:.0f} ГиБ"
+        return f"{value / 10**9:.0f} ГБ"
 
     items = ["Свободно: MacBook " + (free(snapshot["mac"]) if snapshot.get("mac") is not None else "…")]
-    for name, value in snapshot.get("external", []):
-        name = name[:16] + "…" if len(name) > 17 else name
-        items.append(f"Внешний {name}: {free(value)}")
+    storage_state = snapshot.get("storage_state", "loading")
+    storage = free(snapshot["storage"]) if storage_state == "ready" else {
+        "loading": "…", "disconnected": "не подключён", "unavailable": "недоступно"}.get(storage_state, "…")
+    items.append("Storage " + storage)
     state = snapshot.get("cloud_state", "loading")
     cloud = free(snapshot["cloud"]) if state == "ready" else "…" if state == "loading" else "недоступно"
     if state != "none":
         label = "Google Диск" if snapshot.get("cloud_remote", "gdrive:").startswith("gdrive") else "Облако"
         items.append(label + " " + cloud)
-    items += [f"Очередь {active}", f"Резерв {reserve:g} ГиБ"]
+    items += [f"Очередь {active}", f"Резерв {reserve * GIB / 10**9:.0f} ГБ"]
     # Wrap only between indicators. Narrow windows keep all quotas visible.
     lines, current = [], ""
     for item in items:

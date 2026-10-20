@@ -124,14 +124,14 @@ def test_line_graph_is_connected_bounded_and_resets_for_next_stage():
     assert any(ord(c) > 0x2801 for row in graph for c in row)
     graphs = TransferGraphs()
     job = {"id": "own", "title": "Own", "state": "downloading", "speed": 100, "progress": 0.5, "progress_at": 100}
-    for now in range(100, 250):
+    for now in range(100, 800):
         graphs.sample([job], now)
-    assert len(graphs.histories["own"][1]) == 120
+    assert len(graphs.histories["own"][1]) == 600
     assert graphs.histories["own"][1][-1][1] == 0  # No frozen speed after missing updates.
-    job.update(state="uploading", progress=0, progress_at=250)
-    graphs.sample([job], 250)
+    job.update(state="uploading", progress=0, progress_at=800)
+    graphs.sample([job], 800)
     assert len(graphs.histories["own"][1]) == 1
-    graphs.sample([job], 1000)
+    graphs.sample([job], 2000)
     assert len(graphs.histories["own"][1]) == 1
     graphs.sample([])
     assert not graphs.histories

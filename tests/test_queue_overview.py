@@ -1,4 +1,3 @@
-import plistlib
 import time
 from types import SimpleNamespace
 
@@ -32,7 +31,7 @@ def test_group_progress_counts_destination_once_and_includes_finished_files():
     assert totals["ready"] == 1 and totals["count"] == 2
     assert totals["fraction"] == pytest.approx(1100 / 3000)
     assert totals["average"] == pytest.approx(1100 / 26)
-    assert totals["eta"] == pytest.approx(1900 / (1100 / 26))
+    assert totals["eta"] == pytest.approx(20)  # 1900 bytes at 100 B/s, then verification.
     # Staging bytes have not arrived at the cloud destination yet.
     jobs[1].update(state="downloading", bytes_done=1500)
     assert group_totals(jobs, events, now=30)["received"] == 1000
@@ -65,16 +64,18 @@ def test_group_does_not_mix_unrelated_history_and_retains_completed_summary():
 
 @pytest.mark.parametrize("width", [64, 80, 120])
 def test_capacity_labels_keep_each_storage_and_never_duplicate_internal_disk(width):
-    data = {"mac": 80 * GIB, "external": [("Own SSD", 240 * GIB)], "cloud": 1250 * GIB, "cloud_state": "ready"}
+    data = {"mac": 80 * 10**9, "storage": 240 * 10**9, "storage_state": "ready",
+            "cloud": 1250 * 10**9, "cloud_state": "ready"}
     label = capacity_label(data, 12, 15, width)
     assert label.count("MacBook") == 1
-    assert "Own SSD" in label and "Google Диск 1250 ГиБ" in label
+    assert "Storage 240 ГБ" in label and "Google Диск 1250 ГБ" in label
+    assert "ГиБ" not in label
     assert "Свободно" in label and all(len(line) <= width for line in label.splitlines())
 
 
 def test_quota_failure_is_unavailable_instead_of_zero(monkeypatch):
     from flow import capacity
-    monkeypatch.setattr(capacity.sys, "platform", "linux")
+    monkeypatch.setattr(capacity.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=""))
     monkeypatch.setattr(capacity, "tool", lambda name: name)
     monkeypatch.setattr(capacity, "json_run", lambda *a, **kw: (_ for _ in ()).throw(ConnectionError()))
     data = capacity_snapshot("gdrive:own")
@@ -82,13 +83,19 @@ def test_quota_failure_is_unavailable_instead_of_zero(monkeypatch):
     assert "недоступно" in capacity_label(data, 1, 15, 100)
 
 
-def test_quota_and_external_mounts_are_read_once_outside_ui(monkeypatch, tmp_path):
+def test_only_network_storage_is_read_and_simulator_images_are_ignored(monkeypatch):
     from flow import capacity
-    monkeypatch.setattr(capacity.sys, "platform", "darwin")
-    own_disk = tmp_path / "own-external"
-    own_disk.mkdir()
-    payload = {"AllDisksAndPartitions": [{"Partitions": [{"MountPoint": str(own_disk), "VolumeName": "Own SSD"}]}]}
-    monkeypatch.setattr(capacity.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=plistlib.dumps(payload)))
+    mounts = ("/dev/disk9 on /Library/Developer/CoreSimulator/Volumes/Fixture (apfs, read-only)\n"
+              "//fixture@nas.test/Storage on /Volumes/Storage (smbfs, nodev)\n")
+    reads = []
+
+    def run(args, **kwargs):
+        reads.append(args)
+        return SimpleNamespace(stdout=mounts if args[0] == "/sbin/mount" else
+                               "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                               "//fixture/Storage 900000000 100000000 800000000 12% /Volumes/Storage\n")
+
+    monkeypatch.setattr(capacity.subprocess, "run", run)
     monkeypatch.setattr(capacity, "tool", lambda name: name)
     calls = []
 
@@ -98,7 +105,9 @@ def test_quota_and_external_mounts_are_read_once_outside_ui(monkeypatch, tmp_pat
 
     monkeypatch.setattr(capacity, "json_run", quota)
     data = capacity_snapshot("gdrive:own")
-    assert data["external"][0][0] == "Own SSD" and data["external"][0][1] > 0
+    assert data["storage"] == 800000000 * 1024 and data["storage_state"] == "ready"
+    assert [args[-1] for args in reads if args[0] == "/bin/df"] == ["/Volumes/Storage"]
+    assert "Simulator" not in capacity_label(data, 1, 15, 120)
     assert data["cloud"] == 1500 * GIB
     assert len(calls) == 1 and calls[0][1]["timeout"] <= 15
 
@@ -107,7 +116,7 @@ def test_quota_and_external_mounts_are_read_once_outside_ui(monkeypatch, tmp_pat
 async def test_full_width_graph_click_selects_file_and_footer_stays_below_list(monkeypatch, tmp_path, size):
     monkeypatch.setattr("flow.ui.remotes", lambda: [])
     monkeypatch.setattr("flow.ui.capacity_snapshot", lambda *a: {
-        "mac": 80 * GIB, "external": [("Own SSD", 240 * GIB), ("Own SD", 40 * GIB)],
+        "mac": 80 * GIB, "storage": 240 * GIB, "storage_state": "ready",
         "cloud": 1250 * GIB, "cloud_state": "ready"})
     db = Database()
     ids = [db.add("video", f"https://example.test/{n}", f"Own {n}", str(tmp_path), config(), group_id="own")

@@ -1,10 +1,9 @@
-"""Small connected Braille line charts, bounded to the last two minutes."""
+"""Connected Braille speed charts that grow left to right, then scroll."""
 
 from collections import deque
 import math
 import time
 from rich.text import Text
-from .config import pretty_bytes
 
 
 def line_chart(values, width, height, ceiling):
@@ -19,15 +18,13 @@ def line_chart(values, width, height, ceiling):
     values = list(values)
     if not values:
         return [" " * width] * height
-    # Keep short histories at the right edge. One column represents one second;
-    # downsample a full window so the chart fits narrow terminals too.
-    if len(values) > width:
-        values = [values[round(i * (len(values) - 1) / (width - 1))] for i in range(width)]
-    start = (width - len(values)) * 2
+    # One sample per column. Start at the left; once full, discard old points
+    # at the left instead of stretching or right-aligning a short history.
+    values = values[-width:]
     previous = None
     for i, value in enumerate(values):
         value = value if math.isfinite(value) else 0
-        x = start + i * 2
+        x = i * 2
         y = round((1 - min(1, max(0, value / max(1, ceiling)))) * (height * 4 - 1))
         if previous is not None:
             old_x, old_y = previous
@@ -53,9 +50,9 @@ class TransferGraphs:
                 continue
             current = self.histories.get(job["id"])
             if current is None or current[0] != job["state"]:
-                current = self.histories[job["id"]] = (job["state"], deque(maxlen=120))
+                current = self.histories[job["id"]] = (job["state"], deque(maxlen=600))
             history = current[1]
-            while history and now - history[0][0] >= 120:
+            while history and now - history[0][0] >= 600:
                 history.popleft()
             if history and now - history[-1][0] < 0.9:
                 continue
@@ -64,15 +61,24 @@ class TransferGraphs:
 
     def lines(self, job, width, light=False):
         history = self.histories[job["id"]][1]
-        speeds = [row[1] for row in history]
+        sidebar = 21
+        chart_width = max(2, width - sidebar - 4)
+        speeds = [row[1] for row in history][-chart_width:]
         peak, average = max(speeds, default=0), sum(speeds) / max(1, len(speeds))
-        sidebar = 22
-        chart = line_chart(speeds, max(2, width - sidebar - 3), 3, peak)
-        metrics = [f"Пик {pretty_bytes(peak)}/с", f"Сред. {pretty_bytes(average)}/с",
-                   "Ожидаем данные…" if speeds and speeds[-1] == 0 else ""]
+        chart = line_chart(speeds, chart_width, 3, peak)
+        factor, unit = (10**6, "МБ/с") if peak == 0 else (1, "Б/с")
+        for threshold, label in ((10**3, "КБ/с"), (10**6, "МБ/с"), (10**9, "ГБ/с")):
+            if peak >= threshold:
+                factor, unit = threshold, label
+        metrics = [("ПИК", "СРЕДНЯЯ"),
+                   (f"{peak / factor:.1f}".replace(".", ","), f"{average / factor:.1f}".replace(".", ",")),
+                   (unit, unit)]
+        foreground = "#253020" if light else "#e8ebe2"
         lines = []
-        for curve, metric in zip(chart, metrics, strict=True):
+        for index, (curve, metric) in enumerate(zip(chart, metrics, strict=True)):
             line = Text(" " + curve, style="#486d35" if light else "#bada98", no_wrap=True)
-            line.append("  " + metric, style="dim")
+            line.append(" │ ", style="dim " + foreground)
+            style = ("bold " if index == 1 else "dim ") + foreground
+            line.append(f"{metric[0]:^9} {metric[1]:^9}", style=style)
             lines.append(line)
         return lines
