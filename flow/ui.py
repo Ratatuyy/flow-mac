@@ -33,7 +33,7 @@ from textual.widgets import (
     TextArea,
 )
 from . import __version__
-from .catalog import analyze, audit, compare_or_wait, episode, import_library, output_name, video_details, size_details
+from .catalog import analyze, audit, compare_or_wait, episode, import_library, output_name, video_details, size_details, suggested_folder
 from .config import config, pretty_bytes, save_config
 from .db import Database, STATES
 from .dialogs import choose_folder, choose_file
@@ -1835,15 +1835,11 @@ class FlowApp(App):
             return
         item = self.results[0]["item"]
         cfg = config()
-        ep = episode(item)
-        from .safety import filename
-
         current = destination(self.query_one("#destination", Input).value)
-        proposed = None
-        if cfg["series_folders"] and ep.get("series") and ep.get("season"):
-            proposed = join(join(current, filename(ep["series"])), f"Сезон {int(ep['season']):02}")
-        elif cfg["playlist_folders"] and item.get("playlist_title"):
-            proposed = join(current, filename(item["playlist_title"]))
+        proposed = suggested_folder(current, item, cfg)
+        if proposed == current:
+            self.notify("Папка уже выбрана. Список и результаты проверки сохранены.")
+            return
         if proposed:
             self.push_screen(
                 Confirm("Использовать предложенную папку?\n" + proposed),

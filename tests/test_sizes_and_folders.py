@@ -7,6 +7,7 @@ import pytest
 from textual.widgets import Button, Collapsible, DataTable, Input, Static
 
 from flow.config import config, save_config
+from flow.catalog import suggested_folder
 from flow.db import Database
 from flow.safety import FlowError
 from flow.sizes import selected_size, size_label, total_label, byte_progress
@@ -262,3 +263,47 @@ async def test_preview_refresh_keeps_visible_rows_and_manual_selection(tmp_path,
         await pilot.pause(0.3)
         assert [r["selected"] for r in app.results] == [False, True]
         assert app.query_one("#analysis", DataTable).row_count == 2
+
+
+@pytest.mark.parametrize("root", ["gdrive:Library", "/tmp/own-library"])
+def test_suggested_folder_does_not_nest_existing_series_or_playlist(root):
+    options = {"series_folders": True, "playlist_folders": True}
+    item = {"series": "Own series", "season_number": 2}
+    expected = root + "/Own series/Сезон 02"
+    assert suggested_folder(root, item, options) == expected
+    assert suggested_folder(root + "/Own series", item, options) == expected
+    assert suggested_folder(expected, item, options) == expected
+    assert suggested_folder(root + "/Own series/Сезон 01", item, options) == expected
+    playlist = {"playlist_title": "Own playlist"}
+    assert suggested_folder(root + "/Own playlist", playlist, options) == root + "/Own playlist"
+    assert suggested_folder("gdrive:", playlist, options) == "gdrive:Own playlist"
+    assert suggested_folder(root, {}, options) is None
+
+
+async def test_suggest_existing_season_keeps_present_statuses_and_missing_selection(tmp_path, monkeypatch):
+    target = str(tmp_path / "Own series" / "Сезон 02")
+    save_config({"destination": target})
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    calls = []
+    monkeypatch.setattr("flow.ui.compare_or_wait", lambda *args, **kw: calls.append(args) or [])
+    app = FlowApp()
+    async with app.run_test(size=(110, 40)) as pilot:
+        await pilot.pause()
+        app.analysis_destination = target
+        app.results = [
+            {"kind": "video", "group": "own", "state": "missing" if i == 1 else "present",
+             "selected": i == 1, "file": None if i == 1 else {"Path": f"Own {i}.mkv"},
+             "item": {"id": str(i), "title": f"Own {i}", "series": "Own series", "season_number": 2,
+                      "_size": {"bytes": 1000, "approximate": True}}}
+            for i in range(3)]
+        app.fill_analysis()
+        original = [dict(r) for r in app.results]
+        app.suggest_folder()
+        app.suggest_folder()
+        await pilot.pause()
+        assert app.query_one("#destination", Input).value == target
+        assert app.results == original
+        assert [r["state"] for r in app.results] == ["present", "missing", "present"]
+        assert [r["selected"] for r in app.results] == [False, True, False]
+        assert not calls and not app.preparing
+        assert "Уже есть 2" in str(app.query_one("#analysis-status", Static).render())

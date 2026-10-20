@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from .config import tool, config
 from .db import Database
 from .process import json_run, cookie_options
-from .safety import FlowError, filename, join, url
+from .safety import FlowError, filename, join, url, remote
 from .storage import listing
 
 DIRECT_EXT = {
@@ -91,6 +91,30 @@ def output_name(meta, options):
         return filename(template.format_map(allowed))
     except (KeyError, ValueError, AttributeError):
         raise FlowError("Шаблон имени поддерживает только {title}, {id}, {playlist}") from None
+
+
+def suggested_folder(current, item, options):
+    """Append only missing folder levels; repeated suggestions are idempotent."""
+    ep = episode(item)
+    parts = []
+    if options.get("series_folders") and ep.get("series") and ep.get("season"):
+        parts = [filename(ep["series"]), f"Сезон {int(ep['season']):02}"]
+    elif options.get("playlist_folders") and item.get("playlist_title"):
+        parts = [filename(item["playlist_title"])]
+    if not parts:
+        return None
+    path = current.split(":", 1)[1] if remote(current) else current
+    existing = path.strip("/").split("/") if path.strip("/") else []
+    if len(parts) == 2 and len(existing) >= 2 and existing[-2] == parts[0] and re.fullmatch(r"Сезон \d+", existing[-1]):
+        return join(current.rsplit("/", 1)[0], parts[1])
+    for count in range(min(len(existing), len(parts)), 0, -1):
+        if existing[-count:] == parts[:count]:
+            parts = parts[count:]
+            break
+    proposed = current
+    for part in parts:
+        proposed = join(proposed, part)
+    return proposed
 
 
 def analyze(source: str, *, cancel=None):
