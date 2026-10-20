@@ -576,6 +576,7 @@ class FlowApp(App):
                 yield Static(
                     "Отмена сохраняет уже загруженные данные. Повторная попытка использует проверяемые результаты предыдущего запуска.",
                     classes="muted",
+                    id="queue-note",
                 )
             with TabPane("Смотреть", id="library"):
                 with VerticalScroll():
