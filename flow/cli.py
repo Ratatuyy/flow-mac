@@ -39,7 +39,7 @@ def parser():
 
 
 def enqueue(sources, args, upload=False):
-    from .catalog import analyze, compare_or_wait
+    from .catalog import analyze, compare_or_wait, upload_item
     from .services import ensure_worker
 
     dest = destination(args.dest or config()["destination"])
@@ -55,7 +55,7 @@ def enqueue(sources, args, upload=False):
     for source in sources:
         if upload and Path(source).expanduser().exists():
             source = str(Path(source).expanduser().absolute())
-            result = {"kind": "upload", "items": [{"id": source, "title": Path(source).name, "webpage_url": source}]}
+            result = {"kind": "upload", "items": [upload_item(source)]}
         else:
             result = analyze(source)
         if upload and result["kind"] != "upload":
@@ -73,6 +73,8 @@ def enqueue(sources, args, upload=False):
                 continue
             item = row["item"]
             opts = options.copy()
+            if item.get("_size", {}).get("bytes"):
+                opts["expected_bytes"] = item["_size"]["bytes"]
             if result["kind"] == "upload":
                 opts["source_volume"] = volume_identity(source)
                 if args.move and synced(Path(source)):

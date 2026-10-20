@@ -48,6 +48,18 @@ def classify(source: str) -> str:
     return "direct" if Path(urlsplit(source).path).suffix.lower() in DIRECT_EXT else "video"
 
 
+def upload_item(path):
+    """A file's stat is available even when one-click start skips size probing."""
+    path = Path(path).expanduser().absolute()
+    item = {"id": str(path), "title": path.name, "webpage_url": str(path)}
+    try:
+        if path.is_file():
+            item["_size"] = {"bytes": path.stat().st_size, "approximate": False}
+    except OSError:
+        pass  # A disconnected source stays queued for normal volume/retry checks.
+    return item
+
+
 def episode(meta: dict, options=None) -> dict:
     result = {}
     for a, b in (("series", "series"), ("season_number", "season"), ("episode_number", "episode")):
@@ -217,7 +229,7 @@ def analyze(source: str, *, cancel=None):
         return {"kind": kind, "title": name, "items": [{"id": source, "title": name, "webpage_url": source}]}
     if kind == "upload":
         p = Path(source).expanduser().resolve()
-        return {"kind": kind, "title": p.name, "items": [{"id": str(p), "title": p.name, "webpage_url": str(p)}]}
+        return {"kind": kind, "title": p.name, "items": [upload_item(p)]}
     return {
         "kind": kind,
         "title": "Торрент",

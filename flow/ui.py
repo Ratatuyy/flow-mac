@@ -33,7 +33,7 @@ from textual.widgets import (
     TextArea,
 )
 from . import __version__
-from .catalog import analyze, audit, compare_or_wait, episode, folder_key, import_library, output_name, video_details, size_details, suggested_folder
+from .catalog import analyze, audit, compare_or_wait, episode, folder_key, import_library, output_name, upload_item, video_details, size_details, suggested_folder
 from .config import config, pretty_bytes, save_config
 from .db import Database, STATES
 from .dialogs import choose_folder, choose_file
@@ -1600,7 +1600,7 @@ class FlowApp(App):
                 )
                 if self.upload_mode and Path(source).expanduser().exists():
                     p = Path(source).expanduser().absolute()
-                    result = {"kind": "upload", "items": [{"id": str(p), "title": p.name, "webpage_url": str(p)}]}
+                    result = {"kind": "upload", "items": [upload_item(p)]}
                 else:
                     result = analyze(source, cancel=cancel.is_set)
                 review = review or result.get("is_playlist", False) or result["kind"] == "torrent"

@@ -128,3 +128,30 @@ async def test_cancel_preparation_stops_before_queue(monkeypatch, tmp_path):
         assert not app.query_one("#enqueue", Button).disabled
         assert not app.query_one("#stop-analysis", Button).display
         app.query_one("#destination", Input).value = str(tmp_path / "new")
+
+
+async def test_one_click_local_upload_retains_size_before_worker_starts(monkeypatch, tmp_path):
+    source = tmp_path / "own.mkv"
+    source.write_bytes(b"own fixture" * 100)
+    save_config({"destination": str(tmp_path / "destination")})
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    app = FlowApp([str(source)], upload=True)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.click("#enqueue")
+        await pilot.pause(0.4)
+        job, = Database().jobs()
+        assert job["kind"] == "upload" and job["state"] == "queued"
+        assert job["bytes_total"] == source.stat().st_size
+        assert job["bytes_approx"] == 0
+        assert job["meta"]["_size"]["approximate"] is False
+
+
+def test_command_line_local_upload_retains_size_without_worker(tmp_path):
+    from flow import cli
+
+    source = tmp_path / "own.mkv"
+    source.write_bytes(b"own fixture" * 100)
+    args = cli.parser().parse_args(["--dest", str(tmp_path / "destination")])
+    cli.enqueue([str(source)], args, upload=True)
+    job, = Database().jobs()
+    assert job["bytes_total"] == source.stat().st_size and job["bytes_approx"] == 0
