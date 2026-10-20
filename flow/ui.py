@@ -41,8 +41,8 @@ from .safety import FlowError, destination, join, remote, safe_relative, synced,
 from .storage import listing, mkdir, remotes
 from .sizes import size_label, total_label, byte_progress
 from .transfer_graph import TransferGraphs
-from .queue_view import QueueTable, QueueTotals, column_layout
-from .queue_stats import display_group, group_totals
+from .queue_view import QueueTable, QueueTotals, column_layout, remaining_label
+from .queue_stats import display_group, group_totals, work_elapsed
 from .capacity import capacity_snapshot, capacity_label
 
 
@@ -893,6 +893,9 @@ class FlowApp(App):
             return
         db = Database()
         jobs = db.jobs()
+        events = db.job_events([j["id"] for j in jobs])
+        now = time.time()
+        elapsed = {j["id"]: work_elapsed([j], events, now) for j in jobs}
         self.transfer_graphs.sample(jobs)
         snapshot = [
             (
@@ -908,7 +911,8 @@ class FlowApp(App):
                 j["bytes_approx"],
                 j["meta"].get("_size", {}).get("bytes"),
                 j.get("progress_at", 0),
-                int(time.time()) if j["id"] in self.transfer_graphs.histories else 0,
+                int(elapsed[j["id"]]) if elapsed[j["id"]] is not None else None,
+                int(now) if j["id"] in self.transfer_graphs.histories else 0,
             )
             for j in jobs
         ]
@@ -932,6 +936,7 @@ class FlowApp(App):
                     table.add_columns("Состояние", "Назначение")
                     if self.size.width >= 85:
                         table.add_column("Размер")
+                    table.add_column("Прошло")
                 for j in rows:
                     if selector == "#jobs":
                         percent = int(j["progress"] * 100)
@@ -961,6 +966,9 @@ class FlowApp(App):
                         elif compact and j["state"] == "queued":
                             cells[2] = Text(size_label({"bytes": j["bytes_total"], "approximate": j["bytes_approx"]})
                                             if j["bytes_total"] else byte_progress(j), no_wrap=True)
+                        if compact and self.size.width >= 80:
+                            cells.append(remaining_label(j["eta"]) if j["eta"] > 0 and fresh else "—")
+                        cells.append(remaining_label(elapsed[j["id"]]))
                         table.add_row(*cells, key=j["id"], height=4 if graphed else 1)
                     else:
                         cells = [Text(j["title"]), STATES[j["state"]], Text(j["dest"])]
@@ -968,6 +976,7 @@ class FlowApp(App):
                             cells.append(
                                 size_label({"bytes": j["bytes_total"], "approximate": bool(j["bytes_approx"])})
                             )
+                        cells.append(remaining_label(elapsed[j["id"]]))
                         table.add_row(*cells, key=j["id"])
                 if table.row_count:
                     ids = [j["id"] for j in rows]
@@ -991,7 +1000,7 @@ class FlowApp(App):
             and not (j["state"] == "paused" and j["kind"] == "torrent" and j["meta"].get("torrent_download_complete"))
         ]
         group = display_group(jobs)
-        totals = group_totals(group, db.job_events([j["id"] for j in group]))
+        totals = group_totals(group, events, now)
         self.query_one("#queue-totals", QueueTotals).set_totals(totals, self.size.width)
         self.queue_summary = ""
         if self.worker_failure:

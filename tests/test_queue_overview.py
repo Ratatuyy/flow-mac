@@ -7,7 +7,7 @@ from textual.widgets import TabbedContent, Static
 from flow.capacity import capacity_label, capacity_snapshot
 from flow.config import GIB, config
 from flow.db import Database
-from flow.queue_stats import display_group, group_totals
+from flow.queue_stats import display_group, group_totals, work_elapsed
 from flow.queue_view import QueueTable, QueueTotals
 from flow.ui import FlowApp
 
@@ -31,6 +31,7 @@ def test_group_progress_counts_destination_once_and_includes_finished_files():
     assert totals["ready"] == 1 and totals["count"] == 2
     assert totals["fraction"] == pytest.approx(1100 / 3000)
     assert totals["average"] == pytest.approx(1100 / 26)
+    assert totals["elapsed"] == 26
     assert totals["eta"] == pytest.approx(20)  # 1900 bytes at 100 B/s, then verification.
     # Staging bytes have not arrived at the cloud destination yet.
     jobs[1].update(state="downloading", bytes_done=1500)
@@ -50,6 +51,8 @@ def test_average_excludes_pauses_and_uses_union_of_parallel_work():
               "b": timeline((5, "uploading"), (15, "done"))}
     totals = group_totals(jobs, events, now=50)
     assert totals["average"] == pytest.approx(200 / 25)
+    assert totals["elapsed"] == 25
+    assert work_elapsed([jobs[0]], events, now=90) == 20
     assert totals["fraction"] == 1 and totals["eta"] == 0
 
 
@@ -141,5 +144,20 @@ async def test_full_width_graph_click_selects_file_and_footer_stays_below_list(m
         footer = app.query_one("#queue-totals", QueueTotals)
         assert footer.region.y >= table.region.bottom
         assert app.query_one("#pause").region.bottom <= size[1]
-        assert "Средняя" in footer.render().plain
+        assert "Средняя" in footer.render().plain and "Прошло" in footer.render().plain
+        assert "Прошло" in [column.label.plain for column in table.columns.values()]
+        assert table.get_row(ids[0])[-1] != "—"
+        assert table.get_row(ids[1])[-1] == "—"
         assert "Google Диск" in str(app.query_one("#health", Static).render())
+
+
+def test_elapsed_keeps_completed_phases_and_freezes_during_pause():
+    own = job("own", "uploading")
+    history = {"own": timeline((0, "queued"), (5, "downloading"), (15, "paused"),
+                               (50, "uploading"))}
+    assert work_elapsed([own], history, now=55) == 15
+    history["own"].append({"at": 60, "state": "waiting_network"})
+    assert work_elapsed([own], history, now=500) == 20
+    assert work_elapsed([job("queued")], {}, now=500) is None
+    history["own"] = timeline((10, "analyzing"))
+    assert work_elapsed([own], history, now=10) == 0

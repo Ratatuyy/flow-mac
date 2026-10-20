@@ -22,15 +22,15 @@ def test_chart_starts_on_left_and_then_scrolls_without_stretching():
     assert line_chart(values, 4, 3, 6) == line_chart(values[-4:], 4, 3, 6)
 
 
-def test_peak_and_mean_describe_visible_curve_and_use_aligned_values():
+def test_graph_uses_the_full_width_without_peak_or_mean_labels():
     graphs = TransferGraphs()
     own = dict(id="own", state="uploading", speed=1000000, progress=0.5, progress_at=0)
     for now in range(50):
-        graphs.sample([{**own, "speed": 9000000 if now == 0 else 1000000, "progress_at": now}], now)
+        graphs.sample([{**own, "progress_at": now}], now)
     lines = graphs.lines(own, 40)
-    assert "ПИК" in lines[0].plain and "СРЕДНЯЯ" in lines[0].plain
-    assert "9,0" not in lines[1].plain  # The old peak has scrolled out of view.
-    assert "1,0" in lines[1].plain and "МБ/с" in lines[2].plain
+    assert len(lines) == 3 and all(len(line.plain) == 39 for line in lines)
+    assert all("ПИК" not in line.plain and "СРЕДНЯЯ" not in line.plain for line in lines)
+    assert any(line.plain[-1] != " " for line in lines)
 
 
 def test_forecast_adapts_to_recent_files_and_live_speed_without_changing_all_time_mean():

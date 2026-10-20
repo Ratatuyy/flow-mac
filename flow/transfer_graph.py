@@ -61,24 +61,7 @@ class TransferGraphs:
 
     def lines(self, job, width, light=False):
         history = self.histories[job["id"]][1]
-        sidebar = 21
-        chart_width = max(2, width - sidebar - 4)
+        chart_width = max(2, width - 2)
         speeds = [row[1] for row in history][-chart_width:]
-        peak, average = max(speeds, default=0), sum(speeds) / max(1, len(speeds))
-        chart = line_chart(speeds, chart_width, 3, peak)
-        factor, unit = (10**6, "МБ/с") if peak == 0 else (1, "Б/с")
-        for threshold, label in ((10**3, "КБ/с"), (10**6, "МБ/с"), (10**9, "ГБ/с")):
-            if peak >= threshold:
-                factor, unit = threshold, label
-        metrics = [("ПИК", "СРЕДНЯЯ"),
-                   (f"{peak / factor:.1f}".replace(".", ","), f"{average / factor:.1f}".replace(".", ",")),
-                   (unit, unit)]
-        foreground = "#253020" if light else "#e8ebe2"
-        lines = []
-        for index, (curve, metric) in enumerate(zip(chart, metrics, strict=True)):
-            line = Text(" " + curve, style="#486d35" if light else "#bada98", no_wrap=True)
-            line.append(" │ ", style="dim " + foreground)
-            style = ("bold " if index == 1 else "dim ") + foreground
-            line.append(f"{metric[0]:^9} {metric[1]:^9}", style=style)
-            lines.append(line)
-        return lines
+        chart = line_chart(speeds, chart_width, 3, max(speeds, default=0))
+        return [Text(" " + curve, style="#486d35" if light else "#bada98", no_wrap=True) for curve in chart]

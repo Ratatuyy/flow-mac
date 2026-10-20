@@ -8,12 +8,15 @@ from .config import pretty_bytes
 
 
 def column_layout(width):
-    compact = width < 110
-    title = 30 if not compact else 24 if width >= 80 else 18
-    columns = [("Задание", title), ("Состояние", 21 if not compact else 20),
-               ("Готово / размер" if compact else "Готово", 16 if compact else 10)]
+    compact = width < 114
     if not compact:
-        columns += [("Получено / всего", 22), ("Скорость", 11), ("Осталось", 7)]
+        columns = [("Задание", max(18, width - 96)), ("Состояние", 18), ("Готово", 10),
+                   ("Получено / всего", 20), ("Скорость", 12), ("Осталось", 8), ("Прошло", 8)]
+    elif width >= 80:
+        columns = [("Задание", width - 62), ("Состояние", 16), ("Готово / размер", 16),
+                   ("Осталось", 8), ("Прошло", 8)]
+    else:
+        columns = [("Задание", 16), ("Состояние", 14), ("Готово / размер", 12), ("Прошло", 8)]
     return compact, columns
 
 
@@ -74,12 +77,13 @@ class QueueTotals(Static):
         amount = compact_bytes(t["received"]) + " / " + ("≥" if t["unknown"] else "≈" if t["approximate"] else "") + compact_bytes(t["total"])
         speed = compact_bytes(t["average"]) + "/с" if t["average"] else "—"
         eta = ("≈" if t["eta"] else "") + remaining_label(t["eta"])
+        elapsed = remaining_label(t["elapsed"])
         compact, columns = column_layout(self.layout_width)
         if compact:
             return Text(f"ИТОГО {t['ready']}/{t['count']} · {fraction} · {amount}\n"
-                        f"Средняя {speed} · Осталось {eta}")
-        headings = ["ИТОГО", "В назначении", "Готово", "Получено / всего", "Средняя", "Время"]
-        values = [f"{t['ready']} из {t['count']} файлов", "Вся группа", fraction, amount, speed, eta]
+                        f"Средняя {speed} · Осталось {eta} · Прошло {elapsed}")
+        headings = ["ИТОГО", "В назначении", "Готово", "Получено / всего", "Средняя", "Осталось", "Прошло"]
+        values = [f"{t['ready']} из {t['count']} файлов", "Вся группа", fraction, amount, speed, eta, elapsed]
         result = Text(no_wrap=True)
         for row_index, row in enumerate((headings, values)):
             if row_index:

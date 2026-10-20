@@ -54,7 +54,7 @@ async def test_queue_empty_actions_error_and_compact_columns(monkeypatch):
         db.update(jid, state="error", error="Проверочная причина ошибки")
         app.refresh_queue()
         await pilot.pause()
-        assert len(app.query_one("#jobs", DataTable).columns) == 3
+        assert len(app.query_one("#jobs", DataTable).columns) == 4
         assert app.query_one("#jobs", DataTable).region.height >= 4
         assert not app.query_one("#resume", Button).disabled
         assert "Проверочная причина" in str(app.query_one("#job-summary", Static).render())
