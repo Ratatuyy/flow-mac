@@ -62,19 +62,17 @@ class TransferGraphs:
             stale = now - job.get("progress_at", 0) > 8
             history.append((now, 0 if stale else max(0, job["speed"]), job["progress"]))
 
-    def cells(self, job, width, light=False):
+    def lines(self, job, width, light=False):
         history = self.histories[job["id"]][1]
         speeds = [row[1] for row in history]
         peak, average = max(speeds, default=0), sum(speeds) / max(1, len(speeds))
-        title = Text(job["title"].replace("\n", " "), overflow="ellipsis", no_wrap=True)
-        title.truncate(width)
-        title.append("\nСкорость · 2 мин", style="dim")
-        for row in line_chart(speeds, width, 2, peak):
-            title.append("\n" + row, style="#486d35" if light else "#bada98")
-        title.append("\nПрогресс · 0–100%\n", style="dim")
-        title.append(line_chart([row[2] for row in history], width, 1, 1)[0],
-                     style="#4e7190" if light else "#91bedd")
-        return title, Text(
-            f"\nПик {pretty_bytes(peak)}/с\nСред. {pretty_bytes(average)}/с\n"
-            + ("Ожидаем данные…" if speeds and speeds[-1] == 0 else ""), style="dim"
-        )
+        sidebar = 22
+        chart = line_chart(speeds, max(2, width - sidebar - 3), 3, peak)
+        metrics = [f"Пик {pretty_bytes(peak)}/с", f"Сред. {pretty_bytes(average)}/с",
+                   "Ожидаем данные…" if speeds and speeds[-1] == 0 else ""]
+        lines = []
+        for curve, metric in zip(chart, metrics, strict=True):
+            line = Text(" " + curve, style="#486d35" if light else "#bada98", no_wrap=True)
+            line.append("  " + metric, style="dim")
+            lines.append(line)
+        return lines

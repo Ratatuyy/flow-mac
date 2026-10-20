@@ -2,7 +2,7 @@ Screen { background: $background; color: $foreground; }
 #brand { height: 2; background: $surface; padding: 0 2; }
 #logo { width: 24; color: $primary; }
 #tagline { text-align: right; width: 1fr; color: $text-muted; }
-#health { height: 1; color: $text-muted; padding-top: 0; }
+#health { height: auto; max-height: 4; color: $text-muted; padding: 0 1; }
 TabbedContent { height: 1fr; }
 TabPane { padding: 1 2; }
 .section { text-style: bold; color: $primary; margin: 0 0 1 0; height: auto; }
@@ -40,6 +40,9 @@ Input, Select { margin-bottom: 1; }
 #analysis { height: 15; min-height: 7; margin-top: 1; }
 #analysis-status { height: auto; min-height: 2; max-height: 6; overflow-y: auto; color: $foreground; padding: 0 1; }
 #jobs, #history-table, #library-table { height: 1fr; }
+#queue-totals { height: 3; border-top: solid $primary-muted; color: $foreground; }
+DataTable > .datatable--cursor { background: $primary 12%; color: $foreground; text-style: none; }
+DataTable > .datatable--hover { background: $primary 6%; color: $foreground; }
 #queue-status { height: auto; max-height: 5; overflow-y: auto; margin-bottom: 1; }
 #storage-list, #diagnostics { height: auto; margin: 1 0; }
 ModalScreen { align: center middle; background: $background 70%; }

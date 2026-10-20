@@ -36,6 +36,8 @@ def isolated_db(monkeypatch, request):
         return {"bytes": value, "approximate": approximate}
 
     monkeypatch.setattr("flow.ui.size_details", synthetic_size)
+    monkeypatch.setattr("flow.ui.capacity_snapshot", lambda *a: {"mac": 100 * 1024**3, "external": [],
+                                                                "cloud_state": "none"})
     monkeypatch.setattr("flow.services.stop_service", lambda *a, **kw: None)
     monkeypatch.setattr("flow.services.ensure_worker", lambda *a, **kw: None)
     monkeypatch.setattr("flow.services.install_service", lambda *a, **kw: None)

@@ -149,7 +149,7 @@ async def test_graph_follows_active_row_without_stealing_selection(tmp_path, mon
         app.query_one("#tabs", TabbedContent).active = "queue"
         await pilot.pause()
         table = app.query_one("#jobs", DataTable)
-        assert table.rows[first].height == 6
+        assert table.rows[first].height == 4
         assert table.rows[second].height == 1
         table.move_cursor(row=1)
         db.update(first, progress=0.6)
@@ -159,7 +159,7 @@ async def test_graph_follows_active_row_without_stealing_selection(tmp_path, mon
         db.update(second, state="downloading", speed=1000, progress_at=time.time())
         app.refresh_queue()
         await pilot.pause()
-        assert table.rows[second].height == 6
+        assert table.rows[second].height == 4
         assert app.selected_job()["id"] == second
         assert app.query_one("#pause").region.bottom <= size[1]
 

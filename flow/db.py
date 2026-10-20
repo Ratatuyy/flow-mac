@@ -137,6 +137,17 @@ class Database:
             r = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
         return self.decode(r)
 
+    def job_events(self, ids):
+        result = {jid: [] for jid in ids}
+        with self.connect() as c:
+            for offset in range(0, len(ids), 500):
+                batch = ids[offset:offset + 500]
+                rows = c.execute("SELECT job_id,at,state FROM events WHERE job_id IN ("
+                                 + ",".join("?" for _ in batch) + ") ORDER BY at,id", batch).fetchall()
+                for row in rows:
+                    result[row["job_id"]].append(dict(row))
+        return result
+
     def update(self, jid, **values):
         allowed = {
             "state",
