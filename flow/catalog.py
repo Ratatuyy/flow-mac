@@ -169,7 +169,7 @@ def analyze(source: str, *, cancel=None):
 def video_details(source, *, options=None, cancel=None):
     from .engines import video_format
 
-    with cookie_options(config().get("cookie_file", "")) as cookie_args:
+    with cookie_options((config() if options is None else options).get("cookie_file", "")) as cookie_args:
         return json_run(
             [
                 tool("yt-dlp"),

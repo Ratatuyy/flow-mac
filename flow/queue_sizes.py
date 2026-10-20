@@ -1,0 +1,49 @@
+"""Estimate queued videos independently of the terminal and transfer queue."""
+
+from concurrent.futures import ThreadPoolExecutor
+import time
+from .catalog import size_details
+from .config import config
+from .sizes import positive
+
+
+class QueueSizes:
+    def __init__(self, db, stop):
+        self.db, self.stop = db, stop
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="flow-sizes")
+        self.pending = {}
+        self.last_poll = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.stop.set()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+    def resolve(self, job):
+        try:
+            return size_details({"webpage_url": job["source"]}, {**config(), **job["options"]},
+                                cancel=self.stop.is_set)
+        except Exception:
+            return {"bytes": 0, "approximate": True}
+
+    def poll(self):
+        if self.stop.is_set():
+            return
+        for future, jid in list(self.pending.items()):
+            if future.done():
+                del self.pending[future]
+                self.db.size_estimate(jid, future.result())
+        if len(self.pending) >= 2 or time.monotonic() - self.last_poll < 1:
+            return
+        self.last_poll = time.monotonic()
+        busy = set(self.pending.values())
+        for job in self.db.jobs():
+            if len(self.pending) >= 2:
+                break
+            if (job["kind"] != "video" or job["state"] in ("done", "cancelled", "seeding")
+                    or job["id"] in busy or positive(job["meta"].get("_size", {}).get("bytes"))
+                    or time.time() - job["meta"].get("_size_checked", 0) < 300):
+                continue
+            self.pending[self.pool.submit(self.resolve, job)] = job["id"]

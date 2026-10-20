@@ -50,4 +50,6 @@ def byte_progress(job):
     done, total = positive(job.get("bytes_done")), positive(job.get("bytes_total"))
     if total:
         return pretty_bytes(done) + " / " + ("≈ " if job.get("bytes_approx") else "") + pretty_bytes(total)
-    return pretty_bytes(done) + " / ?" if done else "Размер уточняется"
+    if done:
+        return pretty_bytes(done) + " / ?"
+    return "Размер не сообщён" if "_size" in job.get("meta", {}) else "Размер уточняется"

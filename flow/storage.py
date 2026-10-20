@@ -184,6 +184,8 @@ def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None
             "64M",
             "--stats",
             "1s",
+            "--stats-log-level",
+            "NOTICE",
             "--use-json-log",
         ]
         if rate:

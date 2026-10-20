@@ -30,6 +30,8 @@ from .safety import (
 )
 from .services import notify
 from .storage import remove_original, transfer, verify
+from .power import active_transfer
+from .queue_sizes import QueueSizes
 
 STOP = threading.Event()
 
@@ -66,7 +68,7 @@ class Executor:
         if value < 1 and time.monotonic() - self.last_progress < 0.4:
             return
         self.last_progress = time.monotonic()
-        fields = {"progress": min(1, max(0, value)), "speed": speed, "eta": eta}
+        fields = {"progress": min(1, max(0, value)), "speed": speed, "eta": eta, "progress_at": time.time()}
         if state:
             fields["state"] = state
         if downloaded is not None:
@@ -77,7 +79,7 @@ class Executor:
 
     def state(self, s):
         self.last_progress = 0
-        fields = {"state": s, "speed": 0, "eta": 0, "error": ""}
+        fields = {"state": s, "speed": 0, "eta": 0, "error": "", "progress_at": time.time()}
         if s in ("downloading", "uploading", "processing"):
             fields.update(progress=0, bytes_done=0, bytes_total=0, bytes_approx=0)
         self.db.update(self.job["id"], **fields)
@@ -85,7 +87,9 @@ class Executor:
     def upload_progress(self, line):
         try:
             data = json.loads(line)
-            stats = data.get("stats", {})
+            stats = data.get("stats")
+            if not isinstance(stats, dict):
+                return
             total = stats.get("totalBytes") or getattr(self, "transfer_total", 0)
             self.progress(
                 stats.get("bytes", 0) / total if total else 0,
@@ -396,7 +400,8 @@ def maintain_seeding(db):
 def perform(job):
     db = Database()
     try:
-        Executor(job).execute()
+        with active_transfer():
+            Executor(job).execute()
     except Interrupted:
         current = db.get(job["id"])
         if current:
@@ -491,7 +496,7 @@ def worker():
             if j["state"] in ACTIVE and j["state"] != "seeding":
                 state = "paused" if j["control"] == "pause" else "cancelled" if j["control"] == "cancel" else "queued"
                 db.update(j["id"], state=state, control="", error="Восстановлено после остановки", next_try=0)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futures = {}
             last_seed_check = 0
             while not STOP.is_set():
@@ -500,6 +505,7 @@ def worker():
                     last_seed_check = time.monotonic()
                 futures = {f: mode for f, mode in futures.items() if not f.done()}
                 cfg = config()
+                sizes.poll()
                 can_claim = not futures or (
                     all(m == "fast" for m in futures.values()) and len(futures) < int(cfg["parallelism"])
                 )

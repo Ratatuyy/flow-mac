@@ -63,12 +63,14 @@ class Database:
                 for name in ("bytes_done", "bytes_total", "bytes_approx"):
                     if name not in columns:
                         c.execute(f"ALTER TABLE jobs ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+                if "progress_at" not in columns:
+                    c.execute("ALTER TABLE jobs ADD COLUMN progress_at REAL NOT NULL DEFAULT 0")
                 if migrating:
                     c.execute("""UPDATE jobs SET
                         bytes_done=(SELECT size FROM media WHERE media.dest=jobs.output),
                         bytes_total=(SELECT size FROM media WHERE media.dest=jobs.output)
                         WHERE state='done' AND EXISTS(SELECT 1 FROM media WHERE media.dest=jobs.output AND size>0)""")
-                c.execute("PRAGMA user_version=2")
+                c.execute("PRAGMA user_version=3")
             self._schemas.add(self.path)
         self.path.chmod(0o600)
 
@@ -153,6 +155,7 @@ class Database:
             "bytes_done",
             "bytes_total",
             "bytes_approx",
+            "progress_at",
         }
         if not values or not set(values) <= allowed:
             raise ValueError("Недопустимое поле задания")
@@ -179,6 +182,31 @@ class Database:
             if r:
                 c.execute("UPDATE jobs SET state='analyzing', attempts=attempts+1 WHERE id=?", (r["id"],))
         return self.get(r["id"]) if r else None
+
+    def size_estimate(self, jid, info):
+        """Merge a background estimate without overwriting live transfer bytes.
+
+        Re-read under the write lock: the job may have started, finished, or
+        acquired new metadata while the source was being queried.
+        """
+        from .sizes import positive
+
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+            if row is None or row["state"] in ("done", "cancelled"):
+                return
+            meta, options = json.loads(row["meta"]), json.loads(row["options"])
+            if positive(meta.get("_size", {}).get("bytes")):
+                return
+            info = {"bytes": positive(info.get("bytes")), "approximate": bool(info.get("approximate", True))}
+            meta.update(_size=info, _size_checked=time.time())
+            if info["bytes"]:
+                options["expected_bytes"] = info["bytes"]
+            c.execute("UPDATE jobs SET meta=?,options=? WHERE id=?", (json.dumps(meta), json.dumps(options), jid))
+            if row["state"] not in ACTIVE and not row["bytes_done"] and not row["bytes_total"] and info["bytes"]:
+                c.execute("UPDATE jobs SET bytes_total=?,bytes_approx=? WHERE id=?",
+                          (info["bytes"], int(info["approximate"]), jid))
 
     def claim_next(self, parallelism=2, *, allow_serial=True):
         """Claim in queue order, keeping a failed/waiting serial item as a barrier.

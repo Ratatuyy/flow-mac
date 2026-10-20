@@ -40,6 +40,7 @@ from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
 from .storage import listing, mkdir, remotes
 from .sizes import size_label, total_label, byte_progress
+from .transfer_graph import TransferGraphs
 
 
 def destination_label(path):
@@ -405,7 +406,9 @@ class FlowApp(App):
         self.recheck_rows = None
         self.previous_analysis = []
         self.last_queue = None
+        self.transfer_graphs = TransferGraphs()
         self.worker_failure = ""
+        self.queue_summary = ""
         self.register_theme(
             Theme(
                 name="flow-dark",
@@ -561,7 +564,8 @@ class FlowApp(App):
                 yield Static(
                     "Состояние каждого задания показано в таблице. Выберите строку для управления.", id="queue-status"
                 )
-                yield DataTable(id="jobs", cursor_type="row", zebra_stripes=True)
+                yield DataTable(id="jobs", cursor_type="row", zebra_stripes=True,
+                                cursor_foreground_priority="renderable")
                 with Horizontal(classes="buttons"):
                     for label, id_ in (
                         ("Пауза", "pause"),
@@ -574,7 +578,7 @@ class FlowApp(App):
                     yield Button("Выше в очереди", id="up")
                 yield Static("", id="job-summary", classes="muted")
                 yield Static(
-                    "Отмена сохраняет уже загруженные данные. Повторная попытка использует проверяемые результаты предыдущего запуска.",
+                    "Экран можно выключить: Flow предотвращает автоматический сон во время передачи. Закрытая крышка или принудительный сон приостанавливают сеть; очередь восстановится после пробуждения.",
                     classes="muted",
                     id="queue-note",
                 )
@@ -867,6 +871,7 @@ class FlowApp(App):
             return
         db = Database()
         jobs = db.jobs()
+        self.transfer_graphs.sample(jobs)
         snapshot = [
             (
                 j["id"],
@@ -878,6 +883,10 @@ class FlowApp(App):
                 j["priority"],
                 j["bytes_done"],
                 j["bytes_total"],
+                j["bytes_approx"],
+                j["meta"].get("_size", {}).get("bytes"),
+                j.get("progress_at", 0),
+                int(time.time()) if j["id"] in self.transfer_graphs.histories else 0,
             )
             for j in jobs
         ]
@@ -888,12 +897,18 @@ class FlowApp(App):
             ):
                 table = self.query_one(selector, DataTable)
                 cursor = table.cursor_row
+                selected_id = (table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+                               if table.row_count else None)
                 table.clear(columns=True)
                 if selector == "#jobs":
-                    table.add_column("Задание", width=24 if self.size.width < 85 else 40)
-                    table.add_columns("Состояние", "Готово")
-                    if self.size.width >= 85:
-                        table.add_columns("Получено / всего", "Скорость", "Осталось")
+                    compact = self.size.width < 110
+                    title_width = 30 if not compact else 24 if self.size.width >= 80 else 18
+                    table.add_column("Задание", width=title_width)
+                    table.add_column("Состояние", width=21 if not compact else 20)
+                    table.add_column("Готово / размер" if compact else "Готово", width=16 if compact else 10)
+                    if not compact:
+                        for label, width in (("Получено / всего", 22), ("Скорость", 11), ("Осталось", 7)):
+                            table.add_column(label, width=width)
                 else:
                     table.add_column("Задание", width=24 if self.size.width < 85 else 40)
                     table.add_columns("Состояние", "Назначение")
@@ -902,21 +917,35 @@ class FlowApp(App):
                 for j in rows:
                     if selector == "#jobs":
                         percent = int(j["progress"] * 100)
-                        bar = "━" * (percent // 10) + "─" * (10 - percent // 10)
+                        bar = "━" * (percent // 20) + "─" * (5 - percent // 20)
+                        graphed = j["id"] in self.transfer_graphs.histories
+                        title, metrics = (self.transfer_graphs.cells(j, title_width - 2,
+                                                                    self.theme == "flow-light")
+                                          if graphed else (Text(j["title"]), Text()))
+                        status = Text(STATES[j["state"]], no_wrap=True, overflow="ellipsis")
+                        status.append_text(metrics)
                         cells = [
-                            Text(j["title"]),
-                            STATES[j["state"]],
-                            f"{percent}%" if self.size.width < 85 else f"{bar} {percent}%",
+                            title,
+                            status,
+                            f"{percent}%" if compact else f"{bar} {percent}%",
                         ]
-                        if self.size.width >= 85:
+                        fresh = time.time() - j.get("progress_at", 0) < 8
+                        if not compact:
                             cells.extend(
                                 [
-                                    byte_progress(j),
-                                    pretty_bytes(j["speed"]) + "/с" if j["speed"] else "—",
-                                    f"{int(j['eta'])} с" if j["eta"] > 0 else "—",
+                                    Text(byte_progress(j).replace(" ", "").replace("/", " / "), no_wrap=True),
+                                    pretty_bytes(j["speed"]) + "/с" if j["speed"] and fresh else "—",
+                                    f"{int(j['eta']) // 60}м{int(j['eta']) % 60:02}с" if j["eta"] > 0 and fresh else "—",
                                 ]
                             )
-                        table.add_row(*cells, key=j["id"])
+                        if compact and graphed:
+                            counters = byte_progress(j).split(" / ")
+                            cells[2] = Text(f"{percent}%\n{pretty_bytes(j['speed'] if fresh else 0)}/с\n"
+                                            + " /\n".join(counters), no_wrap=True)
+                        elif compact and j["state"] == "queued":
+                            cells[2] = Text(size_label({"bytes": j["bytes_total"], "approximate": j["bytes_approx"]})
+                                            if j["bytes_total"] else byte_progress(j), no_wrap=True)
+                        table.add_row(*cells, key=j["id"], height=6 if graphed else 1)
                     else:
                         cells = [Text(j["title"]), STATES[j["state"]], Text(j["dest"])]
                         if self.size.width >= 85:
@@ -925,7 +954,8 @@ class FlowApp(App):
                             )
                         table.add_row(*cells, key=j["id"])
                 if table.row_count:
-                    table.move_cursor(row=min(cursor, table.row_count - 1))
+                    ids = [j["id"] for j in rows]
+                    table.move_cursor(row=ids.index(selected_id) if selected_id in ids else min(cursor, len(ids) - 1))
             self.last_queue = snapshot
         free = shutil.disk_usage(HOME).free
         active = sum(j["state"] not in ("done", "cancelled", "error", "paused") for j in jobs)
@@ -940,6 +970,15 @@ class FlowApp(App):
             if j["state"] not in ("done", "cancelled", "seeding")
             and not (j["state"] == "paused" and j["kind"] == "torrent" and j["meta"].get("torrent_download_complete"))
         ]
+        group_id = pending[0]["group_id"] if pending else None
+        group = [j for j in jobs if j["group_id"] == group_id] if group_id else pending
+        if group:
+            sized = [{"_size": {"bytes": j["bytes_total"], "approximate": bool(j["bytes_approx"])}}
+                     if j["bytes_total"] else j["meta"] for j in group]
+            ready = sum(j["state"] == "done" for j in group)
+            self.queue_summary = f"Файлов: {len(group)} · Готово: {ready} · Объём: {total_label(sized)}"
+        else:
+            self.queue_summary = ""
         if self.worker_failure:
             self.worker_status(self.worker_failure)
         elif pending and pending[0]["state"] in ("waiting_network", "waiting_space", "waiting_disk", "error", "paused"):
@@ -1837,7 +1876,9 @@ class FlowApp(App):
         elif message.startswith("Обработчик работает"):
             self.worker_failure = ""
         if self.query("#queue-status"):
-            self.query_one("#queue-status", Static).update(Text(message))
+            self.query_one("#queue-status", Static).update(
+                Text((self.queue_summary + "\n" if self.queue_summary else "") + message)
+            )
 
     @work(thread=True)
     def diagnostics(self):
