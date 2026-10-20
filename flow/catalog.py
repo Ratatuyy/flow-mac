@@ -48,7 +48,7 @@ def classify(source: str) -> str:
     return "direct" if Path(urlsplit(source).path).suffix.lower() in DIRECT_EXT else "video"
 
 
-def episode(meta: dict) -> dict:
+def episode(meta: dict, options=None) -> dict:
     result = {}
     for a, b in (("series", "series"), ("season_number", "season"), ("episode_number", "episode")):
         if meta.get(a) is not None:
@@ -68,17 +68,14 @@ def episode(meta: dict) -> dict:
         explicit = re.search(r"(?i)^(?:сериал\s+)?(.+?)\s*[-–—]\s*\d+\s*сезон", title)
         if explicit:
             result["series"] = explicit[1].strip()
+    for key in ("series", "season", "episode"):
+        if options and options.get(key):
+            result[key] = options[key] if key == "series" else int(options[key])
     return result
 
 
 def output_name(meta, options):
-    ep = episode(meta)
-    if options.get("series"):
-        ep["series"] = options["series"]
-    if options.get("season"):
-        ep["season"] = int(options["season"])
-    if options.get("episode"):
-        ep["episode"] = int(options["episode"])
+    ep = episode(meta, options)
     if all(ep.get(k) is not None for k in ("series", "season", "episode")) and ep["series"]:
         return filename(f"{ep['series']} - S{ep['season']:02}E{ep['episode']:02}")
     template = options.get("naming", "{title} [{id}]")
@@ -93,9 +90,19 @@ def output_name(meta, options):
         raise FlowError("Шаблон имени поддерживает только {title}, {id}, {playlist}") from None
 
 
+def season_folder_number(name):
+    match = re.fullmatch(r"(?:сезон|season)\s*(\d+)|(\d+)\s*(?:сезон|season)", name.strip(), re.I)
+    return int(match[1] or match[2]) if match else None
+
+
+def folder_key(item, options):
+    ep = episode(item, options)
+    return bool(options.get("series_folders")), ep.get("series"), ep.get("season")
+
+
 def suggested_folder(current, item, options):
     """Append only missing folder levels; repeated suggestions are idempotent."""
-    ep = episode(item)
+    ep = episode(item, options)
     parts = []
     if options.get("series_folders") and ep.get("series") and ep.get("season"):
         parts = [filename(ep["series"]), f"Сезон {int(ep['season']):02}"]
@@ -105,16 +112,50 @@ def suggested_folder(current, item, options):
         return None
     path = current.split(":", 1)[1] if remote(current) else current
     existing = path.strip("/").split("/") if path.strip("/") else []
-    if len(parts) == 2 and len(existing) >= 2 and existing[-2] == parts[0] and re.fullmatch(r"Сезон \d+", existing[-1]):
+    if (len(parts) == 2 and len(existing) >= 2 and existing[-2].casefold() == parts[0].casefold()
+            and season_folder_number(existing[-1]) is not None):
+        if season_folder_number(existing[-1]) == ep["season"]:
+            return current
         return join(current.rsplit("/", 1)[0], parts[1])
     for count in range(min(len(existing), len(parts)), 0, -1):
-        if existing[-count:] == parts[:count]:
+        if [p.casefold() for p in existing[-count:]] == [p.casefold() for p in parts[:count]]:
             parts = parts[count:]
             break
     proposed = current
     for part in parts:
         proposed = join(proposed, part)
     return proposed
+
+
+def planned_destinations(items, base, options, *, cancel=None):
+    """Resolve episode folders once per season, reusing existing folder names.
+
+    The resolved path is retained on each comparison row and used verbatim when
+    enqueuing. Ordinary videos and explicit non-series downloads keep their base.
+    """
+    from .safety import WaitDisk
+
+    targets, folders = [], {}
+    for item in items:
+        ep = episode(item, options)
+        target = base
+        if options.get("series_folders") and ep.get("series") and ep.get("season"):
+            target = suggested_folder(base, item, options)
+            parent = target.rsplit("/", 1)[0]
+            if parent not in folders:
+                try:
+                    folders[parent] = [f for f in listing(parent, cancel=cancel) if f["IsDir"]]
+                except WaitDisk:
+                    folders[parent] = []
+            matches = [f for f in folders[parent] if season_folder_number(f["Name"]) == ep["season"]]
+            exact = [f for f in matches if join(parent, f["Name"]) == target]
+            candidates = exact or matches
+            if len(candidates) > 1:
+                raise FlowError("Найдено несколько папок одного сезона. Выберите нужную папку явно.")
+            if candidates:
+                target = join(parent, candidates[0]["Name"])
+        targets.append(target)
+    return targets
 
 
 def analyze(source: str, *, cancel=None):
@@ -308,9 +349,21 @@ def audit():
     return groups
 
 
-def compare_or_wait(items, dest, *, cancel=None):
+def compare_or_wait(items, dest, *, cancel=None, options=None):
     from .safety import WaitDisk
 
+    if options is not None:
+        targets = planned_destinations(items, dest, options, cancel=cancel)
+        groups = {}
+        for index, target in enumerate(targets):
+            groups.setdefault(target, []).append(index)
+        result = [None] * len(items)
+        for target, indices in groups.items():
+            rows = compare_or_wait([items[i] for i in indices], target, cancel=cancel)
+            for index, row in zip(indices, rows, strict=True):
+                row.update(dest=target, folder_key=folder_key(row["item"], options))
+                result[index] = row
+        return result
     try:
         return compare(items, dest, cancel=cancel)
     except WaitDisk:

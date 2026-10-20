@@ -61,7 +61,7 @@ def enqueue(sources, args, upload=False):
         if upload and result["kind"] != "upload":
             raise FlowError("flow upload принимает локальный файл или папку")
         rows = (
-            compare_or_wait(result["items"], dest)
+            compare_or_wait(result["items"], dest, options=options)
             if result["kind"] == "video"
             else [{"item": i, "state": "new"} for i in result["items"]]
         )
@@ -78,7 +78,8 @@ def enqueue(sources, args, upload=False):
                 if args.move and synced(Path(source)):
                     raise FlowError("Удаление из синхронизируемой папки запрещено")
             ids.append(
-                Database().add(result["kind"], item["webpage_url"], item.get("title", source), dest, opts, item, group)
+                Database().add(result["kind"], item["webpage_url"], item.get("title", source),
+                               row.get("dest", dest), opts, item, group)
             )
     ensure_worker()
     print(json.dumps({"added": ids}, ensure_ascii=False) if args.json else f"Добавлено заданий: {len(ids)}")

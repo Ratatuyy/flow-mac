@@ -33,7 +33,7 @@ from textual.widgets import (
     TextArea,
 )
 from . import __version__
-from .catalog import analyze, audit, compare_or_wait, episode, import_library, output_name, video_details, size_details, suggested_folder
+from .catalog import analyze, audit, compare_or_wait, episode, folder_key, import_library, output_name, video_details, size_details, suggested_folder
 from .config import config, pretty_bytes, save_config
 from .db import Database, STATES
 from .dialogs import choose_folder, choose_file
@@ -385,7 +385,7 @@ SETTING_LABELS = {
     "naming": "Имена: {title}, {id}, {playlist}",
     "auto_cleanup": "Удалять проверенные временные файлы Flow",
     "playlist_folders": "Предлагать отдельную папку плейлиста",
-    "series_folders": "Предлагать папки сериала и сезона",
+    "series_folders": "Автоматически распределять серии по сезонам",
     "torrent_seed_ratio": "Целевая доля раздачи торрентов",
     "torrent_seed_minutes": "Остановить раздачу после простоя, минут",
 }
@@ -731,7 +731,7 @@ class FlowApp(App):
         table.add_column("Название", key="title", width=34 if self.size.width >= 100 else 24)
         table.add_column("Размер", key="size", width=17)
         table.add_column("Состояние", key="state", width=24)
-        table.add_column("Совпадение", key="match", width=30)
+        table.add_column("Папка / найденный файл", key="match", width=40)
         self.set_interval(1, self.refresh_queue)
         self.set_interval(60, self.refresh_capacity)
         self.set_interval(1, self.refresh_preparation)
@@ -1235,6 +1235,8 @@ class FlowApp(App):
         if self.preparing:
             self.cancel_preparation("Ссылка изменена. Нажмите «Начать загрузку».")
         self.results = []
+        for key in ("series", "season", "episode", "filename"):
+            self.query_one("#" + key, Input).value = ""
         self.size_cancel.set()
         self.size_marker = None
         self.analysis_source = None
@@ -1290,7 +1292,8 @@ class FlowApp(App):
                 Text(r["item"].get("title", "Без названия")),
                 size_label(r["item"].get("_size")),
                 labels[r["state"]],
-                Text(r.get("file", {}).get("Path", "") if r.get("file") else ""),
+                Text(join(r.get("dest", self.analysis_destination or ""), r["file"]["Path"])
+                     if r.get("file") else r.get("dest", "")),
                 key=str(i),
             )
         if table.row_count:
@@ -1308,14 +1311,23 @@ class FlowApp(App):
         self.query_one("#analyze", Button).label = "Обновить список и совпадения"
         self.refresh_size_summary()
         self.query_one("#analysis-status", Static).update(
-            f"Найдено {len(self.results)} · Выбрано {selected} · Уже есть {counts['present']} · Требуют проверки {counts['uncertain']}\nВыберите строки и нажмите «Скачать выбранное». Enter меняет выбор строки."
+            f"Найдено {len(self.results)} · Выбрано {selected} · Уже есть {counts['present']} · Требуют проверки {counts['uncertain']}\nИтоговая папка каждой серии показана справа. Enter меняет выбор строки."
         )
+
+    def folder_options(self):
+        options = config()
+        for key in ("series", "season"):
+            value = self.query_one("#" + key, Input).value.strip()
+            if value:
+                options[key] = value
+        return options
 
     def refresh_size_summary(self):
         if not self.query("#size-summary"):
             return
         all_items = [r["item"] for r in self.results]
         chosen = [r["item"] for r in self.results if r["selected"]]
+        targets = list(dict.fromkeys(r["dest"] for r in self.results if r.get("dest") and r["selected"]))
         quality = self.query_one("#quality", Select).value
         label = "лучшее качество" if quality == "best" else str(quality) + "p"
         self.query_one("#size-summary", Static).update(
@@ -1323,6 +1335,8 @@ class FlowApp(App):
                 f"Весь список ({len(all_items)}): {total_label(all_items)} · Выбрано ({len(chosen)}): "
                 + (total_label(chosen) if chosen else "0 Б")
                 + f"\nРазмеры: {label}. ≈ — оценка; после объединения потоков размер может измениться."
+                + ("\nСохранение: " + " · ".join(targets[:3])
+                   + (f" · ещё папок: {len(targets) - 3}" if len(targets) > 3 else "") if targets else "")
             )
         )
 
@@ -1433,14 +1447,15 @@ class FlowApp(App):
         self.query_one("#analyze", Button).disabled = True
         self.query_one("#stop-analysis", Button).display = True
         self.recheck_rows = rows
-        self.check_destination(marker, rows, target, self.analysis_cancel)
+        self.check_destination(marker, rows, target, self.folder_options(), self.analysis_cancel)
 
     @work(thread=True, exclusive=True, group="destination-check")
-    def check_destination(self, marker, rows, target, cancel):
+    def check_destination(self, marker, rows, target, options, cancel):
         try:
             dest = destination(target)
             videos = [r for r in rows if r["kind"] == "video"]
-            checked = compare_or_wait([r["item"] for r in videos], dest, cancel=cancel.is_set) if videos else []
+            checked = compare_or_wait([r["item"] for r in videos], dest, options=options,
+                                      cancel=cancel.is_set) if videos else []
             iterator = iter(checked)
             result = []
             for old in rows:
@@ -1505,7 +1520,7 @@ class FlowApp(App):
         self.query_one("#analyze", Button).disabled = True
         self.query_one("#stop-analysis", Button).display = True
         self.refresh_preparation()
-        self._analyze_sources(marker, raw, self.analysis_destination, autostart, self.analysis_cancel)
+        self._analyze_sources(marker, raw, self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel)
 
     def refresh_preparation(self):
         if self.preparing and self.query("#analysis-status"):
@@ -1571,7 +1586,7 @@ class FlowApp(App):
             self.enqueue()
 
     @work(thread=True, exclusive=True, group="analysis")
-    def _analyze_sources(self, marker, raw, raw_dest, autostart, cancel):
+    def _analyze_sources(self, marker, raw, raw_dest, options, autostart, cancel):
         try:
             sources = [s.strip() for s in raw.splitlines() if s.strip()]
             dest = destination(raw_dest)
@@ -1602,7 +1617,7 @@ class FlowApp(App):
                     self.analysis_step, marker, f"Найдено {len(result['items'])} · Проверяем файлы в папке назначения…"
                 )
                 rows = (
-                    compare_or_wait(result["items"], dest, cancel=cancel.is_set)
+                    compare_or_wait(result["items"], dest, options=options, cancel=cancel.is_set)
                     if result["kind"] == "video"
                     else [{"item": i, "state": "new", "selected": True, "file": None} for i in result["items"]]
                 )
@@ -1634,7 +1649,7 @@ class FlowApp(App):
             self.pick_torrent(results[0], launch=requested_start)
             return
         if len(results) == 1:
-            ep = episode(results[0]["item"])
+            ep = episode(results[0]["item"], self.folder_options())
             for key in ("series", "season", "episode"):
                 if ep.get(key) is not None:
                     self.query_one("#" + key, Input).value = str(ep[key])
@@ -1719,7 +1734,7 @@ class FlowApp(App):
 
             dest = destination(self.query_one("#destination", Input).value)
             for r in rows:
-                path = join(dest, r["file"]["Path"])
+                path = join(r.get("dest", dest), r["file"]["Path"])
                 actual = stat_file(path)
                 if not actual or actual["IsDir"] or actual["Size"] <= 0:
                     raise FlowError("Файл исчез или пуст; сопоставление не сохранено")
@@ -1742,6 +1757,12 @@ class FlowApp(App):
             return
         try:
             dest = destination(self.query_one("#destination", Input).value)
+            folder_options = self.folder_options()
+            if any(r.get("dest") and r.get("folder_key") != folder_key(r["item"], folder_options)
+                   for r in selected if r["kind"] == "video"):
+                self.recheck_destination(dest)
+                self.notify("Параметры сериала изменены. Проверяю итоговые папки; затем нажмите загрузку ещё раз.")
+                return
             opts = {
                 **config(),
                 "quality": self.query_one("#quality", Select).value,
@@ -1778,10 +1799,11 @@ class FlowApp(App):
             for r in selected:
                 item = r["item"]
                 options = opts.copy()
+                target = r.get("dest", dest)
                 if item.get("_size", {}).get("bytes"):
                     options["expected_bytes"] = item["_size"]["bytes"]
                 source = item["webpage_url"]
-                if (r["kind"], source, dest) in active:
+                if (r["kind"], source, target) in active:
                     continue
                 if r["kind"] == "torrent":
                     raw = self.query_one("#torrent-indices", Input).value.strip()
@@ -1807,19 +1829,21 @@ class FlowApp(App):
                     r["kind"],
                     source,
                     item.get("title", source),
-                    dest,
+                    target,
                     options,
                     item,
                     groups[r["group"]] if len(selected) > 1 else None,
                 )
                 added += 1
-                active.add((r["kind"], source, dest))
+                active.add((r["kind"], source, target))
             save_config({"destination": dest})
             self.start_worker()
             self.query_one("#tabs", TabbedContent).active = "queue"
             self.refresh_queue()
             self.size_cancel.set()
             self.results = []
+            for key in ("series", "season", "episode", "filename"):
+                self.query_one("#" + key, Input).value = ""
             self.query_one("#selection").display = False
             self.analysis_source = None
             self.query_one("#analysis", DataTable).clear()
@@ -1835,9 +1859,11 @@ class FlowApp(App):
             self.notify("Сначала проанализируйте источник", severity="warning")
             return
         item = self.results[0]["item"]
-        cfg = config()
+        cfg = self.folder_options()
         current = destination(self.query_one("#destination", Input).value)
-        proposed = suggested_folder(current, item, cfg)
+        row = self.results[0]
+        planned = row.get("dest") if row.get("folder_key") == folder_key(item, cfg) else None
+        proposed = planned if planned and planned != current else suggested_folder(current, item, cfg)
         if proposed == current:
             self.notify("Папка уже выбрана. Список и результаты проверки сохранены.")
             return
