@@ -10,13 +10,22 @@ from flow.config import config
 from flow.db import Database
 from flow.queue_sizes import QueueSizes
 from flow.transfer_graph import TransferGraphs, line_chart
-from flow.ui import FlowApp
+from flow.ui import FlowApp, queue_title
 from flow.worker import Executor
 
 
 def video_job(db, dest, n=1):
     return db.add("video", f"https://example.test/{n}", f"Own episode {n}", str(dest), config(),
                   {"id": str(n), "webpage_url": f"https://example.test/{n}"})
+
+
+def test_episode_number_stays_visible_before_long_series_title():
+    job = {"kind": "video", "title": "Сериал Пример – 5 сезон 7 серия / Example", "meta": {}, "options": {}}
+    assert queue_title(job) == "S05E07 · Пример"
+    job["options"] = {"episode": "8"}
+    assert queue_title(job).startswith("S05E08")
+    job["title"] = "Own ordinary video"
+    assert queue_title(job) == job["title"]
 
 
 def test_upload_logs_cannot_reset_real_progress(tmp_path):

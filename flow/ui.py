@@ -56,6 +56,21 @@ def destination_label(path):
     return "MacBook › " + expanded.replace(str(Path.home()), "~", 1)
 
 
+def queue_title(job):
+    """Keep the episode number visible even when a long title is clipped."""
+    if job["kind"] == "video":
+        ep = episode({**job["meta"], "title": job["title"]})
+        season = job["options"].get("season") or ep.get("season")
+        number = job["options"].get("episode") or ep.get("episode")
+        series = job["options"].get("series") or ep.get("series")
+        if season is not None and number is not None and series:
+            try:
+                return f"S{int(season):02}E{int(number):02} · {series}"
+            except (TypeError, ValueError):
+                pass
+    return job["title"]
+
+
 class Confirm(ModalScreen[bool]):
     def __init__(self, message):
         super().__init__()
@@ -919,9 +934,10 @@ class FlowApp(App):
                         percent = int(j["progress"] * 100)
                         bar = "━" * (percent // 20) + "─" * (5 - percent // 20)
                         graphed = j["id"] in self.transfer_graphs.histories
-                        title, metrics = (self.transfer_graphs.cells(j, title_width - 2,
+                        label = queue_title(j)
+                        title, metrics = (self.transfer_graphs.cells({**j, "title": label}, title_width - 2,
                                                                     self.theme == "flow-light")
-                                          if graphed else (Text(j["title"]), Text()))
+                                          if graphed else (Text(label), Text()))
                         status = Text(STATES[j["state"]], no_wrap=True, overflow="ellipsis")
                         status.append_text(metrics)
                         cells = [
