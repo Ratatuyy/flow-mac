@@ -157,6 +157,8 @@ def test_verification_failure_keeps_staged_file_and_next_job_waiting(tmp_path, s
 def test_new_cloud_folder_is_empty_but_auth_error_is_not(monkeypatch):
     import flow.storage as storage
 
+    # The process is mocked below; resolving a real executable would leak host state.
+    monkeypatch.setattr(storage, "tool", lambda name: "rclone-test-double")
     monkeypatch.setattr(storage, "json_run", lambda *a, **kw: (_ for _ in ()).throw(FlowError("directory not found")))
     assert storage.listing("gdrive-flow:New folder") == []
     monkeypatch.setattr(storage, "json_run", lambda *a, **kw: (_ for _ in ()).throw(FlowError("invalid_grant")))

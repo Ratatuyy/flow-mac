@@ -66,6 +66,8 @@ def transmission(monkeypatch):
     tr = FakeTransmission()
     monkeypatch.setattr("flow.torrent.Transmission", lambda: tr)
     monkeypatch.setattr("flow.storage.stat_file", lambda path: {"IsDir": True})
+    # Quota responses are synthetic; no installed cloud CLI is needed to build args.
+    monkeypatch.setattr("flow.config.tool", lambda name: "rclone-test-double")
     monkeypatch.setattr("flow.process.json_run", lambda *a, **kw: {"free": 10**12})
     return tr
 
