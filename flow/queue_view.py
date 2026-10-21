@@ -80,21 +80,18 @@ class QueueTotals(Static):
         speed = compact_bytes(t["average"]) + "/с" if t["average"] else "—"
         eta = ("≈" if t["eta"] else "") + remaining_label(t["eta"])
         elapsed = remaining_label(t["elapsed"])
-        if t.get("torrent"):
-            cloud = ""
-            if t["cloud_total"] or t["cloud_unknown"]:
-                label = "Google Диск" if self.layout_width >= 100 else "Диск"
-                percent = "—" if t["cloud_unknown"] else f"{int(t['delivered'] / t['cloud_total'] * 100)}%"
-                cloud = f" · {label} {percent}"
-            received = "Получено " if self.layout_width >= 100 else ""
-            return Text(f"ТОРРЕНТЫ {t['ready']}/{t['count']} · ↓{fraction} · {received}{amount}{cloud}\n"
-                        f"Средняя↓ {speed} · {t['eta_scope']} {eta} · Прошло {elapsed}")
         compact, columns = column_layout(self.layout_width)
+        scope = t.get("eta_scope", "Осталось")
         if compact:
             return Text(f"ИТОГО {t['ready']}/{t['count']} · {fraction} · {amount}\n"
-                        f"Средняя {speed} · Осталось {eta} · Прошло {elapsed}")
+                        f"Средняя {speed} · {scope} {eta} · Прошло {elapsed}")
         headings = ["ИТОГО", "В назначении", "Готово", "Получено / всего", "Средняя", "Осталось", "Прошло"]
         values = [f"{t['ready']} из {t['count']} файлов", "Вся группа", fraction, amount, speed, eta, elapsed]
+        if t.get("torrent"):
+            headings[1] = "Скачано на Mac"
+            values[0] = f"{t['ready']} из {t['count']} торрентов"
+            if scope == "Скачать":
+                headings[5] = scope
         result = Text(no_wrap=True)
         for row_index, row in enumerate((headings, values)):
             if row_index:

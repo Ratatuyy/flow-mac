@@ -64,8 +64,18 @@ def test_torrent_footer_fits_and_displays_all_metrics(width):
     footer.set_totals(totals, width)
     lines = footer.render().plain.splitlines()
     assert len(lines) == 2 and all(len(line) <= width for line in lines)
-    assert "Средняя" in lines[1] and "Прошло" in lines[1] and "Скачать" in lines[1]
-    assert "Диск 0%" in lines[0] and "3.7ГиБ / 15.8ГиБ" in lines[0]
+    text = "\n".join(lines)
+    assert "Средняя" in text and "Прошло" in text and "Скачать" in text
+    assert "3.7ГиБ / 15.8ГиБ" in text
+    assert "ТОРРЕНТЫ" not in text and "Средняя↓" not in text
+    if width >= 114:
+        from flow.queue_view import column_layout
+        offset = 0
+        columns = column_layout(width)[1]
+        for index, label in ((2, "Готово"), (3, "Получено / всего"), (4, "Средняя"),
+                             (5, "Скачать"), (6, "Прошло")):
+            offset = sum(w + 2 for _, w in columns[:index]) + 1
+            assert lines[0].index(label) == offset
 
 
 def test_unknown_torrent_size_does_not_fake_cloud_percent_or_time():
@@ -75,7 +85,7 @@ def test_unknown_torrent_size_does_not_fake_cloud_percent_or_time():
     assert totals["eta"] is None and totals["fraction"] is None
     footer = QueueTotals()
     footer.set_totals(totals, 120)
-    assert "Google Диск —" in footer.render().plain
+    assert "—" in footer.render().plain and "0%" not in footer.render().plain
 
 
 def test_duration_supports_days_and_empty():
@@ -112,6 +122,7 @@ async def test_torrent_footer_stays_visible_for_individually_added_jobs(monkeypa
         assert app.query_one("#pause").region.bottom <= size[1]
         assert footer.totals["count"] == 2
         text = footer.render().plain
-        assert "ТОРРЕНТЫ 0/2" in text and "↓25%" in text
+        assert ("0 из 2 торрентов" in text if size[0] >= 114 else "ИТОГО 0/2" in text)
+        assert "25%" in text
         assert "Прошло" in text and "Средняя" in text
         assert all(len(line) <= footer.content_size.width for line in text.splitlines())
