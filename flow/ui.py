@@ -59,6 +59,21 @@ def destination_label(path):
     return "MacBook › " + expanded.replace(str(Path.home()), "~", 1)
 
 
+def checked_selection(old, new, old_base="", new_base=""):
+    """Keep intentional omissions, never inherit a missing mark onto a found file."""
+    state = new["state"]
+    if state == "present":
+        return False
+    if old["state"] == state:
+        if state in ("missing", "new"):
+            return old["selected"]
+        same_folder = old.get("dest", old_base) == new.get("dest", new_base)
+        same_file = (old.get("file") or {}).get("Path") == (new.get("file") or {}).get("Path")
+        if state in ("uncertain", "corrupt") and same_folder and same_file:
+            return old["selected"]
+    return new["selected"]
+
+
 def queue_title(job):
     """Keep the episode number visible even when a long title is clipped."""
     if job["kind"] == "video":
@@ -423,6 +438,7 @@ class FlowApp(App):
         self.size_timer = None
         self.recheck_rows = None
         self.previous_analysis = []
+        self.previous_analysis_destination = None
         self.last_queue = None
         self.transfer_graphs = TransferGraphs()
         self.worker_failure = ""
@@ -569,7 +585,7 @@ class FlowApp(App):
                     yield Button("Показать список до загрузки", id="analyze")
                     with Collapsible(title="Список видео и проверка совпадений", id="selection", collapsed=True):
                         with Horizontal(classes="buttons"):
-                            yield Button("Выбрать всё", id="select-all")
+                            yield Button("Отметить нескачанные", id="select-missing")
                             yield Button("Принять совпадения", id="accept-matches")
                             yield Button("Форматы видео", id="formats")
                             yield Button("Предложить папку", id="suggest-folder")
@@ -1097,10 +1113,8 @@ class FlowApp(App):
                 self.suggest_folder()
             elif action == "formats":
                 self.formats()
-            elif action == "select-all":
-                for r in self.results:
-                    r["selected"] = True
-                self.fill_analysis()
+            elif action == "select-missing":
+                self.select_missing()
             elif action == "accept-matches":
                 rows = [r for r in self.results if r["selected"] and r["state"] == "uncertain" and r.get("file")]
                 if not rows:
@@ -1268,11 +1282,20 @@ class FlowApp(App):
         self.toggle_selected()
 
     def toggle_selected(self):
+        if self.preparing:
+            return
         table = self.query_one("#analysis", DataTable)
         if table.row_count:
             i = table.cursor_row
             self.results[i]["selected"] = not self.results[i]["selected"]
             self.fill_analysis(i)
+
+    def select_missing(self):
+        if self.preparing:
+            return
+        for row in self.results:
+            row["selected"] = row["state"] in ("missing", "new")
+        self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
 
     def fill_analysis(self, cursor=0):
         table = self.query_one("#analysis", DataTable)
@@ -1280,7 +1303,7 @@ class FlowApp(App):
         labels = {
             "present": "Есть · ID/история",
             "missing": "Отсутствует",
-            "uncertain": "Проверьте совпадение",
+            "uncertain": "Есть по имени · проверить",
             "corrupt": "Размер/хеш отличается",
             "new": "Новое задание",
             "unavailable": "Накопитель отсутствует · не проверено",
@@ -1302,7 +1325,10 @@ class FlowApp(App):
         selected = sum(r["selected"] for r in self.results)
         self.query_one("#selection").display = bool(self.results)
         self.query_one("#torrent-choose").display = any(r["kind"] == "torrent" for r in self.results)
-        for control in ("formats", "suggest-folder", "accept-matches"):
+        self.query_one("#select-missing", Button).disabled = self.preparing
+        self.query_one("#suggest-folder", Button).disabled = self.preparing
+        self.query_one("#accept-matches").display = any(r["state"] == "uncertain" for r in self.results)
+        for control in ("formats", "suggest-folder", "select-missing"):
             self.query_one("#" + control).display = any(r["kind"] == "video" for r in self.results)
         self.query_one("#enqueue", Button).label = f"Скачать выбранное ({selected})"
         self.query_one("#enqueue", Button).disabled = selected == 0
@@ -1311,7 +1337,7 @@ class FlowApp(App):
         self.query_one("#analyze", Button).label = "Обновить список и совпадения"
         self.refresh_size_summary()
         self.query_one("#analysis-status", Static).update(
-            f"Найдено {len(self.results)} · Выбрано {selected} · Уже есть {counts['present']} · Требуют проверки {counts['uncertain']}\nИтоговая папка каждой серии показана справа. Enter меняет выбор строки."
+            f"Найдено {len(self.results)} · Выбрано {selected} · Не скачано {counts['missing']} · Уже есть {counts['present']} · Есть по имени {counts['uncertain']}\nИтоговая папка каждой серии показана справа. Enter меняет выбор строки."
         )
 
     def folder_options(self):
@@ -1436,10 +1462,8 @@ class FlowApp(App):
         self.analysis_cancel.set()
         self.analysis_cancel = threading.Event()
         marker = self.analysis_marker = uuid.uuid4().hex
-        rows = self.results[:]
-        for row in rows:
-            row["state"] = "checking"
-            row["file"] = None
+        rows = [dict(row) for row in (self.recheck_rows if self.recheck_rows is not None else self.results)]
+        self.results = [{**row, "state": "checking", "file": None} for row in rows]
         self.preparing = True
         self.analysis_started = time.monotonic()
         self.analysis_phase = "Список сохранён · проверяем совпадения в новой папке…"
@@ -1447,10 +1471,10 @@ class FlowApp(App):
         self.query_one("#analyze", Button).disabled = True
         self.query_one("#stop-analysis", Button).display = True
         self.recheck_rows = rows
-        self.check_destination(marker, rows, target, self.folder_options(), self.analysis_cancel)
+        self.check_destination(marker, rows, self.analysis_destination, target, self.folder_options(), self.analysis_cancel)
 
     @work(thread=True, exclusive=True, group="destination-check")
-    def check_destination(self, marker, rows, target, options, cancel):
+    def check_destination(self, marker, rows, old_target, target, options, cancel):
         try:
             dest = destination(target)
             videos = [r for r in rows if r["kind"] == "video"]
@@ -1460,7 +1484,8 @@ class FlowApp(App):
             result = []
             for old in rows:
                 row = next(iterator) if old["kind"] == "video" else {**old, "state": "new"}
-                row.update(kind=old["kind"], group=old["group"], selected=old["selected"] and row["state"] != "present")
+                row.update(kind=old["kind"], group=old["group"],
+                           selected=checked_selection(old, row, old_target, target))
                 result.append(row)
             if not cancel.is_set():
                 self.app.call_from_thread(self.destination_checked, marker, result, target)
@@ -1507,6 +1532,7 @@ class FlowApp(App):
         self.analysis_cancel.set()
         self.analysis_cancel = threading.Event()
         self.previous_analysis = self.results[:] if self.analysis_source == raw else []
+        self.previous_analysis_destination = self.analysis_destination
         self.analysis_destination = self.query_one("#destination", Input).value
         self.analysis_source = raw
         if not self.previous_analysis:
@@ -1635,11 +1661,12 @@ class FlowApp(App):
         if marker != self.analysis_marker:
             return
         self.finish_preparation()
-        previous = {r["item"]["webpage_url"]: r["selected"] for r in self.previous_analysis}
+        previous = {r["item"]["webpage_url"]: r for r in self.previous_analysis}
         for row in results:
             source = row["item"]["webpage_url"]
             if source in previous:
-                row["selected"] = previous[source] and row["state"] != "present"
+                row["selected"] = checked_selection(previous[source], row,
+                                                    self.previous_analysis_destination, self.analysis_destination)
         self.previous_analysis = []
         self.results = results
         self.fill_analysis()
@@ -1855,6 +1882,9 @@ class FlowApp(App):
             self.notify(str(e), severity="error")
 
     def suggest_folder(self):
+        if self.preparing:
+            self.notify("Дождитесь проверки выбранной папки.")
+            return
         if not self.results:
             self.notify("Сначала проанализируйте источник", severity="warning")
             return
@@ -1863,6 +1893,9 @@ class FlowApp(App):
         current = destination(self.query_one("#destination", Input).value)
         row = self.results[0]
         planned = row.get("dest") if row.get("folder_key") == folder_key(item, cfg) else None
+        if planned == current and any(r.get("file") for r in self.results):
+            self.notify("В выбранной папке уже найдены совпадения. Папка и отметки сохранены.")
+            return
         proposed = planned if planned and planned != current else suggested_folder(current, item, cfg)
         if proposed == current:
             self.notify("Папка уже выбрана. Список и результаты проверки сохранены.")

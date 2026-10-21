@@ -124,6 +124,8 @@ def suggested_folder(current, item, options):
         return None
     path = current.split(":", 1)[1] if remote(current) else current
     existing = path.strip("/").split("/") if path.strip("/") else []
+    if len(parts) == 2 and existing and season_folder_number(existing[-1]) == ep["season"]:
+        return current  # An explicitly selected season may have a custom series-parent name.
     if (len(parts) == 2 and len(existing) >= 2 and existing[-2].casefold() == parts[0].casefold()
             and season_folder_number(existing[-1]) is not None):
         if season_folder_number(existing[-1]) == ep["season"]:
@@ -320,7 +322,7 @@ def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
         else:
             f = None
             state = "missing"
-        result.append({"item": item, "state": state, "file": f, "selected": state in ("missing", "corrupt")})
+        result.append({"item": item, "state": state, "file": f, "selected": state == "missing"})
     return result
 
 
