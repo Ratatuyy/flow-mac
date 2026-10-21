@@ -124,7 +124,7 @@ def doctor(cloud=True):
         except Exception as e:
             result.append((name, False, str(e)))
     free = shutil.disk_usage(HOME).free / 1024**3
-    result.append(("Свободное место", free >= config()["min_free_gib"], f"{free:.2f} ГиБ"))
+    result.append(("Свободное место", free >= config()["min_free_gib"], f"{free * 1024**3 / 10**9:.2f} ГБ"))
     if cloud:
         from .storage import remotes
 

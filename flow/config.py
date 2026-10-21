@@ -77,7 +77,7 @@ def validate_config(c: dict) -> None:
     if not 1 <= int(c["parallelism"]) <= 4:
         raise ValueError("Параллелизм должен быть от 1 до 4")
     if float(c["min_free_gib"]) < 1 or float(c["temp_limit_gib"]) < 1:
-        raise ValueError("Резерв и рабочая область должны быть не меньше 1 ГиБ")
+        raise ValueError("Резерв и рабочая область должны быть не меньше 1.074 ГБ")
     if str(c["quality"]) not in ("best", "2160", "1440", "1080", "720", "480", "360"):
         raise ValueError("Качество: best или 2160/1440/1080/720/480/360")
     if c["theme"] not in ("flow-dark", "flow-light"):
@@ -104,8 +104,8 @@ def tool(name: str) -> str:
 
 
 def pretty_bytes(value: float) -> str:
-    for unit in ("Б", "КиБ", "МиБ", "ГиБ", "ТиБ"):
-        if abs(value) < 1024:
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if abs(value) < 1000:
             return f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} ПиБ"
+        value /= 1000
+    return f"{value:.1f} ПБ"

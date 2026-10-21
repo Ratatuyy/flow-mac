@@ -162,58 +162,69 @@ def work_elapsed(jobs, events, now=None, *, phases=None):
     return elapsed
 
 
+def transfer_phase(job, events):
+    """Keep the last byte-producing phase visible during pauses and retries."""
+    phases = ("downloading", "processing", "uploading", "verifying")
+    if job["state"] in phases:
+        return job["state"]
+    return next((e["state"] for e in reversed(events.get(job["id"], []))
+                 if e["state"] in phases), job["state"])
+
+
 def group_totals(jobs, events, now=None):
     if not jobs:
         return None
     now = time.time() if now is None else now
-    received = total = unknown = ready = 0
-    approximate = False
+    total = sum(job_size(j) for j in jobs)
+    unknown = sum(not bool(job_size(j)) for j in jobs)
+    ready = sum(job_complete(j) for j in jobs)
+    approximate = any(j.get("bytes_approx") or j["meta"].get("_size", {}).get("approximate") for j in jobs)
+    downloaded = delivered = cloud_total = cloud_unknown = cloud_delivered = 0
+    destination_started = False
     for job in jobs:
         size = job_size(job)
-        total += size
-        unknown += not bool(size)
-        approximate |= bool(job.get("bytes_approx") or job["meta"].get("_size", {}).get("approximate"))
         complete = job_complete(job)
-        ready += complete
-        if complete:
-            received += size
-        elif job["state"] in ("uploading", "verifying"):
-            received += min(size, positive(job.get("bytes_done"))) if size else positive(job.get("bytes_done"))
+        phase = transfer_phase(job, events)
+        is_cloud = bool(remote(job["dest"]))
+        # Processing is local publication, but cloud processing may only be
+        # merging audio/video. A download never counts as cloud delivery.
+        publishing = phase in (("uploading", "verifying") if is_cloud else ("processing", "uploading", "verifying"))
+        started = complete or publishing or any(
+            e["state"] == "uploading" for e in events.get(job["id"], []))
+        destination_started |= started
+        amount = positive(job.get("bytes_done"))
+        staged = phase in ("processing", "uploading", "verifying") or complete
+        local = size if staged else max(amount, positive(job["meta"].get("torrent_downloaded_bytes")))
+        downloaded += min(size, local) if size else local
+        arrived = size if complete else (amount if publishing else 0)
+        arrived = min(size, arrived) if size else arrived
+        delivered += arrived
+        if is_cloud:
+            cloud_total += size
+            cloud_unknown += not bool(size)
+            cloud_delivered += arrived
+    # Before publication starts, show useful staging progress. Once it starts,
+    # every byte and percent in the footer refers to the final destination.
+    received = delivered if destination_started else downloaded
     elapsed = work_elapsed(jobs, events, now)
     average = received / elapsed if received and elapsed is not None and elapsed > 0 else None
     fraction = min(received / total, 0.999 if ready < len(jobs) else 1) if total and not unknown else None
-    # The displayed all-time mean remains honest; the forecast adapts to the
-    # latest completed files and fresh live speed, separately for each phase.
     eta = remaining_time(jobs, events, now) if not unknown else None
+    scope = "До Диска" if cloud_total else "Осталось"
+    if eta is None and not unknown and not destination_started and downloaded < total:
+        download_rate = forecast_rate(jobs, events, "downloading", now)
+        blocked = any(j["state"] in ("paused", "error", "waiting_network", "waiting_disk", "waiting_space")
+                      for j in jobs if not job_complete(j))
+        if download_rate and not blocked:
+            eta, scope = (total - downloaded) / download_rate, "Скачать"
     if ready == len(jobs) and not unknown:
         fraction, eta = 1, 0
-    result = dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
-                  approximate=approximate and ready < len(jobs), average=average, fraction=fraction, eta=eta, elapsed=elapsed)
-    if all(job.get("kind") == "torrent" for job in jobs):
-        downloaded = cloud_total = delivered = cloud_unknown = 0
-        for job in jobs:
-            size = job_size(job)
-            timeline = events.get(job["id"], [])
-            phase = next((e["state"] for e in reversed(timeline)
-                          if e["state"] in ("downloading", "processing", "uploading", "verifying")), job["state"])
-            complete = job_complete(job)
-            staged = phase in ("uploading", "verifying") or complete
-            amount = size if staged else max(positive(job["meta"].get("torrent_downloaded_bytes")),
-                                            positive(job.get("bytes_done")))
-            downloaded += min(size, amount) if size else amount
-            if remote(job["dest"]):
-                cloud_total += size
-                cloud_unknown += not bool(size)
-                delivered += size if complete else (min(size, positive(job.get("bytes_done"))) if staged else 0)
-        download_elapsed = work_elapsed(jobs, events, now, phases=("downloading",))
-        download_rate = forecast_rate(jobs, events, "downloading", now)
-        scope = "До Диска" if cloud_total else "Осталось"
-        if eta is None and not unknown and downloaded < total and download_rate:
-            blocked = any(j["state"] in ("paused", "error", "waiting_network", "waiting_disk", "waiting_space") for j in jobs if not job_complete(j))
-            if not blocked:
-                eta, scope = (total - downloaded) / download_rate, "Скачать"
-        result.update(torrent=True, received=downloaded,
-                      fraction=downloaded / total if total and not unknown else None,
-                      average=downloaded / download_elapsed if download_elapsed and downloaded else None,
-                      cloud_total=cloud_total, cloud_unknown=cloud_unknown, delivered=delivered, eta=eta, eta_scope=scope)
-    return result
+    cloud_only = all(remote(j["dest"]) for j in jobs)
+    target = "В облако" if cloud_only else "В назначение"
+    if cloud_only and all(j["dest"].split(":", 1)[0].startswith("gdrive") for j in jobs):
+        target = "Google Диск"
+    return dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
+                approximate=bool(approximate and ready < len(jobs)), average=average, fraction=fraction,
+                eta=eta, elapsed=elapsed, eta_scope=scope, target=target if destination_started else "На MacBook",
+                staging=not destination_started, torrent=all(j.get("kind") == "torrent" for j in jobs),
+                cloud_total=cloud_total, cloud_unknown=cloud_unknown, delivered=cloud_delivered)

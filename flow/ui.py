@@ -34,7 +34,7 @@ from textual.widgets import (
 )
 from . import __version__
 from .catalog import analyze, audit, compare_or_wait, episode, folder_key, import_library, output_name, upload_item, video_details, size_details, suggested_folder
-from .config import config, pretty_bytes, save_config
+from .config import GIB, config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
@@ -396,8 +396,8 @@ SETTING_LABELS = {
     "subtitles": "Языки субтитров (например ru,en; пусто — без субтитров)",
     "metadata": "Встраивать метаданные",
     "thumbnail": "Встраивать обложку",
-    "min_free_gib": "Защитный резерв свободного места, ГиБ",
-    "temp_limit_gib": "Лимит временной области, ГиБ",
+    "min_free_gib": "Защитный резерв свободного места, ГБ",
+    "temp_limit_gib": "Лимит временной области, ГБ",
     "retries": "Число повторных попыток",
     "rate_limit": "Лимит скорости (например 5M; пусто — без лимита)",
     "temp_dir": "Рабочая папка внутри данных Flow",
@@ -722,7 +722,8 @@ class FlowApp(App):
                                         choices[key], value=str(cfg[key]), allow_blank=False, id="setting-" + key
                                     )
                                 else:
-                                    yield Input(str(cfg[key]), id="setting-" + key)
+                                    value = cfg[key] * GIB / 10**9 if key in ("min_free_gib", "temp_limit_gib") else cfg[key]
+                                    yield Input(str(value), id="setting-" + key)
                     with Collapsible(title="Диагностика и хранилища", collapsed=True):
                         yield Button("Выбрать папку загрузки…", id="storage-browse")
                         yield Button("Обновить список хранилищ", id="storage-refresh")
@@ -981,7 +982,7 @@ class FlowApp(App):
                                 [
                                     Text(byte_progress(j).replace(" ", "").replace("/", " / "), no_wrap=True),
                                     pretty_bytes(j["speed"]) + "/с" if j["speed"] and fresh else "—",
-                                    f"{int(j['eta']) // 60}м{int(j['eta']) % 60:02}с" if j["eta"] > 0 and fresh else "—",
+                                    remaining_label(j["eta"]) if j["eta"] > 0 and fresh else "—",
                                 ]
                             )
                         if compact and graphed:
@@ -1956,6 +1957,10 @@ class FlowApp(App):
                 w = self.query_one("#setting-" + key)
                 if isinstance(c[key], bool):
                     c[key] = w.value
+                elif key in ("min_free_gib", "temp_limit_gib"):
+                    displayed = float(w.value)
+                    if displayed != c[key] * GIB / 10**9:
+                        c[key] = displayed * 10**9 / GIB
                 elif isinstance(c[key], int):
                     c[key] = int(w.value)
                 elif isinstance(c[key], float):

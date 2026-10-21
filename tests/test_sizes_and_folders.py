@@ -23,7 +23,7 @@ def test_selected_formats_sum_and_unknown_are_honest():
     assert size_label({"bytes": 0}) == "Не сообщён"
     assert "≥ " in total_label([{"_size": {"bytes": 1024}}, {}])
     assert "ещё 1" in total_label([{"_size": {"bytes": 1024}}, {}])
-    assert byte_progress({"bytes_done": 1024, "bytes_total": 2048}) == "1.0 КиБ / 2.0 КиБ"
+    assert byte_progress({"bytes_done": 1024, "bytes_total": 2048}) == "1.0 КБ / 2.0 КБ"
 
 
 def test_estimate_uses_same_format_as_download_and_does_not_save_media(monkeypatch):

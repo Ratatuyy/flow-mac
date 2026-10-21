@@ -83,15 +83,14 @@ class QueueTotals(Static):
         compact, columns = column_layout(self.layout_width)
         scope = t.get("eta_scope", "Осталось")
         if compact:
-            return Text(f"ИТОГО {t['ready']}/{t['count']} · {fraction} · {amount}\n"
+            return Text(f"ИТОГО {t['ready']}/{t['count']} · {t['target']} · {fraction} · {amount}\n"
                         f"Средняя {speed} · {scope} {eta} · Прошло {elapsed}")
-        headings = ["ИТОГО", "В назначении", "Готово", "Получено / всего", "Средняя", "Осталось", "Прошло"]
-        values = [f"{t['ready']} из {t['count']} файлов", "Вся группа", fraction, amount, speed, eta, elapsed]
+        headings = ["ИТОГО", "Состояние", "Готово", "Получено / всего", "Средняя", "Осталось", "Прошло"]
+        values = [f"{t['ready']} из {t['count']} файлов", t["target"], fraction, amount, speed, eta, elapsed]
+        if scope == "Скачать":
+            headings[5] = scope
         if t.get("torrent"):
-            headings[1] = "Скачано на Mac"
             values[0] = f"{t['ready']} из {t['count']} торрентов"
-            if scope == "Скачать":
-                headings[5] = scope
         result = Text(no_wrap=True)
         for row_index, row in enumerate((headings, values)):
             if row_index:

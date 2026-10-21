@@ -125,7 +125,7 @@ async def test_full_width_graph_click_selects_file_and_footer_stays_below_list(m
     ids = [db.add("video", f"https://example.test/{n}", f"Own {n}", str(tmp_path), config(), group_id="own")
            for n in range(2)]
     db.update(ids[0], state="uploading", bytes_total=10000, bytes_done=5000, progress=0.5,
-              speed=1000, progress_at=time.time())
+              speed=1000, eta=7265, progress_at=time.time())
     app = FlowApp()
     async with app.run_test(size=size) as pilot:
         app.query_one("#tabs", TabbedContent).active = "queue"
@@ -147,6 +147,8 @@ async def test_full_width_graph_click_selects_file_and_footer_stays_below_list(m
         assert "Средняя" in footer.render().plain and "Прошло" in footer.render().plain
         assert "Прошло" in [column.label.plain for column in table.columns.values()]
         assert table.get_row(ids[0])[-1] != "—"
+        if size[0] >= 80:
+            assert table.get_row(ids[0])[-2] == "2ч01м"
         assert table.get_row(ids[1])[-1] == "—"
         assert "Google Диск" in str(app.query_one("#health", Static).render())
 
@@ -161,3 +163,73 @@ def test_elapsed_keeps_completed_phases_and_freezes_during_pause():
     assert work_elapsed([job("queued")], {}, now=500) is None
     history["own"] = timeline((10, "analyzing"))
     assert work_elapsed([own], history, now=10) == 0
+
+
+@pytest.mark.parametrize("kind", ["video", "torrent"])
+def test_staging_switches_to_cloud_for_the_whole_group_and_never_counts_twice(kind):
+    a = job("a", "downloading", size=1000, done=600, kind=kind)
+    b = job("b", "downloading", size=2000, done=400, kind=kind)
+    events = {"a": timeline((0, "downloading")), "b": timeline((5, "downloading"))}
+    staged = group_totals([a, b], events, now=10)
+    assert staged["received"] == 1000
+    assert staged["fraction"] == pytest.approx(1 / 3)
+    assert staged["average"] == 100 and staged["target"] == "На MacBook"
+    a.update(state="uploading", bytes_done=200)
+    events["a"].append({"at": 10, "state": "uploading"})
+    sending = group_totals([a, b], events, now=20)
+    assert sending["received"] == 200 and sending["total"] == 3000
+    assert sending["fraction"] == pytest.approx(200 / 3000)
+    assert sending["average"] == 10 and sending["target"] == "Google Диск"
+    a.update(state="paused")
+    events["a"].append({"at": 20, "state": "paused"})
+    b.update(state="uploading", bytes_done=300)
+    events["b"].append({"at": 20, "state": "uploading"})
+    paused = group_totals([a, b], events, now=30)
+    assert paused["received"] == 500 and paused["average"] == pytest.approx(500 / 30)
+    assert paused["fraction"] == pytest.approx(500 / 3000)
+    assert paused["eta"] is None
+    a.update(state="done")
+    b.update(state="verifying", bytes_done=1800)
+    assert group_totals([a, b], events, now=30)["received"] == 2800
+
+
+def test_multiple_file_torrent_verification_does_not_mark_whole_torrent_delivered():
+    own = job("own", "verifying", size=5000, done=1200, kind="torrent")
+    totals = group_totals([own], {"own": timeline((0, "uploading"), (10, "verifying"))}, now=12)
+    assert totals["received"] == 1200 and totals["fraction"] == .24
+    assert totals["ready"] == 0
+
+
+def test_decimal_bytes_and_duration_boundaries():
+    from flow.config import pretty_bytes
+    from flow.queue_view import remaining_label
+    assert pretty_bytes(10**9) == "1.0 ГБ"
+    assert pretty_bytes(1024**3) == "1.1 ГБ"
+    assert pretty_bytes(1250000) == "1.2 МБ"
+    assert pretty_bytes(1000) == "1.0 КБ"
+    assert remaining_label(3599) == "59м59с"
+    assert remaining_label(3600) == "1ч00м"
+    assert remaining_label(86399) == "23ч59м"
+    assert remaining_label(86400) == "1д00ч"
+
+
+async def test_byte_settings_display_and_save_decimal_gb_without_changing_reserve(monkeypatch):
+    from textual.widgets import Input
+    from flow.config import save_config
+    import flow.services
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(flow.services, "configure_autostart", lambda *a: None)
+    monkeypatch.setattr(flow.services, "ensure_worker", lambda *a: None)
+    before = config()
+    save_config({"min_free_gib": 15, "temp_limit_gib": 32})
+    app = FlowApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert float(app.query_one("#setting-min_free_gib", Input).value) == 15 * GIB / 10**9
+        app.save_settings()
+        assert config()["min_free_gib"] == 15
+        assert config()["temp_limit_gib"] == 32
+        app.query_one("#setting-temp_limit_gib", Input).value = "40"
+        app.save_settings()
+        assert config()["temp_limit_gib"] * GIB == 40 * 10**9
+    save_config(before)

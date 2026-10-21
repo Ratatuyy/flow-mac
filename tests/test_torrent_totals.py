@@ -19,18 +19,18 @@ def test_single_torrent_counts_download_and_predicts_before_cloud_speed_known():
     assert totals["elapsed"] == 40 and totals["ready"] == 0
 
 
-def test_cloud_upload_keeps_download_total_and_uses_live_upload_eta():
+def test_cloud_upload_counts_destination_bytes_and_uses_live_upload_eta():
     own = torrent("own", "uploading", size=1000, done=250, speed=25, progress_at=20)
     events = {"own": timeline((0, "downloading"), (10, "uploading"))}
     totals = group_totals([own], events, now=20)
-    assert totals["received"] == 1000 and totals["fraction"] == 1
+    assert totals["received"] == 250 and totals["fraction"] == .25
     assert totals["delivered"] == 250 and totals["cloud_total"] == 1000
-    assert totals["average"] == 100 and totals["elapsed"] == 20
+    assert totals["average"] == 12.5 and totals["elapsed"] == 20
     assert totals["eta"] == 32 and totals["eta_scope"] == "До Диска"
     own.update(state="paused")
     events["own"].append({"at": 20, "state": "paused"})
     paused = group_totals([own], events, now=200)
-    assert paused["received"] == 1000 and paused["delivered"] == 250
+    assert paused["received"] == 250 and paused["delivered"] == 250
     assert paused["eta"] is None and paused["elapsed"] == 20
 
 
@@ -45,7 +45,7 @@ def test_multiple_torrents_include_separate_additions_but_exclude_history_and_vi
     events = {"active": timeline((10, "downloading"))}
     totals = group_totals(chosen, events, now=20)
     assert totals["count"] == 3 and totals["ready"] == 1
-    assert totals["received"] == 750 and totals["total"] == 3500
+    assert totals["received"] == 500 and totals["total"] == 3500
     assert totals["delivered"] == 500
 
 
@@ -66,7 +66,7 @@ def test_torrent_footer_fits_and_displays_all_metrics(width):
     assert len(lines) == 2 and all(len(line) <= width for line in lines)
     text = "\n".join(lines)
     assert "Средняя" in text and "Прошло" in text and "Скачать" in text
-    assert "3.7ГиБ / 15.8ГиБ" in text
+    assert "4.0ГБ / 17.0ГБ" in text
     assert "ТОРРЕНТЫ" not in text and "Средняя↓" not in text
     if width >= 114:
         from flow.queue_view import column_layout

@@ -20,7 +20,7 @@ async def test_ui_navigation_and_theme(size, monkeypatch):
         assert app.theme == "flow-light"
         app.query_one("#tabs", TabbedContent).active = "settings"
         await pilot.pause()
-        assert app.query_one("#setting-min_free_gib", Input).value == "1"
+        assert app.query_one("#setting-min_free_gib", Input).value == "1.073741824"
         await pilot.press("ctrl+n")
         assert app.query_one("#tabs", TabbedContent).active == "new"
 

@@ -13,7 +13,7 @@ const token = new URLSearchParams(location.search).get('token');
 let folder = '', playing = '', mediaURL = '', positions = {}, entries = [], playlist = [], loadVersion = 0, playerName = null, saved = 0, positionReady = false, hls = null, browserSession = '', playVersion = 0, hlsScriptPromise = null, serverReadySeconds = 0, loadTimer = null;
 const $ = id => document.getElementById(id);
 function endpoint(path, args = {}) { return path + '?' + new URLSearchParams({...args, token}); }
-function size(n) { for (const u of ['Б','КиБ','МиБ','ГиБ','ТиБ']) { if (n < 1024) return n.toFixed(1) + ' ' + u; n /= 1024; } }
+function size(n) { for (const u of ['Б','КБ','МБ','ГБ','ТБ']) { if (n < 1000) return n.toFixed(1) + ' ' + u; n /= 1000; } }
 function time(n) { return Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'); }
 function full(name) { return [folder,name].filter(Boolean).join('/'); }
 function render() {
