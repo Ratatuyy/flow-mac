@@ -605,15 +605,16 @@ class FlowApp(App):
                     yield Button("Отмена", id="stop-analysis")
             with TabPane("Очередь", id="queue"):
                 yield Static(
-                    "По умолчанию — по очереди. Выберите ожидающий файл и «Запустить сейчас» для параллельной загрузки.", id="queue-status"
+                    "«В очередь» — ждать и продолжить автоматически. «Продолжить» / «Запустить сейчас» — запуск сейчас, в том числе параллельно.", id="queue-status"
                 )
                 yield QueueTable(id="jobs", cursor_type="row", zebra_stripes=True,
                                 cursor_foreground_priority="renderable")
                 yield QueueTotals(id="queue-totals")
-                with Horizontal(classes="buttons"):
+                with Horizontal(id="queue-actions", classes="buttons"):
                     for label, id_ in (
                         ("Пауза", "pause"),
                         ("Продолжить", "resume"),
+                        ("В очередь", "queue-later"),
                         ("Подробности", "details"),
                         ("Отменить", "cancel"),
                     ):
@@ -1069,7 +1070,7 @@ class FlowApp(App):
             job = self.selected_job()
         except FlowError:
             job = None
-        for name in ("pause", "resume", "details", "cancel", "up"):
+        for name in ("pause", "resume", "queue-later", "details", "cancel", "up"):
             button = self.query_one("#" + name, Button)
             button.disabled = job is None
             if job and name == "resume":
@@ -1082,17 +1083,29 @@ class FlowApp(App):
                     "waiting_disk",
                 )
             if name == "resume":
-                button.label = "Запустить сейчас" if job and job["state"] == "queued" else "Продолжить"
+                button.label = (("Сейчас" if self.size.width < 85 else "Запустить сейчас")
+                                if job and job["state"] == "queued" else "Продолжить")
+                button.tooltip = "Запустить сейчас, в том числе параллельно с текущими файлами"
+            if name == "queue-later":
+                button.tooltip = "Ждать завершения текущих файлов и продолжить автоматически"
+                button.disabled = job is None or job["state"] not in (
+                    "paused", "error", "waiting_network", "waiting_space", "waiting_disk", "queued")
+                if job and job["state"] == "queued" and not job.get("run_requested") and job["options"].get("mode", "safe") == "safe":
+                    button.disabled = True
             if job and name == "pause":
                 button.disabled = job["state"] in ("paused", "done", "cancelled")
             if job and job["control"] in ("pause", "cancel"):
-                button.disabled = name in ("pause", "resume", "up", "cancel")
+                button.disabled = name in ("pause", "resume", "queue-later", "up", "cancel")
         text = "Очередь пуста. Новые задания появятся здесь после запуска."
         if job:
             text = job["title"] + " · " + destination_label(job["dest"])
             text += "\n" + STATES[job["state"]] + " · " + byte_progress(job)
             if job["state"] == "queued" and job.get("run_requested"):
                 text += "\nРучной запуск запрошен; ожидает свободного места среди одновременно работающих заданий."
+            if job["state"] == "queued" and not job.get("run_requested"):
+                text += "\nВ последовательной очереди: продолжится автоматически после текущих файлов."
+            if job["state"] == "paused":
+                text += "\nПауза сохраняется. «В очередь» — ждать автоматически; «Продолжить» — запуск сейчас."
             if job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"):
                 text += "\nПосле паузы эта отправка может начаться заново; потребуется подтверждение. Локальная копия сохранена."
             if job["error"]:
@@ -1103,18 +1116,18 @@ class FlowApp(App):
 
     def queue_control(self, jid, action):
         Database().control(jid, action)
-        if action == "resume":
+        if action in ("resume", "queue"):
             self.start_worker()
         self.refresh_queue()
 
-    def restart_upload(self, jid):
+    def restart_upload(self, jid, action="resume"):
         from .drive_upload import forget
         job = Database().get(jid)
         key = job["meta"].get("upload_restart_key") if job else None
         if key:
             forget(key)
             Database().update_meta(jid, upload_restart_key="")
-            self.queue_control(jid, "resume")
+            self.queue_control(jid, action)
 
     def selected_job(self, history=False):
         table = self.query_one("#history-table" if history else "#jobs", DataTable)
@@ -1162,16 +1175,17 @@ class FlowApp(App):
                 self.start_download()
             elif action == "stop-analysis":
                 self.cancel_preparation()
-            elif action in ("pause", "resume", "up", "cancel"):
+            elif action in ("pause", "resume", "queue-later", "up", "cancel"):
+                action = "queue" if action == "queue-later" else action
                 j = self.selected_job()
                 if action == "pause" and j["state"] == "uploading" and not j["meta"].get("upload_resume_supported"):
                     self.push_screen(Confirm("Эта отправка использует прежний способ передачи. После паузы файл может отправляться с начала. "
                                              "Локальная копия сохранится. Приостановить?"),
                                      lambda yes: self.queue_control(j["id"], action) if yes else None)
-                elif action == "resume" and j["meta"].get("upload_restart_key"):
+                elif action in ("resume", "queue") and j["meta"].get("upload_restart_key"):
                     self.push_screen(Confirm("Google больше не подтверждает прежнюю сессию. Отправить этот файл заново с 0%? "
                                              "Исходник сохранён."),
-                                     lambda yes: self.restart_upload(j["id"]) if yes else None)
+                                     lambda yes: self.restart_upload(j["id"], action) if yes else None)
                 else:
                     self.queue_control(j["id"], action)
             elif action in ("details", "history-details"):

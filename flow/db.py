@@ -275,6 +275,17 @@ class Database:
                 if job["state"] in (*ACTIVE, "done", "cancelled"):
                     return
                 values = dict(state="queued", control="", error="", next_try=0, attempts=0, run_requested=1)
+            elif action == "queue":
+                if job["state"] in (*ACTIVE, "done", "cancelled"):
+                    return
+                options = {**json.loads(job["options"]), "mode": "safe"}
+                values = dict(state="queued", control="", error="", next_try=0, attempts=0,
+                              run_requested=0, options=json.dumps(options))
+                # Running manual starts become a serial scheduling barrier.
+                # Only their scheduling flag changes: never pause, restart,
+                # reset progress, or replace options of an active transfer.
+                c.execute("UPDATE jobs SET run_requested=0 WHERE state IN "
+                          "('analyzing','downloading','processing','uploading','verifying')")
             elif action in ("pause", "cancel"):
                 if job["state"] in ("done", "cancelled"):
                     return
@@ -296,7 +307,7 @@ class Database:
                           [*values.values(), jid])
                 if "state" in values and values["state"] != job["state"]:
                     c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)",
-                              (jid, time.time(), values["state"], "Запущено вручную" if action == "resume" else ""))
+                              (jid, time.time(), values["state"], "Запущено вручную" if action == "resume" else "В последовательную очередь" if action == "queue" else ""))
 
     def events(self, jid):
         with self.connect() as c:

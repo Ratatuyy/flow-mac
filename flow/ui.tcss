@@ -69,3 +69,5 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 .narrow #queue .buttons { height: 3; min-height: 3; margin: 0; scrollbar-size-horizontal: 0; }
 .narrow #queue Collapsible { margin-bottom: 0; }
 .narrow #queue-note { display: none; }
+
+.narrow #queue-actions Button { width: 1fr; min-width: 0; margin-right: 0; padding: 0; }
