@@ -77,16 +77,20 @@ class Executor:
             )
         self.db.update(self.job["id"], **fields)
 
-    def state(self, s):
+    def state(self, s, **retained):
         self.last_progress = 0
         fields = {"state": s, "speed": 0, "eta": 0, "error": "", "progress_at": time.time()}
         if s in ("downloading", "uploading", "processing"):
             fields.update(progress=0, bytes_done=0, bytes_total=0, bytes_approx=0)
+        fields.update(retained)
         self.db.update(self.job["id"], **fields)
 
     def upload_progress(self, line):
         try:
             data = json.loads(line)
+            event = {k: data[k] for k in ("upload_resume_supported", "upload_restart_key", "upload_resumed_bytes", "upload_confirmed_bytes", "upload_dest") if k in data}
+            if event:
+                self.db.update_meta(self.job["id"], **event)
             stats = data.get("stats")
             if not isinstance(stats, dict):
                 return
@@ -104,11 +108,14 @@ class Executor:
 
     def publish(self, path, dest, meta):
         self.guard()
-        self.state("uploading" if remote(dest) else "processing")
         self.transfer_total = path.stat().st_size
         total = getattr(self, "torrent_transfer_total", 0) or self.transfer_total
         offset = getattr(self, "torrent_transfer_offset", 0)
-        self.db.update(self.job["id"], bytes_total=total, bytes_done=offset, progress=offset / total if total else 0)
+        prior = self.db.get(self.job["id"])["meta"]
+        confirmed = min(self.transfer_total, max(0, prior.get("upload_confirmed_bytes", 0))) if (
+            prior.get("upload_resume_supported") and prior.get("upload_dest") == dest) else 0
+        self.state("uploading" if remote(dest) else "processing", bytes_total=total,
+                   bytes_done=offset + confirmed, progress=(offset + confirmed) / total if total else 0)
         hs = transfer(
             path,
             dest,
@@ -526,15 +533,16 @@ def worker():
                 if time.monotonic() - last_seed_check >= 5:
                     maintain_seeding(db)
                     last_seed_check = time.monotonic()
-                futures = {f: mode for f, mode in futures.items() if not f.done()}
+                futures = {f: job for f, job in futures.items() if not f.done()}
                 cfg = config()
                 sizes.poll()
-                can_claim = not futures or (
-                    all(m == "fast" for m in futures.values()) and len(futures) < int(cfg["parallelism"])
-                )
-                if can_claim:
-                    job = db.claim_next(int(cfg["parallelism"]), allow_serial=not futures)
+                limit = max(1, min(4, int(cfg["parallelism"])))
+                if len(futures) < limit:
+                    automatic_serial = any(not job.get("run_requested") and
+                                           job["options"].get("mode", "safe") != "fast"
+                                           for job in futures.values())
+                    job = db.claim_next(limit, allow_serial=not automatic_serial)
                     if job:
-                        futures[pool.submit(perform, job)] = job["options"].get("mode", "safe")
+                        futures[pool.submit(perform, job)] = job
                         continue
                 STOP.wait(0.5)

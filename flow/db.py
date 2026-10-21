@@ -70,7 +70,9 @@ class Database:
                         bytes_done=(SELECT size FROM media WHERE media.dest=jobs.output),
                         bytes_total=(SELECT size FROM media WHERE media.dest=jobs.output)
                         WHERE state='done' AND EXISTS(SELECT 1 FROM media WHERE media.dest=jobs.output AND size>0)""")
-                c.execute("PRAGMA user_version=3")
+                if "run_requested" not in columns:
+                    c.execute("ALTER TABLE jobs ADD COLUMN run_requested INTEGER NOT NULL DEFAULT 0")
+                c.execute("PRAGMA user_version=4")
             self._schemas.add(self.path)
         self.path.chmod(0o600)
 
@@ -167,6 +169,7 @@ class Database:
             "bytes_total",
             "bytes_approx",
             "progress_at",
+            "run_requested",
         }
         if not values or not set(values) <= allowed:
             raise ValueError("Недопустимое поле задания")
@@ -181,6 +184,15 @@ class Database:
                     "INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)",
                     (jid, time.time(), values["state"], values.get("error", "")),
                 )
+
+    def update_meta(self, jid, **values):
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT meta FROM jobs WHERE id=?", (jid,)).fetchone()
+            if row:
+                meta = json.loads(row[0])
+                meta.update(values)
+                c.execute("UPDATE jobs SET meta=? WHERE id=?", (json.dumps(meta), jid))
 
     def claim(self):
         with self.connect() as c:
@@ -220,64 +232,71 @@ class Database:
                           (info["bytes"], int(info["approximate"]), jid))
 
     def claim_next(self, parallelism=2, *, allow_serial=True):
-        """Claim in queue order, keeping a failed/waiting serial item as a barrier.
-
-        A retry delay must never turn into permission to download the next episode.
-        Pausing or exhausting retries also keeps the barrier until resume or cancel.
-        """
+        """One automatic serial lane, plus explicitly requested independent jobs."""
+        parallelism = max(1, min(4, int(parallelism)))
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             rows = c.execute(
                 "SELECT * FROM jobs WHERE state NOT IN ('done','cancelled','seeding') ORDER BY priority DESC,created"
             ).fetchall()
-            rows = [
-                r
-                for r in rows
-                if not (
-                    r["state"] == "paused"
-                    and r["kind"] == "torrent"
-                    and json.loads(r["meta"]).get("torrent_download_complete")
-                )
-            ]
             active = [r for r in rows if r["state"] in ACTIVE]
-            if any(json.loads(r["options"]).get("mode", "safe") != "fast" for r in active):
-                return None
             if len(active) >= parallelism:
                 return None
-            head = next((r for r in rows if r["state"] not in ACTIVE), None)
-            if not head or head["control"] or head["next_try"] > time.time():
-                return None
-            if head["state"] not in ("queued", "waiting_network", "waiting_disk", "waiting_space"):
-                return None
-            if json.loads(head["options"]).get("mode", "safe") != "fast" and (active or not allow_serial):
-                return None
+            runnable = ("queued", "waiting_network", "waiting_disk", "waiting_space")
+            now = time.time()
+            requested = [r for r in rows if r["run_requested"] and r["state"] in runnable
+                         and not r["control"] and r["next_try"] <= now]
+            head = requested[0] if requested else None
+            if head is None:
+                if not allow_serial or any(not r["run_requested"] and
+                        json.loads(r["options"]).get("mode", "safe") != "fast" for r in active):
+                    return None
+                # An intentional pause affects only that file. Failures/retry
+                # delays still preserve the order of the automatic serial lane.
+                head = next((r for r in rows if r["state"] not in (*ACTIVE, "paused")
+                             and not r["run_requested"]), None)
+                if not head or head["control"] or head["next_try"] > now or head["state"] not in runnable:
+                    return None
+                if json.loads(head["options"]).get("mode", "safe") != "fast" and any(
+                        not r["run_requested"] for r in active):
+                    return None
             c.execute("UPDATE jobs SET state='analyzing', attempts=attempts+1 WHERE id=?", (head["id"],))
             jid = head["id"]
         return self.get(jid)
 
     def control(self, jid, action):
-        job = self.get(jid)
-        if not job:
-            raise ValueError("Задание не найдено")
-        if action == "resume":
-            if job["state"] in ACTIVE:
-                return
-            self.update(jid, state="queued", control="", error="", next_try=0, attempts=0)
-        elif action in ("pause", "cancel"):
-            if job["state"] in ("done", "cancelled"):
-                return
-            if job["state"] in ACTIVE:
-                self.update(jid, control=action)
-            else:
-                self.update(jid, state="paused" if action == "pause" else "cancelled", control="")
-        elif action == "up":
-            self.update(jid, priority=job["priority"] + 1)
-        elif action == "forget":
-            if job["state"] not in ("done", "cancelled", "error", "paused"):
-                raise ValueError("Сначала остановите задание")
-            with self.connect() as c:
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            job = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not job:
+                raise ValueError("Задание не найдено")
+            values = {}
+            if action == "resume":
+                if job["state"] in (*ACTIVE, "done", "cancelled"):
+                    return
+                values = dict(state="queued", control="", error="", next_try=0, attempts=0, run_requested=1)
+            elif action in ("pause", "cancel"):
+                if job["state"] in ("done", "cancelled"):
+                    return
+                values = dict(run_requested=0)
+                if job["state"] in ACTIVE:
+                    values["control"] = action
+                else:
+                    values.update(state="paused" if action == "pause" else "cancelled", control="")
+            elif action == "up":
+                values["priority"] = job["priority"] + 1
+            elif action == "forget":
+                if job["state"] not in ("done", "cancelled", "error", "paused"):
+                    raise ValueError("Сначала остановите задание")
                 c.execute("DELETE FROM jobs WHERE id=?", (jid,))
                 c.execute("DELETE FROM events WHERE job_id=?", (jid,))
+                return
+            if values:
+                c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in values) + " WHERE id=?",
+                          [*values.values(), jid])
+                if "state" in values and values["state"] != job["state"]:
+                    c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)",
+                              (jid, time.time(), values["state"], "Запущено вручную" if action == "resume" else ""))
 
     def events(self, jid):
         with self.connect() as c:

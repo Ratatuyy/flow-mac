@@ -35,7 +35,7 @@ from textual.widgets import (
 from . import __version__
 from .catalog import analyze, audit, compare_or_wait, episode, folder_key, import_library, output_name, upload_item, video_details, size_details, suggested_folder
 from .config import config, pretty_bytes, save_config
-from .db import Database, STATES
+from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
 from .storage import listing, mkdir, remotes
@@ -386,7 +386,7 @@ SETTING_LABELS = {
     "destination": "Папка назначения по умолчанию",
     "watch_root": "Облачная папка Flow Watch",
     "mode": "Способ скачивания",
-    "parallelism": "Параллельных заданий в быстром режиме (1–4)",
+    "parallelism": "Одновременных заданий при ручном запуске / в быстром режиме (1–4)",
     "quality": "Качество видео",
     "container": "Формат видео",
     "audio_only": "По умолчанию только аудио",
@@ -605,7 +605,7 @@ class FlowApp(App):
                     yield Button("Отмена", id="stop-analysis")
             with TabPane("Очередь", id="queue"):
                 yield Static(
-                    "Состояние каждого задания показано в таблице. Выберите строку для управления.", id="queue-status"
+                    "По умолчанию — по очереди. Выберите ожидающий файл и «Запустить сейчас» для параллельной загрузки.", id="queue-status"
                 )
                 yield QueueTable(id="jobs", cursor_type="row", zebra_stripes=True,
                                 cursor_foreground_priority="renderable")
@@ -1028,7 +1028,8 @@ class FlowApp(App):
         self.queue_summary = ""
         if self.worker_failure:
             self.worker_status(self.worker_failure)
-        elif pending and pending[0]["state"] in ("waiting_network", "waiting_space", "waiting_disk", "error", "paused"):
+        elif pending and not any(j["state"] in ACTIVE for j in pending) and all(
+                j["state"] in ("waiting_network", "waiting_space", "waiting_disk", "error", "paused") for j in pending):
             self.worker_status(
                 "Очередь ждёт задания «"
                 + pending[0]["title"][:70]
@@ -1072,23 +1073,47 @@ class FlowApp(App):
             button.disabled = job is None
             if job and name == "resume":
                 button.disabled = job["state"] not in (
+                    "queued",
                     "paused",
                     "error",
                     "waiting_network",
                     "waiting_space",
                     "waiting_disk",
                 )
+            if name == "resume":
+                button.label = "Запустить сейчас" if job and job["state"] == "queued" else "Продолжить"
             if job and name == "pause":
-                button.disabled = job["state"] == "paused"
+                button.disabled = job["state"] in ("paused", "done", "cancelled")
+            if job and job["control"] in ("pause", "cancel"):
+                button.disabled = name in ("pause", "resume", "up", "cancel")
         text = "Очередь пуста. Новые задания появятся здесь после запуска."
         if job:
             text = job["title"] + " · " + destination_label(job["dest"])
             text += "\n" + STATES[job["state"]] + " · " + byte_progress(job)
+            if job["state"] == "queued" and job.get("run_requested"):
+                text += "\nРучной запуск запрошен; ожидает свободного места среди одновременно работающих заданий."
+            if job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"):
+                text += "\nПосле паузы эта отправка может начаться заново; потребуется подтверждение. Локальная копия сохранена."
             if job["error"]:
                 text += "\n" + job["error"]
             if job["state"] == "waiting_network":
                 text += f"\nАвтоматическая попытка через {max(0, int(job['next_try'] - time.time()))} с. Можно нажать «Продолжить» сейчас."
         self.query_one("#job-summary", Static).update(Text(text))
+
+    def queue_control(self, jid, action):
+        Database().control(jid, action)
+        if action == "resume":
+            self.start_worker()
+        self.refresh_queue()
+
+    def restart_upload(self, jid):
+        from .drive_upload import forget
+        job = Database().get(jid)
+        key = job["meta"].get("upload_restart_key") if job else None
+        if key:
+            forget(key)
+            Database().update_meta(jid, upload_restart_key="")
+            self.queue_control(jid, "resume")
 
     def selected_job(self, history=False):
         table = self.query_one("#history-table" if history else "#jobs", DataTable)
@@ -1138,10 +1163,16 @@ class FlowApp(App):
                 self.cancel_preparation()
             elif action in ("pause", "resume", "up", "cancel"):
                 j = self.selected_job()
-                Database().control(j["id"], action)
-                if action == "resume":
-                    self.start_worker()
-                self.refresh_queue()
+                if action == "pause" and j["state"] == "uploading" and not j["meta"].get("upload_resume_supported"):
+                    self.push_screen(Confirm("Эта отправка использует прежний способ передачи. После паузы файл может отправляться с начала. "
+                                             "Локальная копия сохранится. Приостановить?"),
+                                     lambda yes: self.queue_control(j["id"], action) if yes else None)
+                elif action == "resume" and j["meta"].get("upload_restart_key"):
+                    self.push_screen(Confirm("Google больше не подтверждает прежнюю сессию. Отправить этот файл заново с 0%? "
+                                             "Исходник сохранён."),
+                                     lambda yes: self.restart_upload(j["id"]) if yes else None)
+                else:
+                    self.queue_control(j["id"], action)
             elif action in ("details", "history-details"):
                 self.push_screen(Details(self.selected_job(action == "history-details")))
             elif action == "forget":

@@ -153,7 +153,8 @@ def redacted(message: str) -> str:
 
 
 class Lock:
-    def __init__(self, path):
+    def __init__(self, path, message="Обработчик Flow уже запущен"):
+        self.message = message
         self.path = path
         self.file = None
 
@@ -163,7 +164,7 @@ class Lock:
             fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             self.file.close()
-            raise FlowError("Обработчик Flow уже запущен") from None
+            raise FlowError(self.message) from None
         self.file.seek(0)
         self.file.truncate()
         self.file.write(str(os.getpid()))

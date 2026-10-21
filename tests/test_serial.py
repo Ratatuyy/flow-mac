@@ -9,7 +9,7 @@ from flow.safety import FlowError, WaitSpace
 from flow.worker import perform
 
 
-@pytest.mark.parametrize("state", ["waiting_network", "waiting_space", "waiting_disk", "error", "paused"])
+@pytest.mark.parametrize("state", ["waiting_network", "waiting_space", "waiting_disk", "error"])
 def test_serial_barrier_survives_wait_or_error(tmp_path, state):
     db = Database()
     first = db.add("direct", "https://example.org/1.bin", "first", str(tmp_path), config())

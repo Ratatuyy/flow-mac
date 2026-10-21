@@ -245,3 +245,23 @@ def test_user_requested_services_are_not_background_throttled(tmp_path, monkeypa
     monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: Mock(returncode=0))
     module.install_service(name, enabled=True)
     assert plistlib.loads(target.read_bytes())["ProcessType"] == "Interactive"
+
+
+def test_resumed_upload_keeps_confirmed_progress_during_source_hashing(tmp_path, monkeypatch):
+    db = Database()
+    path = tmp_path / "owned.bin"
+    path.write_bytes(b"x" * 1000)
+    dest = "gdrive:owned.bin"
+    jid = video_job(db, tmp_path)
+    db.update_meta(jid, upload_resume_supported=True, upload_confirmed_bytes=400, upload_dest=dest)
+    executor = Executor(db.get(jid))
+    observed = []
+
+    def transfer(*args, **kwargs):
+        j = db.get(jid)
+        observed.append((j["bytes_done"], j["bytes_total"], j["progress"]))
+        return {"md5": "verified"}
+
+    monkeypatch.setattr("flow.worker.transfer", transfer)
+    executor.publish(path, dest, {"id": "owned", "title": "Owned"})
+    assert observed == [(400, 1000, .4)]

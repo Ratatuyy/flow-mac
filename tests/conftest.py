@@ -35,6 +35,7 @@ def isolated_db(monkeypatch, request):
         value, approximate = selected_size(item)
         return {"bytes": value, "approximate": approximate}
 
+    monkeypatch.setattr("flow.drive_upload.remote_config", lambda dest: None)
     monkeypatch.setattr("flow.ui.size_details", synthetic_size)
     monkeypatch.setattr("flow.ui.capacity_snapshot", lambda *a: {"mac": 100 * 1024**3, "external": [],
                                                                 "cloud_state": "none"})

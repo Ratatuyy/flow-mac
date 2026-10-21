@@ -152,6 +152,19 @@ def verify(path: Path, dest: str, known_hashes=None) -> dict:
 
 
 def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None):
+    if remote(dest):
+        import hashlib
+        from .config import HOME
+        from .safety import Lock
+        folder = HOME / "transfer-locks"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        key = hashlib.sha256(dest.encode()).hexdigest()
+        with Lock(folder / key, "Другой файл уже отправляется в это назначение; выберите другое имя или дождитесь завершения"):
+            return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify)
+    return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify)
+
+
+def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None):
     expected = hashes(path)
     guard()
     existing = stat_file(dest)
@@ -162,10 +175,26 @@ def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None
             if on_verify:
                 on_verify()
             verify(path, dest, expected)
+            if remote(dest):
+                from .drive_upload import forget, session_key
+                forget(session_key(path, dest, expected))
             return expected
         except VerificationError:
             raise FlowError("В назначении уже есть другой файл. Измените имя; перезапись запрещена.") from None
     if remote(dest):
+        from .drive_upload import remote_config, upload, forget
+        settings = remote_config(dest) if not rate else None
+        if settings:
+            key = upload(path, dest, expected, settings, guard, progress)
+            guard()
+            if on_verify:
+                on_verify()
+            verify(path, dest, expected)
+            forget(key)
+            return expected
+        if progress:
+            import json
+            progress(json.dumps({"upload_resume_supported": False}))
         args = [
             tool("rclone"),
             "copyto",
@@ -202,11 +231,33 @@ def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None
         )
         if partial.is_symlink():
             raise FlowError("Небезопасный временный файл назначения")
-        with path.open("rb") as src, partial.open("wb") as out:
+        offset = 0
+        if partial.exists():
+            if not partial.is_file():
+                raise FlowError("Небезопасный временный файл назначения")
+            if partial.stat().st_size <= path.stat().st_size:
+                with path.open("rb") as src, partial.open("rb") as prior:
+                    while block := prior.read(1024**2):
+                        guard()
+                        if src.read(len(block)) != block:
+                            offset = 0
+                            break
+                        offset += len(block)
+        import json, time
+        copied, started = offset, time.monotonic()
+        size = path.stat().st_size
+        if progress:
+            progress(json.dumps({"stats": {"bytes": copied, "totalBytes": size, "speed": 0}}))
+        with path.open("rb") as src, partial.open("ab" if offset else "wb") as out:
+            src.seek(offset)
             for block in iter(lambda: src.read(1024**2), b""):
                 guard()
                 require_volume(dest, identity)
                 out.write(block)
+                copied += len(block)
+                if progress:
+                    progress(json.dumps({"stats": {"bytes": copied, "totalBytes": size,
+                        "speed": (copied - offset) / max(.001, time.monotonic() - started)}}))
             out.flush()
             os.fsync(out.fileno())
         if hashes(partial) != expected:
