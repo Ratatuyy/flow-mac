@@ -90,12 +90,13 @@ class Executor:
             stats = data.get("stats")
             if not isinstance(stats, dict):
                 return
-            total = stats.get("totalBytes") or getattr(self, "transfer_total", 0)
+            total = getattr(self, "torrent_transfer_total", 0) or stats.get("totalBytes") or getattr(self, "transfer_total", 0)
+            done = getattr(self, "torrent_transfer_offset", 0) + stats.get("bytes", 0)
             self.progress(
-                stats.get("bytes", 0) / total if total else 0,
+                done / total if total else 0,
                 stats.get("speed", 0),
                 stats.get("eta") or 0,
-                downloaded=stats.get("bytes", 0),
+                downloaded=done,
                 total=total,
             )
         except (ValueError, TypeError):
@@ -105,7 +106,9 @@ class Executor:
         self.guard()
         self.state("uploading" if remote(dest) else "processing")
         self.transfer_total = path.stat().st_size
-        self.db.update(self.job["id"], bytes_total=self.transfer_total)
+        total = getattr(self, "torrent_transfer_total", 0) or self.transfer_total
+        offset = getattr(self, "torrent_transfer_offset", 0)
+        self.db.update(self.job["id"], bytes_total=total, bytes_done=offset, progress=offset / total if total else 0)
         hs = transfer(
             path,
             dest,
@@ -116,7 +119,7 @@ class Executor:
             on_verify=lambda: self.state("verifying"),
         )
         self.db.record(meta, dest, path.stat().st_size, hs)
-        self.db.update(self.job["id"], bytes_done=path.stat().st_size, bytes_total=path.stat().st_size, bytes_approx=0)
+        self.db.update(self.job["id"], bytes_done=offset + path.stat().st_size, bytes_total=total, bytes_approx=0)
         return hs
 
     def execute(self):
@@ -292,6 +295,10 @@ class Executor:
                 tr.select(tid, chosen)
             info = tr.info(tid)
             wanted = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
+            total_size = sum(f["length"] for f in wanted)
+            meta = {**self.db.get(self.job["id"])["meta"], "torrent_total_bytes": total_size,
+                    "torrent_downloaded_bytes": sum(f.get("bytesCompleted", 0) for f in wanted)}
+            self.db.update(self.job["id"], meta=meta)
             expected = sum(f["length"] - f.get("bytesCompleted", 0) for f in wanted)
             if remote(self.job["dest"]):
                 space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
@@ -316,12 +323,17 @@ class Executor:
                     break
                 time.sleep(1)
             self.writing_stage = False
+            meta = {**self.db.get(self.job["id"])["meta"], "torrent_downloaded_bytes": total_size}
+            self.db.update(self.job["id"], meta=meta)
             tr.pause(tid)
             if remote(self.job["dest"]):
                 self.writing_stage = False
+                self.torrent_transfer_total = total_size
+                self.torrent_transfer_offset = 0
                 for f in wanted:
                     rel = safe_relative(f["name"])
                     self.publish(directory / rel, join(self.job["dest"], rel), {"id": tid + ":" + rel, "title": rel})
+                    self.torrent_transfer_offset += f["length"]
             self.db.update(self.job["id"], output=self.job["dest"] if remote(self.job["dest"]) else str(directory))
             if self.options.get("torrent_policy", "seed") == "seed":
                 tr.start(tid)

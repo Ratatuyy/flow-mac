@@ -39,6 +39,7 @@ DEFAULTS = {
     "series_folders": True,
     "watch_port": 19080,
     "torrent_port": 19091,
+    "torrent_transport": "tcp_first",
     "torrent_seed_ratio": 1.0,
     "torrent_seed_minutes": 60,
 }
@@ -69,6 +70,8 @@ def save_config(values: dict) -> None:
 
 
 def validate_config(c: dict) -> None:
+    if c.get("torrent_transport", "tcp_first") not in ("tcp_first", "native"):
+        raise ValueError("Транспорт торрентов: tcp_first или native")
     if c["mode"] not in ("safe", "fast", "stream"):
         raise ValueError("Режим: safe, fast или stream")
     if not 1 <= int(c["parallelism"]) <= 4:

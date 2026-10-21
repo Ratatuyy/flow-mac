@@ -54,6 +54,8 @@ def remaining_label(seconds):
     if seconds is None:
         return "—"
     seconds = max(0, int(seconds))
+    if seconds >= 86400:
+        return f"{seconds // 86400}д{seconds % 86400 // 3600:02}ч"
     if seconds >= 3600:
         return f"{seconds // 3600}ч{seconds % 3600 // 60:02}м"
     return f"{seconds // 60}м{seconds % 60:02}с"
@@ -78,6 +80,15 @@ class QueueTotals(Static):
         speed = compact_bytes(t["average"]) + "/с" if t["average"] else "—"
         eta = ("≈" if t["eta"] else "") + remaining_label(t["eta"])
         elapsed = remaining_label(t["elapsed"])
+        if t.get("torrent"):
+            cloud = ""
+            if t["cloud_total"] or t["cloud_unknown"]:
+                label = "Google Диск" if self.layout_width >= 100 else "Диск"
+                percent = "—" if t["cloud_unknown"] else f"{int(t['delivered'] / t['cloud_total'] * 100)}%"
+                cloud = f" · {label} {percent}"
+            received = "Получено " if self.layout_width >= 100 else ""
+            return Text(f"ТОРРЕНТЫ {t['ready']}/{t['count']} · ↓{fraction} · {received}{amount}{cloud}\n"
+                        f"Средняя↓ {speed} · {t['eta_scope']} {eta} · Прошло {elapsed}")
         compact, columns = column_layout(self.layout_width)
         if compact:
             return Text(f"ИТОГО {t['ready']}/{t['count']} · {fraction} · {amount}\n"

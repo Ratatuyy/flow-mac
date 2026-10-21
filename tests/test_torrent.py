@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import pytest
 from flow.config import HOME, config
@@ -159,3 +160,74 @@ def test_empty_or_invalid_file_selection_is_rejected(monkeypatch):
     for indices in ([], [-1], [1]):
         with pytest.raises(FlowError):
             tr.select("fixture", indices)
+
+
+@pytest.mark.parametrize("current,mode,expected", [
+    (["utp", "tcp"], "tcp_first", True),
+    (["tcp", "utp"], "tcp_first", False),
+    (["tcp"], "tcp_first", False),
+    (["utp"], "tcp_first", False),
+    (None, "tcp_first", False),
+    (["utp", "tcp"], "native", False),
+])
+def test_transport_preference_preserves_limits_protocols_and_older_engines(monkeypatch, current, mode, expected):
+    from flow.torrent import Transmission
+
+    monkeypatch.setattr("flow.torrent.config", lambda: {**config(), "torrent_transport": mode})
+    tr = Transmission()
+    session = {"speed-limit-down-enabled": False, "peer-limit-global": 200}
+    if current is not None:
+        session["preferred_transports"] = current
+    calls = []
+
+    def call(method, args=None):
+        calls.append((method, args))
+        return session if method == "session-get" else {}
+
+    monkeypatch.setattr(tr, "call", call)
+    result = tr.ensure()
+    assert result["speed-limit-down-enabled"] is False
+    assert result["peer-limit-global"] == 200
+    assert calls[0] == ("session-get", None)
+    assert calls[1:] == ([("session-set", {"preferred_transports": ["tcp", "utp"]})] if expected else [])
+    assert result.get("preferred_transports") == (["tcp", "utp"] if expected else current)
+
+
+def test_optional_transport_tuning_failure_does_not_break_torrent(monkeypatch):
+    from flow.torrent import Transmission
+
+    tr = Transmission()
+    session = {"preferred_transports": ["utp", "tcp"]}
+
+    def call(method, args=None):
+        if method == "session-get":
+            return session
+        raise FlowError("Unsupported tuning")
+
+    monkeypatch.setattr(tr, "call", call)
+    assert tr.ensure() == session
+
+def test_multifile_upload_progress_is_cumulative(transmission, monkeypatch):
+    from flow.config import config
+    from flow.db import Database
+    from flow.worker import perform
+
+    db = Database()
+    jid = db.add("torrent", "own.torrent", "owned", "gdrive:owned",
+                 {**config(), "torrent_files": [0, 1], "torrent_policy": "cleanup"},
+                 {"torrent_id": "fixture"})
+    observed = []
+
+    def transfer(path, dest, guard, progress, *args, on_verify, **kwargs):
+        before = db.get(jid)
+        progress(json.dumps({"stats": {"bytes": 1, "totalBytes": 3, "speed": 10}}))
+        during = db.get(jid)
+        observed.append((before["bytes_done"], during["bytes_done"], during["bytes_total"]))
+        on_verify()
+        return {"sha256": "verified"}
+
+    monkeypatch.setattr("flow.worker.transfer", transfer)
+    perform(db.claim())
+    assert db.get(jid)["state"] == "done", db.get(jid)["error"]
+    assert observed == [(0, 1, 6), (3, 4, 6)]
+    assert db.get(jid)["bytes_done"] == db.get(jid)["bytes_total"] == 6

@@ -200,9 +200,16 @@ class Details(ModalScreen):
             tr = Transmission()
             tr.pause(job["meta"]["torrent_id"])
             tr.select(job["meta"]["torrent_id"], choice["indices"])
+            info = tr.info(job["meta"]["torrent_id"])
+            wanted = [f for i, f in enumerate(info["files"]) if i in choice["indices"]]
+            total = sum(f["length"] for f in wanted)
+            meta = {**job["meta"], "torrent_total_bytes": total,
+                    "torrent_downloaded_bytes": sum(f.get("bytesCompleted", 0) for f in wanted),
+                    "torrent_download_complete": False, "_size": {"bytes": total, "approximate": False}}
             Database().update(
                 job["id"],
-                options={**job["options"], "torrent_files": choice["indices"], "torrent_policy": choice["policy"]},
+                options={**job["options"], "torrent_files": choice["indices"], "torrent_policy": choice["policy"],
+                         "expected_bytes": total}, meta=meta,
             )
             self.app.call_from_thread(self.app.notify, "Выбор сохранён. Нажмите «Продолжить» в очереди.")
         except Exception as e:
@@ -1816,6 +1823,9 @@ class FlowApp(App):
 
                     opts["name"] = filename(self.query_one("#filename", Input).value)
             groups = {r["group"]: uuid.uuid4().hex for r in selected}
+            if len(selected) > 1 and all(r["kind"] == "torrent" for r in selected):
+                torrent_group = uuid.uuid4().hex
+                groups = dict.fromkeys(groups, torrent_group)
             db = Database()
             active = {
                 (j["kind"], j["source"], j["dest"])

@@ -6,6 +6,20 @@ from .sizes import positive
 from .safety import remote
 
 
+def job_complete(job):
+    return job["state"] in ("done", "seeding") or (
+        job.get("kind") == "torrent" and job["meta"].get("torrent_download_complete", False))
+
+
+def job_size(job):
+    if job.get("kind") == "torrent":
+        meta = job["meta"]
+        return (positive(meta.get("torrent_total_bytes")) or positive(job["options"].get("expected_bytes"))
+                or positive(meta.get("_size", {}).get("bytes")) or positive(job.get("bytes_total")))
+    return (positive(job.get("bytes_total")) or positive(job["meta"].get("_size", {}).get("bytes"))
+            or positive(job["options"].get("expected_bytes")))
+
+
 def phase_duration(timeline, phase):
     """Last attempt only: an interrupted attempt must not poison the forecast."""
     indices = [i for i, event in enumerate(timeline) if event["state"] == phase]
@@ -23,7 +37,11 @@ def recent_phase_rate(jobs, events, phase):
             continue
         timeline = events.get(job["id"], [])
         duration = phase_duration(timeline, phase)
-        size = positive(job.get("bytes_total"))
+        size = job_size(job)
+        # Torrent uploads contain one phase per file. The last file's duration
+        # cannot be used as the transfer time of the entire torrent.
+        if phase == "uploading" and job.get("kind") == "torrent":
+            continue
         # A resumed ready file or an already-existing cloud copy can pass
         # through a phase in milliseconds without actually transferring bytes.
         if duration is not None and duration >= 1 and size:
@@ -53,7 +71,7 @@ def forecast_rate(jobs, events, phase, now):
 
 
 def remaining_time(jobs, events, now):
-    pending = [j for j in jobs if j["state"] not in ("done", "seeding")]
+    pending = [j for j in jobs if not job_complete(j)]
     if not pending:
         return 0
     if any(j["state"] in ("paused", "error", "waiting_network", "waiting_disk", "waiting_space") for j in pending):
@@ -68,9 +86,8 @@ def remaining_time(jobs, events, now):
         overheads[phase] = median([v for v in durations if v is not None]) if any(v is not None for v in durations) else fallback
     seconds = 0
     for job in pending:
-        size = positive(job.get("bytes_total")) or positive(job["meta"].get("_size", {}).get("bytes"))
-        size = size or positive(job["options"].get("expected_bytes"))
-        if not size or job.get("kind") == "torrent":
+        size = job_size(job)
+        if not size:
             return None
         phase = job["state"]
         timeline = events.get(job["id"], [])
@@ -81,10 +98,11 @@ def remaining_time(jobs, events, now):
                 return None
             remaining = max(0, size - positive(job.get("bytes_done"))) if phase == "downloading" else size
             seconds += remaining / download
-        if remote(job["dest"]) and phase != "verifying":
+        unfinished_torrent = job.get("kind") == "torrent" and positive(job.get("bytes_done")) < size
+        if remote(job["dest"]) and (phase != "verifying" or unfinished_torrent):
             if not upload:
                 return None
-            remaining = max(0, size - positive(job.get("bytes_done"))) if phase == "uploading" else size
+            remaining = max(0, size - positive(job.get("bytes_done"))) if phase in ("uploading", "verifying") else size
             seconds += remaining / upload
         for step in ("processing", "verifying"):
             if step == "processing" and phase in ("uploading", "verifying"):
@@ -100,22 +118,30 @@ def remaining_time(jobs, events, now):
 
 
 def display_group(jobs):
-    pending = [j for j in jobs if j["state"] not in ("done", "cancelled", "seeding")]
+    pending = [j for j in jobs if j["state"] != "cancelled" and not job_complete(j)]
     focus = pending[0] if pending else max((j for j in jobs if j["state"] != "cancelled"),
                                           key=lambda j: j["created"], default=None)
     if not focus:
         return []
+    if focus.get("kind") == "torrent":
+        torrents = [j for j in pending if j.get("kind") == "torrent"]
+        groups = {j["group_id"] for j in torrents if j["group_id"]}
+        ids = {j["id"] for j in torrents} | {focus["id"]}
+        if focus["group_id"]:
+            groups.add(focus["group_id"])
+        return [j for j in jobs if j.get("kind") == "torrent" and j["state"] != "cancelled"
+                and (j["id"] in ids or j["group_id"] in groups)]
     if focus["group_id"]:
         return [j for j in jobs if j["group_id"] == focus["group_id"] and j["state"] != "cancelled"]
     return pending or [focus]
 
 
-def work_elapsed(jobs, events, now=None):
+def work_elapsed(jobs, events, now=None, *, phases=None):
     """Active wall time, retained across phases/restarts; parallel work counts once."""
     now = time.time() if now is None else now
     intervals = []
     started = False
-    active = {"analyzing", "downloading", "processing", "uploading", "verifying"}
+    active = set(phases) if phases is not None else {"analyzing", "downloading", "processing", "uploading", "verifying"}
     for job in jobs:
         timeline = events.get(job["id"], [])
         for index, event in enumerate(timeline):
@@ -143,12 +169,11 @@ def group_totals(jobs, events, now=None):
     received = total = unknown = ready = 0
     approximate = False
     for job in jobs:
-        size = positive(job.get("bytes_total")) or positive(job["meta"].get("_size", {}).get("bytes"))
-        size = size or positive(job["options"].get("expected_bytes"))
+        size = job_size(job)
         total += size
         unknown += not bool(size)
         approximate |= bool(job.get("bytes_approx") or job["meta"].get("_size", {}).get("approximate"))
-        complete = job["state"] in ("done", "seeding")
+        complete = job_complete(job)
         ready += complete
         if complete:
             received += size
@@ -162,5 +187,33 @@ def group_totals(jobs, events, now=None):
     eta = remaining_time(jobs, events, now) if not unknown else None
     if ready == len(jobs) and not unknown:
         fraction, eta = 1, 0
-    return dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
-                approximate=approximate and ready < len(jobs), average=average, fraction=fraction, eta=eta, elapsed=elapsed)
+    result = dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
+                  approximate=approximate and ready < len(jobs), average=average, fraction=fraction, eta=eta, elapsed=elapsed)
+    if all(job.get("kind") == "torrent" for job in jobs):
+        downloaded = cloud_total = delivered = cloud_unknown = 0
+        for job in jobs:
+            size = job_size(job)
+            timeline = events.get(job["id"], [])
+            phase = next((e["state"] for e in reversed(timeline)
+                          if e["state"] in ("downloading", "processing", "uploading", "verifying")), job["state"])
+            complete = job_complete(job)
+            staged = phase in ("uploading", "verifying") or complete
+            amount = size if staged else max(positive(job["meta"].get("torrent_downloaded_bytes")),
+                                            positive(job.get("bytes_done")))
+            downloaded += min(size, amount) if size else amount
+            if remote(job["dest"]):
+                cloud_total += size
+                cloud_unknown += not bool(size)
+                delivered += size if complete else (min(size, positive(job.get("bytes_done"))) if staged else 0)
+        download_elapsed = work_elapsed(jobs, events, now, phases=("downloading",))
+        download_rate = forecast_rate(jobs, events, "downloading", now)
+        scope = "До Диска" if cloud_total else "Осталось"
+        if eta is None and not unknown and downloaded < total and download_rate:
+            blocked = any(j["state"] in ("paused", "error", "waiting_network", "waiting_disk", "waiting_space") for j in jobs if not job_complete(j))
+            if not blocked:
+                eta, scope = (total - downloaded) / download_rate, "Скачать"
+        result.update(torrent=True, received=downloaded,
+                      fraction=downloaded / total if total and not unknown else None,
+                      average=downloaded / download_elapsed if download_elapsed and downloaded else None,
+                      cloud_total=cloud_total, cloud_unknown=cloud_unknown, delivered=delivered, eta=eta, eta_scope=scope)
+    return result

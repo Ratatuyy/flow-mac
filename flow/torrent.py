@@ -38,7 +38,7 @@ class Transmission:
 
     def ensure(self):
         try:
-            return self.call("session-get")
+            session = self.call("session-get")
         except FlowError:
             from .services import install_service
 
@@ -46,10 +46,28 @@ class Transmission:
             for _ in range(30):
                 time.sleep(0.3)
                 try:
-                    return self.call("session-get")
+                    session = self.call("session-get")
+                    break
                 except FlowError:
                     continue
-            raise FlowError("Transmission не запустился") from None
+            else:
+                raise FlowError("Transmission не запустился") from None
+        return self.prefer_transport(session)
+
+    def prefer_transport(self, session):
+        # Transmission >=4.1 exposes an ordered preference. Keep both transports
+        # and respect sessions where a protocol was deliberately disabled.
+        current = session.get("preferred_transports")
+        desired = ["tcp", "utp"]
+        if (config().get("torrent_transport") == "tcp_first"
+                and current == ["utp", "tcp"]):
+            try:
+                self.call("session-set", {"preferred_transports": desired})
+            except FlowError:
+                # Optional tuning must never prevent starting a download.
+                return session
+            session = {**session, "preferred_transports": desired}
+        return session
 
     def add(self, source, path, selected=None, *, return_created=False):
         args = {"download-dir": str(path), "paused": True}

@@ -52,6 +52,7 @@ def enqueue(sources, args, upload=False):
     if args.move and not args.yes:
         raise FlowError("Для удаления оригиналов после проверки нужны --move --yes или подтверждение в интерфейсе")
     ids = []
+    torrent_group = uuid.uuid4().hex if len(sources) > 1 else None
     for source in sources:
         if upload and Path(source).expanduser().exists():
             source = str(Path(source).expanduser().absolute())
@@ -68,6 +69,8 @@ def enqueue(sources, args, upload=False):
         if any(r["state"] == "uncertain" for r in rows):
             raise FlowError("Есть неоднозначные совпадения. Откройте интерфейс для выбора.")
         group = uuid.uuid4().hex if len(rows) > 1 else None
+        if result["kind"] == "torrent":
+            group = torrent_group
         for row in rows:
             if row["state"] == "present":
                 continue
