@@ -56,7 +56,7 @@ def install_service(name, enabled=None):
         "StandardErrorPath": str(HOME / "logs" / (name + ".log")),
         "ThrottleInterval": 10,
         # Transfers are requested by the user; Background throttles their I/O.
-        "ProcessType": "Interactive" if name in ("worker", "watch") else "Standard",
+        "ProcessType": "Interactive",
     }
     # Own Flow service files only; no existing third-party service is edited.
     p.write_bytes(plistlib.dumps(data))
