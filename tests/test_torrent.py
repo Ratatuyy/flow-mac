@@ -231,3 +231,36 @@ def test_multifile_upload_progress_is_cumulative(transmission, monkeypatch):
     assert db.get(jid)["state"] == "done", db.get(jid)["error"]
     assert observed == [(0, 1, 6), (3, 4, 6)]
     assert db.get(jid)["bytes_done"] == db.get(jid)["bytes_total"] == 6
+
+
+@pytest.mark.parametrize("scenario", ["recover", "user_pause", "keeps_stopping"])
+def test_stopped_engine_recovers_without_overriding_user_pause(transmission, tmp_path, monkeypatch, scenario):
+    starts = []
+    start, info = transmission.start, transmission.info
+    db, jid = add(tmp_path, "keep")
+
+    def counted_start(tid):
+        starts.append(tid)
+        start(tid)
+
+    def late_paused_info(tid):
+        value = info(tid)
+        if starts and (len(starts) == 1 or scenario == "keeps_stopping"):
+            value.update(status=0, percentDone=0)
+            if scenario == "user_pause":
+                db.control(jid, "pause")
+        return value
+
+    monkeypatch.setattr(transmission, "start", counted_start)
+    monkeypatch.setattr(transmission, "info", late_paused_info)
+    monkeypatch.setattr("flow.worker.time.sleep", lambda seconds: None)
+    perform(db.claim())
+    result = db.get(jid)
+    if scenario == "recover":
+        assert len(starts) == 2 and result["state"] == "done"
+    elif scenario == "user_pause":
+        assert len(starts) == 1 and result["state"] == "paused"
+    else:
+        assert len(starts) == 4 and result["state"] == "error"
+        assert "Данные сохранены" in result["error"]
+    assert (tmp_path / "series/two.mp4").read_bytes() == b"own"

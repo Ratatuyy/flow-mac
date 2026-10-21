@@ -308,11 +308,22 @@ class Executor:
             self.writing_stage = remote(self.job["dest"])
             tr.call("torrent-set", {"ids": [tid], "downloadLimited": False})
             tr.start(tid)
+            restarts = 0
             while True:
                 self.guard()
                 info = tr.info(tid)
                 if info.get("errorString"):
                     raise FlowError(info["errorString"])
+                if info.get("status") == 0 and info["percentDone"] < 1:
+                    # A daemon restart can restore a late paused resume state.
+                    # Never leave the queue saying "downloading" indefinitely.
+                    self.guard()
+                    if restarts >= 3:
+                        raise FlowError("Transmission повторно останавливает торрент. Данные сохранены; повторите запуск.")
+                    tr.start(tid)
+                    restarts += 1
+                    time.sleep(1)
+                    continue
                 current = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
                 total = sum(f["length"] for f in current)
                 done = total if info["percentDone"] >= 1 else sum(f.get("bytesCompleted", 0) for f in current)
