@@ -151,3 +151,15 @@ async def test_live_tooltip_survives_chart_refresh(monkeypatch, tmp_path):
         assert graph.tooltip
         await pilot.pause(1.2)
         assert graph.tooltip and '100.0' in str(graph.tooltip)
+
+
+def test_short_period_connects_normal_sample_spacing_but_never_fakes_gap_values(tmp_path):
+    db = Database();jid = own(db, tmp_path);db.update(jid, state='downloading')
+    sample(db, jid, 100, 10)
+    sample(db, jid, 101, 30)
+    sample(db, jid, 110, 90)
+    with db.connect() as c:
+        w = history_window(c, jid, 'downloading', 60, 120)
+        point = observed_point(c, jid, 'downloading', w, 1, 20)
+        assert point['nearby'] and point['at'] == 101 and point['speed'] == 30
+        assert observed_point(c, jid, 'downloading', w, 10, 50) is None

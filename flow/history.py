@@ -61,7 +61,20 @@ def history_window(c, jid, phase, seconds, columns, *, now=None, live=False):
 
 
 def observed_point(c, jid, phase, window, column, speed):
-    if not window or not any(b['x'] == column for b in window['buckets']):
+    if not window or not 0 <= column < window['columns']:
+        return None
+    if not any(b['x'] == column for b in window['buckets']):
+        middle = window['start'] + (column + .5) * window['step']
+        left = c.execute("""SELECT at,speed,bytes_done,bytes_total FROM transfer_samples
+            WHERE job_id=? AND phase=? AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 1""",
+            (jid, phase, window['start'], middle)).fetchone()
+        right = c.execute("""SELECT at,speed,bytes_done,bytes_total FROM transfer_samples
+            WHERE job_id=? AND phase=? AND at>? AND at<=? ORDER BY at LIMIT 1""",
+            (jid, phase, middle, window['end'])).fetchone()
+        if left and right and right['at'] - left['at'] <= 4:
+            point = dict(min((left, right), key=lambda r: abs(r['at'] - middle)))
+            point['nearby'] = True
+            return point
         return None
     start = window['start'] + column * window['step']
     boundary = start + window['step']

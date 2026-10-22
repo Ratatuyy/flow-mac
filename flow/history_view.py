@@ -61,8 +61,7 @@ class HistoryGraph(Static):
             points = sorted({(b['low_at'], b['low']), (b['high_at'], b['high'])})
             if b['low'] == b['high']:
                 points.append((b['last_at'], b['low']))
-            continuous = (previous_bucket and b['x'] == previous_bucket['x'] + 1
-                          and b['first_at'] - previous_bucket['last_at'] <= 4)
+            continuous = (previous_bucket and b['first_at'] - previous_bucket['last_at'] <= 4)
             if not continuous:
                 previous = None
             for at, rate in points:
@@ -99,9 +98,10 @@ class HistoryGraph(Static):
             point = observed_point(c, self.jid, self.phase, self.window, x, speed)
         if point:
             at = datetime.fromtimestamp(point['at']).astimezone()
-            count = next(b['count'] for b in self.window['buckets'] if b['x'] == x)
+            count = next((b['count'] for b in self.window['buckets'] if b['x'] == x), 0)
+            detail = f"{count} замеров в столбце" if count else "Ближайший реальный замер"
             self.tooltip = Text(f"{at:%d.%m.%Y %H:%M:%S}.{at.microsecond // 1000:03d} · {pretty_bytes(point['speed'])}/с\n"
-                                f"Точный замер: {point['speed']} Б/с · {count} замеров в столбце")
+                                f"Замер: {point['speed']} Б/с · {detail}")
         else:
             self.tooltip = None
 
