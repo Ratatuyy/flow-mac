@@ -300,6 +300,9 @@ def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
                 raise Interrupted("Подготовка отменена")
             target = join(dest, f["Path"])
             known = index.get(current_location(target))
+            # Prepared viewing copies are not additional original-source matches.
+            if known and json.loads(known.get("metadata") or "{}").get("variant") not in (None, "original"):
+                continue
             has_id = bool(item.get("id")) and ("[" + str(item["id"]) + "]") in f["Name"]
             if known and known["source_id"] == str(item.get("id")):
                 hs = json.loads(known["hashes"] or "{}")

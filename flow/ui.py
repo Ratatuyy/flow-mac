@@ -88,7 +88,8 @@ def queue_title(job):
                 return f"S{int(season):02}E{int(number):02} · {series}"
             except (TypeError, ValueError):
                 pass
-    return job["title"]
+    active = job.get("meta", {}).get("active_variant")
+    return job["title"] + (" · " + active if active else "")
 
 
 class Confirm(ModalScreen[bool]):
@@ -190,7 +191,7 @@ class Details(ModalScreen):
                                              live=job["state"] == self.phase)
             graph.set_window(self.window, self.phase)
             self.history_key = key
-        self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + f" · {int(job['progress'] * 100)}% · " + byte_progress(job)))
+        self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + (" · " + job["meta"]["active_variant"] if job["meta"].get("active_variant") else "") + f" · {int(job['progress'] * 100)}% · " + byte_progress(job)))
         current = "Сейчас: —"
         if job["state"] == self.phase and self.phase in ("downloading", "uploading", "processing"):
             if 0 <= time.time() - job.get("progress_at", 0) < 8:
@@ -214,6 +215,8 @@ class Details(ModalScreen):
         info = (f"Прошло активного времени: {remaining_label(elapsed)}    "
                 f"Осталось: {remaining_label(job.get('eta')) if fresh and job.get('eta', 0) > 0 else '—'}\n"
                 + " · ".join(dates) + "\nНазначение: " + destination_label(job["dest"]))
+        if job["meta"].get("active_variant") and job["state"] == "processing":
+            info += "\nПодготавливается версия видео. После паузы незавершённое сжатие этой версии начнётся заново; готовые версии и подтверждённая отправка сохраняются."
         if job["state"] == "uploading":
             info += ("\nПауза: подтверждённые Google байты сохраняются для продолжения." if job["meta"].get("upload_resume_supported")
                      else "\nЭта отправка может начаться заново после паузы; приложение предупредит.")
@@ -660,6 +663,23 @@ class FlowApp(App):
                             yield Input(
                                 placeholder="Имя файла без расширения для одного видео (необязательно)", id="filename"
                             )
+                    with Collapsible(title="Версии для просмотра и хранение", id="viewing-options", collapsed=True):
+                        yield Checkbox("Подготовить версии видео", value=True, id="variants-enabled")
+                        yield Static("В назначение — папка, выбранная выше. На Mac — отдельная папка ниже. Каждая версия готовится и отправляется по очереди; исходник хранится до завершения всех версий.", classes="muted")
+                        with Horizontal(classes="buttons"):
+                            yield Button("Три основные", id="variants-default")
+                            yield Button("Все версии", id="variants-all")
+                            yield Button("Только Full HD", id="variants-fhd")
+                        from .variants import PROFILES, DEFAULT_PROFILES
+                        for key, (label, *_rest) in PROFILES.items():
+                            with Horizontal(classes="row variant-row"):
+                                yield Static(label, classes="variant-label")
+                                yield Checkbox("В назначение", value=key in DEFAULT_PROFILES, id="variant-dest-" + key)
+                                yield Checkbox("На Mac", id="variant-local-" + key)
+                        with Horizontal(classes="row"):
+                            yield Input(str(Path.home() / "Movies" / "Flow"), placeholder="Папка для сохраняемых локальных версий", id="variants-local-dir")
+                            yield Button("Папка на Mac…", id="variants-folder")
+                        yield Static("Сжатые версии: HEVC/MP4, до двух звуковых дорожек (русская и английская), AAC стерео. HDR сохраняется при совместимом исходнике; Dolby Vision и полный набор дорожек остаются в оригинале. 2K здесь означает 2560×1440. Без увеличения исходного разрешения. Подготовка требует времени и свободного места. Для обычных файлов без видео настройки не применяются.", classes="muted")
                     with Vertical(id="upload-options"):
                         yield Checkbox(
                             "Переместить: удалить оригинал только после проверки копии", id="delete-original"
@@ -946,7 +966,17 @@ class FlowApp(App):
                 if not self.query_one("#delete-original", Checkbox).value
                 else "Перемещение: оригиналы удалятся после проверки результата."
             )
+        if self.query("#variants-enabled") and self.query_one("#variants-enabled", Checkbox).value:
+            labels = {"original": "оригинал", "high": "сжатое до 4K", "qhd": "1440p", "fhd": "Full HD", "small": "720p"}
+            selected = [label for key, label in labels.items() if any(
+                self.query_one("#variant-" + place + "-" + key, Checkbox).value for place in ("dest", "local"))]
+            text += "\nВерсии видео: " + (", ".join(selected) if selected else "ничего не выбрано")
         self.query_one("#download-summary", Static).update(Text(text))
+
+    @on(Checkbox.Changed)
+    def variant_selection_changed(self, event):
+        if (event.checkbox.id or "").startswith(("variant-", "variants-")) and self.is_mounted:
+            self.refresh_download_summary()
 
     @on(Select.Changed, "#source-kind")
     def source_kind_changed(self, event):
@@ -965,12 +995,16 @@ class FlowApp(App):
 
     @on(Select.Changed, "#quality, #container, #mode, #audio-format")
     def option_changed(self, event):
+        if event.select.id == "mode" and event.value == "stream":
+            self.query_one("#variants-enabled", Checkbox).value = False
         self.refresh_download_summary()
         if self.results and event.select.id in ("quality", "audio-format"):
             self.start_sizes()
 
     @on(Checkbox.Changed, "#audio-only")
     def audio_size_changed(self):
+        if self.query_one("#audio-only", Checkbox).value:
+            self.query_one("#variants-enabled", Checkbox).value = False
         self.refresh_download_summary()
         if self.results:
             self.start_sizes()
@@ -1224,6 +1258,15 @@ class FlowApp(App):
                 self.push_screen(
                     DestinationPicker(self.query_one("#destination", Input).value), self.destination_chosen
                 )
+            elif action in ("variants-default", "variants-all", "variants-fhd"):
+                from .variants import PROFILES, DEFAULT_PROFILES
+                chosen = DEFAULT_PROFILES if action == "variants-default" else PROFILES if action == "variants-all" else ("fhd",)
+                self.query_one("#variants-enabled", Checkbox).value = True
+                for key in PROFILES:
+                    self.query_one("#variant-dest-" + key, Checkbox).value = key in chosen
+                    self.query_one("#variant-local-" + key, Checkbox).value = False
+            elif action == "variants-folder":
+                self.choose_variants_folder()
             elif action == "native-file":
                 self.native_file()
             elif action == "native-source-folder":
@@ -1909,6 +1952,16 @@ class FlowApp(App):
         except Exception as e:
             self.app.call_from_thread(self.notify, str(e), severity="error")
 
+    @work(thread=True)
+    def choose_variants_folder(self):
+        try:
+            initial = self.app.call_from_thread(lambda: self.query_one("#variants-local-dir", Input).value)
+            chosen = choose_folder(initial)
+            if chosen:
+                self.app.call_from_thread(setattr, self.query_one("#variants-local-dir", Input), "value", chosen)
+        except Exception as e:
+            self.app.call_from_thread(self.notify, str(e), severity="error")
+
     def enqueue(self):
         selected = [r for r in self.results if r["selected"]]
         if not selected:
@@ -1939,6 +1992,19 @@ class FlowApp(App):
                 "delete_original": self.query_one("#delete-original", Checkbox).value,
                 "volume": planned_volume(dest),
             }
+            if self.query_one("#variants-enabled", Checkbox).value:
+                from .variants import PROFILES, selection
+                opts["video_variants"] = {
+                    key: [target for target, widget in (("destination", "dest"), ("local", "local"))
+                          if self.query_one("#variant-" + widget + "-" + key, Checkbox).value]
+                    for key in PROFILES
+                }
+                opts["variants_local_dir"] = self.query_one("#variants-local-dir", Input).value
+                if any("local" in v for v in opts["video_variants"].values()):
+                    opts["variants_local_volume"] = planned_volume(opts["variants_local_dir"])
+                selection(opts)
+                if opts["delete_original"] and "destination" not in opts["video_variants"].get("original", []):
+                    raise FlowError("Для перемещения с удалением исходника выберите оригинал в назначение. Иначе используйте копирование.")
             for key in ("series", "season"):
                 if self.query_one("#" + key, Input).value:
                     opts[key] = self.query_one("#" + key, Input).value

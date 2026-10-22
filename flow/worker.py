@@ -106,7 +106,7 @@ class Executor:
         except (ValueError, TypeError):
             return
 
-    def publish(self, path, dest, meta):
+    def publish(self, path, dest, meta, *, identity=None):
         self.guard()
         self.transfer_total = path.stat().st_size
         total = getattr(self, "torrent_transfer_total", 0) or self.transfer_total
@@ -122,15 +122,124 @@ class Executor:
             self.guard,
             self.upload_progress,
             self.options.get("rate_limit", ""),
-            self.options.get("volume"),
+            identity if identity is not None else self.options.get("volume"),
             on_verify=lambda: self.state("verifying"),
         )
         self.db.record(meta, dest, path.stat().st_size, hs)
         self.db.update(self.job["id"], bytes_done=offset + path.stat().st_size, bytes_total=total, bytes_approx=0)
         return hs
 
+    def deliver(self, path, dest, meta):
+        from .variants import VIDEO_SUFFIXES, selection, probe, encode, copy_name, fingerprint, PROFILES
+        from .storage import stat_file, VerificationError
+
+        plan = selection(self.options)
+        if plan is None or path.suffix.lower() not in VIDEO_SUFFIXES:
+            return self.publish(path, dest, meta)
+        if not remote(dest) and self.options.get("variants_local_dir"):
+            same_folder = Path(dest).parent.resolve() == Path(self.options["variants_local_dir"]).expanduser().resolve()
+            if same_folder:
+                plan = {k: [t for t in v if t != "local" or "destination" not in v] for k, v in plan.items()}
+        info = probe(path)
+        source_stamp = fingerprint(path)
+        receipts = dict(self.db.get(self.job["id"])["meta"].get("variant_receipts", {}))
+        original_hashes = None
+        from .variants import settings
+        actual_sizes = dict(self.db.get(self.job["id"])["meta"].get("variant_sizes", {}))
+        sizes = actual_sizes.copy()
+        size_prefix = str(path.resolve()) + "::"
+        duration = float(info.get("format", {}).get("duration") or 0)
+        for profile, targets in plan.items():
+            estimate = path.stat().st_size if profile == "original" else int(duration * (
+                settings(info, profile)["bitrate"] + len(settings(info, profile)["audio"]) * 256000) / 8)
+            for target_kind in targets:
+                label = size_prefix + profile + ":" + target_kind
+                sizes[label] = actual_sizes.get(label, estimate)
+        self.db.update_meta(self.job["id"], variant_sizes=sizes, variants_total_bytes=sum(sizes.values()),
+                            variants_size_approximate=True, variants_complete=False)
+        for key in PROFILES:
+            if key not in plan:
+                continue
+            self.guard()
+            self.db.update_meta(self.job["id"], active_variant=PROFILES[key][0])
+            source_name = Path(dest.split(":", 1)[1] if remote(dest) else dest).name
+            named = source_name if key == "original" else copy_name(source_name, info, key)
+            base = dest.rsplit("/", 1)[0] if "/" in dest else dest.split(":", 1)[0] + ":"
+            targets = []
+            if "destination" in plan[key]:
+                targets.append((dest if key == "original" else join(base, named), self.options.get("volume")))
+            if "local" in plan[key]:
+                local = Path(self.options["variants_local_dir"]).expanduser()
+                require_volume(str(local), self.options.get("variants_local_volume"))
+                relative_parent = ""
+                try:
+                    if self.job["kind"] == "torrent":
+                        relative_parent = path.relative_to(Path(self.job["meta"]["torrent_directory"])).parent
+                    elif self.job["kind"] == "upload" and Path(self.job["source"]).is_dir():
+                        relative_parent = path.relative_to(Path(self.job["source"])).parent
+                except (ValueError, KeyError):
+                    pass
+                local_dest = str(local / relative_parent / named)
+                if (local_dest, self.options.get("variants_local_volume")) not in targets:
+                    targets.append((local_dest, self.options.get("variants_local_volume")))
+            pending = []
+            for target, identity in targets:
+                receipt = receipts.get(target)
+                if receipt and receipt.get("source") == source_stamp:
+                    self.state("verifying")
+                    actual = stat_file(target)
+                    common = [h for h in ("md5", "sha256", "sha1") if actual and actual.get("Hashes", {}).get(h) and receipt["hashes"].get(h)]
+                    if actual and actual.get("Size") == receipt["size"] and common and all(
+                            actual["Hashes"][h].lower() == receipt["hashes"][h].lower() for h in common):
+                        if key == "original":
+                            original_hashes = receipt["hashes"]
+                        continue
+                    if actual:
+                        raise VerificationError("Ранее отправленная версия изменилась. Исходник сохранён; проверьте назначение.")
+                pending.append((target, identity))
+            if not pending:
+                continue
+            if key == "original":
+                prepared = path
+            else:
+                self.state("processing")
+                prepared = encode(path, self.stage / "viewing", info, key, self.guard,
+                                  lambda value: self.progress(value), float(self.cfg["min_free_gib"]) * GIB,
+                                  self.options.get("audio_language", ""))
+            for target_kind in plan[key]:
+                sizes[size_prefix + key + ":" + target_kind] = prepared.stat().st_size
+            self.db.update_meta(self.job["id"], variant_sizes=sizes, variants_total_bytes=sum(sizes.values()))
+            for target, identity in pending:
+                self.db.update_meta(self.job["id"], variant_active_target=target)
+                self.guard()
+                if not remote(target) and Path(target).expanduser().resolve() == prepared.resolve():
+                    from .safety import hashes
+                    hs = hashes(prepared)
+                else:
+                    # A torrent's source-size aggregation does not apply to its smaller copies.
+                    total = getattr(self, "torrent_transfer_total", 0)
+                    offset = getattr(self, "torrent_transfer_offset", 0)
+                    self.torrent_transfer_total = self.torrent_transfer_offset = 0
+                    try:
+                        hs = self.publish(prepared, target, {**meta, "id": str(meta.get("id", "")) + ("::flow-" + key if key != "original" else ""), "variant": key,
+                                          "variant_of": dest, "video_version": PROFILES[key][0]}, identity=identity)
+                    finally:
+                        self.torrent_transfer_total, self.torrent_transfer_offset = total, offset
+                receipts[target] = {"source": source_stamp, "hashes": hs, "size": prepared.stat().st_size, "profile": key}
+                self.db.update_meta(self.job["id"], variant_receipts=receipts)
+                if key == "original":
+                    original_hashes = hs
+            # Only the app-created encoded cache, after every selected target is verified.
+            if key != "original":
+                prepared.unlink()
+        self.db.update_meta(self.job["id"], active_variant="",
+                            variant_primary_output=dest if dest in receipts else next(iter(receipts), dest))
+        return original_hashes
+
     def execute(self):
         self.guard()
+        from .variants import selection
+        selection(self.options)
         kind = self.job["kind"]
         meta = self.job["meta"]
         dest = self.job["dest"]
@@ -165,6 +274,8 @@ class Executor:
         elif kind == "torrent":
             if self.torrent():
                 meta = {**self.db.get(self.job["id"])["meta"], "torrent_download_complete": True}
+                if self.options.get("video_variants"):
+                    meta.update(variants_complete=True, variants_size_approximate=False)
                 self.db.update(
                     self.job["id"], state="seeding", progress=1, speed=0, eta=0, control="", error="", meta=meta
                 )
@@ -203,9 +314,14 @@ class Executor:
                 name = self.options.get("name") or path.name
             self.writing_stage = False
             final = join(dest, safe_relative(name))
-            self.publish(path, final, meta)
-            self.db.update(self.job["id"], output=final)
+            self.deliver(path, final, meta)
+            self.db.update(self.job["id"], output=self.db.get(self.job["id"])["meta"].get("variant_primary_output", final))
         self.guard()
+        if self.options.get("video_variants"):
+            self.db.update_meta(self.job["id"], variants_complete=True, variants_size_approximate=False)
+            size = self.db.get(self.job["id"])["meta"].get("variants_total_bytes", 0)
+            if size:
+                self.db.update(self.job["id"], bytes_done=size, bytes_total=size, bytes_approx=0)
         self.db.update(
             self.job["id"], state="done", progress=1, speed=0, eta=0, finished=time.time(), control="", error=""
         )
@@ -241,9 +357,11 @@ class Executor:
             rel = p.name if source.is_file() else str(p.relative_to(source))
             final = join(self.job["dest"], safe_relative(rel))
             meta = {**self.job["meta"], "id": str(p), "title": p.name, "webpage_url": str(p)}
-            hs = self.publish(p, final, meta)
+            hs = self.deliver(p, final, meta)
             if self.options.get("delete_original"):
                 self.guard()
+                if hs is None:
+                    raise FlowError("Для удаления локального оригинала выберите отправку оригинала в назначение. Подготовленные версии сохранены.")
                 verify(p, final, hs)
                 remove_original(p, hs, snapshot)
             self.progress((i + 1) / max(1, len(paths)))
@@ -350,8 +468,12 @@ class Executor:
                 self.torrent_transfer_offset = 0
                 for f in wanted:
                     rel = safe_relative(f["name"])
-                    self.publish(directory / rel, join(self.job["dest"], rel), {"id": tid + ":" + rel, "title": rel})
+                    self.deliver(directory / rel, join(self.job["dest"], rel), {"id": tid + ":" + rel, "title": rel})
                     self.torrent_transfer_offset += f["length"]
+            elif self.options.get("video_variants"):
+                for f in wanted:
+                    rel = safe_relative(f["name"])
+                    self.deliver(directory / rel, join(self.job["dest"], rel), {"id": tid + ":" + rel, "title": rel})
             self.db.update(self.job["id"], output=self.job["dest"] if remote(self.job["dest"]) else str(directory))
             if self.options.get("torrent_policy", "seed") == "seed":
                 tr.start(tid)

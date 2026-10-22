@@ -82,3 +82,8 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 #detail-current-speed { height: 1; margin-top: 1; margin-bottom: 1; color: $primary; }
 #detail-stats { height: auto; padding: 1 0; border-top: solid $primary-muted; }
 #details-dialog #close { height: 3; }
+
+/* Video viewing versions share the established form layout. */
+.variant-row .variant-label { width: 2fr; height: auto; padding-top: 1; }
+.variant-row Checkbox { width: 1fr; }
+.narrow .variant-row .variant-label { width: 100%; padding-top: 0; }

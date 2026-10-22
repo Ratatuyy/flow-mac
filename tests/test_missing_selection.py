@@ -53,6 +53,8 @@ async def test_wrong_folder_then_legacy_season_selects_only_three_missing_and_en
         app.toggle_selected()
         assert app.results[0]["selected"] and not app.results[20]["selected"]
         app.query_one("#selection").collapsed = False
+        # Lay out the expanded list before computing its scroll position.
+        await pilot.pause()
         app.query_one("#select-missing").scroll_visible(animate=False)
         await pilot.pause()
         assert await pilot.click("#select-missing")

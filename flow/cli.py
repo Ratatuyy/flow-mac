@@ -35,6 +35,9 @@ def parser():
     p.add_argument("--mode", choices=("safe", "fast", "stream"), help="Режим обработки")
     p.add_argument("--quality", help="best или высота видео")
     p.add_argument("--container", choices=("mp4", "mkv"), help="Контейнер видео")
+    p.add_argument("--versions", help="Версии через запятую: original,high,qhd,fhd,small; без флага — только оригинал")
+    p.add_argument("--keep-versions", help="Версии для сохранения локально через запятую")
+    p.add_argument("--versions-dir", help="Локальная папка для --keep-versions")
     return p
 
 
@@ -48,6 +51,19 @@ def enqueue(sources, args, upload=False):
     for key in ("mode", "quality", "container"):
         if getattr(args, key):
             options[key] = getattr(args, key)
+    if args.versions is not None or args.keep_versions is not None:
+        from .variants import selection
+        plan = {}
+        for raw, target in ((args.versions or "", "destination"), (args.keep_versions or "", "local")):
+            for key in filter(None, (v.strip() for v in raw.split(","))):
+                plan.setdefault(key, []).append(target)
+        options["video_variants"] = plan
+        options["variants_local_dir"] = args.versions_dir or ""
+        if args.keep_versions:
+            options["variants_local_volume"] = planned_volume(options["variants_local_dir"])
+        selection(options)
+        if args.move and "destination" not in plan.get("original", []):
+            raise FlowError("Для --move выберите original в --versions")
     options["delete_original"] = args.move
     if args.move and not args.yes:
         raise FlowError("Для удаления оригиналов после проверки нужны --move --yes или подтверждение в интерфейсе")

@@ -12,6 +12,8 @@ def job_complete(job):
 
 
 def job_size(job):
+    if positive(job.get("meta", {}).get("variants_total_bytes")):
+        return positive(job["meta"]["variants_total_bytes"])
     if job.get("kind") == "torrent":
         meta = job["meta"]
         return (positive(meta.get("torrent_total_bytes")) or positive(job["options"].get("expected_bytes"))
@@ -74,6 +76,9 @@ def remaining_time(jobs, events, now):
     pending = [j for j in jobs if not job_complete(j)]
     if not pending:
         return 0
+    # Future encoding time and final compressed sizes are not known yet.
+    if any(j.get("meta", {}).get("variants_total_bytes") for j in pending):
+        return None
     if any(j["state"] in ("paused", "error", "waiting_network", "waiting_disk", "waiting_space") for j in pending):
         return None
     download = forecast_rate(jobs, events, "downloading", now)
@@ -178,7 +183,7 @@ def group_totals(jobs, events, now=None):
     total = sum(job_size(j) for j in jobs)
     unknown = sum(not bool(job_size(j)) for j in jobs)
     ready = sum(job_complete(j) for j in jobs)
-    approximate = any(j.get("bytes_approx") or j["meta"].get("_size", {}).get("approximate") for j in jobs)
+    approximate = any(j.get("bytes_approx") or j["meta"].get("_size", {}).get("approximate") or j["meta"].get("variants_size_approximate") for j in jobs)
     downloaded = delivered = cloud_total = cloud_unknown = cloud_delivered = 0
     destination_started = False
     for job in jobs:
@@ -197,6 +202,14 @@ def group_totals(jobs, events, now=None):
         local = size if staged else max(amount, positive(job["meta"].get("torrent_downloaded_bytes")))
         downloaded += min(size, local) if size else local
         arrived = size if complete else (amount if publishing else 0)
+        if job["meta"].get("variants_total_bytes") and not complete:
+            receipts = job["meta"].get("variant_receipts", {})
+            arrived = sum(r["size"] for r in receipts.values())
+            active_target = job["meta"].get("variant_active_target")
+            if publishing and active_target and active_target not in receipts:
+                arrived += amount
+            started = bool(receipts) or publishing
+            destination_started |= started
         arrived = min(size, arrived) if size else arrived
         delivered += arrived
         if is_cloud:
@@ -223,6 +236,8 @@ def group_totals(jobs, events, now=None):
     target = "В облако" if cloud_only else "В назначение"
     if cloud_only and all(j["dest"].split(":", 1)[0].startswith("gdrive") for j in jobs):
         target = "Google Диск"
+    if any(j["meta"].get("variants_total_bytes") for j in jobs):
+        target = "Версии видео"
     return dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
                 approximate=bool(approximate and ready < len(jobs)), average=average, fraction=fraction,
                 eta=eta, elapsed=elapsed, eta_scope=scope, target=target if destination_started else "На MacBook",
