@@ -58,6 +58,7 @@ def enqueue(sources, args, upload=False):
             for key in filter(None, (v.strip() for v in raw.split(","))):
                 plan.setdefault(key, []).append(target)
         options["video_variants"] = plan
+        options["split_variants"] = True
         options["variants_local_dir"] = args.versions_dir or ""
         if args.keep_versions:
             options["variants_local_volume"] = planned_volume(options["variants_local_dir"])

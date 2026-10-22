@@ -151,6 +151,21 @@ def verify(path: Path, dest: str, known_hashes=None) -> dict:
     return expected
 
 
+def clone_local(source, target):
+    """An independent copy-on-write APFS file, never a shared mutable hard link."""
+    import sys
+    if sys.platform != 'darwin' or target.exists():
+        return False
+    import ctypes
+    try:
+        function = ctypes.CDLL(None, use_errno=True).clonefile
+    except AttributeError:
+        return False
+    function.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    function.restype = ctypes.c_int
+    return function(os.fsencode(source), os.fsencode(target), 0) == 0
+
+
 def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None):
     if remote(dest):
         import hashlib
@@ -231,8 +246,9 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
         )
         if partial.is_symlink():
             raise FlowError("Небезопасный временный файл назначения")
-        offset = 0
-        if partial.exists():
+        cloned = clone_local(path, partial)
+        offset = path.stat().st_size if cloned else 0
+        if partial.exists() and not cloned:
             if not partial.is_file():
                 raise FlowError("Небезопасный временный файл назначения")
             if partial.stat().st_size <= path.stat().st_size:
@@ -260,7 +276,7 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
                         "speed": (copied - offset) / max(.001, time.monotonic() - started)}}))
             out.flush()
             os.fsync(out.fileno())
-        if hashes(partial) != expected:
+        if not cloned and hashes(partial) != expected:
             raise FlowError("Проверка локального временного файла не пройдена")
         import sys
 

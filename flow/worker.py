@@ -116,10 +116,19 @@ class Executor:
             prior.get("upload_resume_supported") and prior.get("upload_dest") == dest) else 0
         self.state("uploading" if remote(dest) else "processing", bytes_total=total,
                    bytes_done=offset + confirmed, progress=(offset + confirmed) / total if total else 0)
+        def publication_guard():
+            self.guard()
+            if not remote(dest):
+                require_volume(dest, identity if identity is not None else self.options.get("volume"))
+                folder = Path(dest).parent
+                while not folder.exists():
+                    folder = folder.parent
+                if shutil.disk_usage(folder).free < float(self.cfg["min_free_gib"]) * GIB:
+                    raise WaitSpace("На локальном накопителе достигнут резерв; исходник сохранён")
         hs = transfer(
             path,
             dest,
-            self.guard,
+            publication_guard,
             self.upload_progress,
             self.options.get("rate_limit", ""),
             identity if identity is not None else self.options.get("volume"),
@@ -140,12 +149,21 @@ class Executor:
             same_folder = Path(dest).parent.resolve() == Path(self.options["variants_local_dir"]).expanduser().resolve()
             if same_folder:
                 plan = {k: [t for t in v if t != "local" or "destination" not in v] for k, v in plan.items()}
+        if self.options.get("split_variants"):
+            from .variant_jobs import register_source
+            register_source(self, path, dest, meta)
+            plan = {k: v for k, v in plan.items() if k == "original"}
+            if not plan:
+                self.db.update_meta(self.job["id"], original_download_only=True)
+                return None
         info = probe(path)
         source_stamp = fingerprint(path)
         receipts = dict(self.db.get(self.job["id"])["meta"].get("variant_receipts", {}))
         original_hashes = None
         from .variants import settings
         actual_sizes = dict(self.db.get(self.job["id"])["meta"].get("variant_sizes", {}))
+        if self.options.get("split_variants"):
+            actual_sizes = {k: v for k, v in actual_sizes.items() if "::original:" in k}
         sizes = actual_sizes.copy()
         size_prefix = str(path.resolve()) + "::"
         duration = float(info.get("format", {}).get("duration") or 0)
@@ -175,6 +193,9 @@ class Executor:
                 try:
                     if self.job["kind"] == "torrent":
                         relative_parent = path.relative_to(Path(self.job["meta"]["torrent_directory"])).parent
+                    elif self.job["kind"] == "variant":
+                        from .variant_jobs import retained_parent
+                        relative_parent = retained_parent(self.job, path, self.db)
                     elif self.job["kind"] == "upload" and Path(self.job["source"]).is_dir():
                         relative_parent = path.relative_to(Path(self.job["source"])).parent
                 except (ValueError, KeyError):
@@ -186,6 +207,7 @@ class Executor:
             for target, identity in targets:
                 receipt = receipts.get(target)
                 if receipt and receipt.get("source") == source_stamp:
+                    self.db.update_meta(self.job["id"], variant_active_target="")
                     self.state("verifying")
                     actual = stat_file(target)
                     common = [h for h in ("md5", "sha256", "sha1") if actual and actual.get("Hashes", {}).get(h) and receipt["hashes"].get(h)]
@@ -194,6 +216,9 @@ class Executor:
                         if key == "original":
                             original_hashes = receipt["hashes"]
                         continue
+                    if not actual:
+                        receipts.pop(target, None)
+                        self.db.update_meta(self.job["id"], variant_receipts=receipts)
                     if actual:
                         raise VerificationError("Ранее отправленная версия изменилась. Исходник сохранён; проверьте назначение.")
                 pending.append((target, identity))
@@ -202,15 +227,21 @@ class Executor:
             if key == "original":
                 prepared = path
             else:
+                self.db.update_meta(self.job["id"], variant_step="encode", variant_active_target="")
                 self.state("processing")
                 prepared = encode(path, self.stage / "viewing", info, key, self.guard,
                                   lambda value: self.progress(value), float(self.cfg["min_free_gib"]) * GIB,
                                   self.options.get("audio_language", ""))
+            if key != "original":
+                prepared_info = dict(self.db.get(self.job["id"])["meta"].get("variant_prepared", {}))
+                prepared_info[size_prefix + key] = {"source": source_stamp, "size": prepared.stat().st_size, "profile": key}
+                self.db.update_meta(self.job["id"], variant_prepared=prepared_info)
             for target_kind in plan[key]:
                 sizes[size_prefix + key + ":" + target_kind] = prepared.stat().st_size
             self.db.update_meta(self.job["id"], variant_sizes=sizes, variants_total_bytes=sum(sizes.values()))
             for target, identity in pending:
-                self.db.update_meta(self.job["id"], variant_active_target=target)
+                self.db.update_meta(self.job["id"], variant_active_target=target,
+                                    variant_step="upload" if remote(target) else "copy")
                 self.guard()
                 if not remote(target) and Path(target).expanduser().resolve() == prepared.resolve():
                     from .safety import hashes
@@ -243,7 +274,7 @@ class Executor:
         kind = self.job["kind"]
         meta = self.job["meta"]
         dest = self.job["dest"]
-        if remote(dest):
+        if remote(dest) and kind != "variant":
             from .process import json_run
             from .config import tool
 
@@ -261,6 +292,8 @@ class Executor:
                     [tool("rclone"), "about", dest.split(":", 1)[0] + ":", "--json", "--retries", "1"], timeout=30
                 )
                 expected = int(meta.get("filesize") or meta.get("filesize_approx") or 0)
+                if self.options.get("split_variants") and "destination" not in self.options.get("video_variants", {}).get("original", []):
+                    expected = 0
                 if quota.get("free") is not None and quota["free"] < max(expected, 1024**2):
                     raise WaitSpace("Недостаточно свободного места в облаке")
             except FlowError as e:
@@ -269,13 +302,16 @@ class Executor:
                 if "not supported" not in str(e).lower() and "doesn't support" not in str(e).lower():
                     raise
 
-        if kind == "upload":
+        if kind == "variant":
+            from .variant_jobs import run_version
+            run_version(self)
+        elif kind == "upload":
             self.local_upload()
         elif kind == "torrent":
             if self.torrent():
                 meta = {**self.db.get(self.job["id"])["meta"], "torrent_download_complete": True}
                 if self.options.get("video_variants"):
-                    meta.update(variants_complete=True, variants_size_approximate=False)
+                    meta.update(variants_complete=True, variants_size_approximate=False, variant_sources_ready=True)
                 self.db.update(
                     self.job["id"], state="seeding", progress=1, speed=0, eta=0, control="", error="", meta=meta
                 )
@@ -285,6 +321,8 @@ class Executor:
                         "Файлы готовы. Раздача продолжается отдельно от очереди.",
                         key=self.job["id"],
                     )
+                from .variant_jobs import finish_cleanup
+                finish_cleanup(self.db, self.job)
                 return
         elif kind == "direct" and self.options.get("mode") == "stream" and remote(dest):
             name = self.options.get("name") or meta.get("title") or "download"
@@ -315,10 +353,12 @@ class Executor:
             self.writing_stage = False
             final = join(dest, safe_relative(name))
             self.deliver(path, final, meta)
-            self.db.update(self.job["id"], output=self.db.get(self.job["id"])["meta"].get("variant_primary_output", final))
+            delivered = self.db.get(self.job["id"])["meta"]
+            self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else final))
         self.guard()
         if self.options.get("video_variants"):
-            self.db.update_meta(self.job["id"], variants_complete=True, variants_size_approximate=False)
+            self.db.update_meta(self.job["id"], variants_complete=True, variants_size_approximate=False,
+                                variant_sources_ready=True)
             size = self.db.get(self.job["id"])["meta"].get("variants_total_bytes", 0)
             if size:
                 self.db.update(self.job["id"], bytes_done=size, bytes_total=size, bytes_approx=0)
@@ -327,8 +367,10 @@ class Executor:
         )
         # Only this job's app-owned staging directory; no original or user destination is deleted here.
         clean_torrent = kind == "torrent" and remote(dest) and self.options.get("torrent_policy") == "cleanup"
-        if (self.options.get("auto_cleanup", True) and kind != "torrent") or clean_torrent:
+        from .variant_jobs import split_family, finish_cleanup
+        if not split_family(self.options) and ((self.options.get("auto_cleanup", True) and kind != "torrent") or clean_torrent):
             shutil.rmtree(self.stage)
+        finish_cleanup(self.db, self.job)
         self.completed_notice()
 
     def local_upload(self):
@@ -358,14 +400,18 @@ class Executor:
             final = join(self.job["dest"], safe_relative(rel))
             meta = {**self.job["meta"], "id": str(p), "title": p.name, "webpage_url": str(p)}
             hs = self.deliver(p, final, meta)
-            if self.options.get("delete_original"):
+            from .variant_jobs import split_family
+            from .variants import VIDEO_SUFFIXES
+            deferred_move = split_family(self.options) and p.suffix.lower() in VIDEO_SUFFIXES
+            if self.options.get("delete_original") and not deferred_move:
                 self.guard()
                 if hs is None:
                     raise FlowError("Для удаления локального оригинала выберите отправку оригинала в назначение. Подготовленные версии сохранены.")
                 verify(p, final, hs)
                 remove_original(p, hs, snapshot)
             self.progress((i + 1) / max(1, len(paths)))
-        self.db.update(self.job["id"], output=self.job["dest"])
+        delivered = self.db.get(self.job["id"])["meta"]
+        self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else self.job["dest"]))
 
     def torrent(self):
         from .torrent import Transmission
@@ -474,7 +520,9 @@ class Executor:
                 for f in wanted:
                     rel = safe_relative(f["name"])
                     self.deliver(directory / rel, join(self.job["dest"], rel), {"id": tid + ":" + rel, "title": rel})
-            self.db.update(self.job["id"], output=self.job["dest"] if remote(self.job["dest"]) else str(directory))
+            delivered = self.db.get(self.job["id"])["meta"]
+            fallback = self.job["dest"] if remote(self.job["dest"]) else str(directory)
+            self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else fallback))
             if self.options.get("torrent_policy", "seed") == "seed":
                 tr.start(tid)
                 seeding = True
@@ -639,7 +687,8 @@ def worker():
             clean_torrent = (
                 j["kind"] == "torrent" and remote(j["dest"]) and j["options"].get("torrent_policy") == "cleanup"
             )
-            if j["state"] == "done" and (
+            from .variant_jobs import split_family, finish_cleanup
+            if j["state"] == "done" and not split_family(j["options"]) and (
                 clean_torrent or (j["kind"] != "torrent" and j["options"].get("auto_cleanup", True))
             ):
                 stage = safe_staging(Path(config()["temp_dir"]).expanduser()) / j["id"]
@@ -648,6 +697,9 @@ def worker():
             if j["state"] in ACTIVE and j["state"] != "seeding":
                 state = "paused" if j["control"] == "pause" else "cancelled" if j["control"] == "cancel" else "queued"
                 db.update(j["id"], state=state, control="", error="Восстановлено после остановки", next_try=0)
+        for j in db.jobs():
+            if split_family(j["options"]) and j["state"] in ("done", "seeding"):
+                finish_cleanup(db, j)
         with QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futures = {}
             last_seed_check = 0

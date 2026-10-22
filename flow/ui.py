@@ -76,7 +76,7 @@ def checked_selection(old, new, old_base="", new_base=""):
     return new["selected"]
 
 
-def queue_title(job):
+def source_queue_title(job):
     """Keep the episode number visible even when a long title is clipped."""
     if job["kind"] == "video":
         ep = episode({**job["meta"], "title": job["title"]})
@@ -90,6 +90,14 @@ def queue_title(job):
                 pass
     active = job.get("meta", {}).get("active_variant")
     return job["title"] + (" · " + active if active else "")
+
+
+def queue_title(job):
+    from .variant_jobs import title
+    label = title(job)
+    if label:
+        job = {**job, "meta": {**job["meta"], "active_variant": ""}}
+    return (label + " · " if label else "") + source_queue_title(job)
 
 
 class Confirm(ModalScreen[bool]):
@@ -127,12 +135,12 @@ class Details(ModalScreen):
 
     def compose(self):
         with Vertical(id="details-dialog"):
-            yield Static(Text(self.job["title"]), classes="section")
+            yield Static(Text(queue_title(self.job)), classes="section")
             with VerticalScroll(id="details-body"):
                 yield Static("", id="detail-status")
                 with Horizontal(id="detail-selectors"):
                     yield Select([("Скачивание", "downloading"), ("Google Диск / облако", "uploading"),
-                                  ("Локальное копирование", "processing")], value=self.phase, allow_blank=False, id="detail-phase")
+                                  ("Подготовка / локальная копия", "processing")], value=self.phase, allow_blank=False, id="detail-phase")
                     yield Select([("1 минута", "60"), ("10 минут", "600"), ("1 час", "3600"),
                                   ("Всё время", "all")], value="all", allow_blank=False, id="detail-period")
                 yield Static("", id="detail-current-speed")
@@ -224,6 +232,10 @@ class Details(ModalScreen):
             info += "\n" + job["error"]
         if job.get("output"):
             info += "\nРезультат: " + job["output"]
+        from .variant_jobs import details as version_details
+        version_info = version_details(job, db)
+        if version_info:
+            info += "\n\n" + version_info
         self.query_one("#detail-file", Static).update(Text(info))
         if self.query("#torrent-info"):
             self.query_one("#torrent-info", Button).disabled = job["state"] != "paused"
@@ -1033,6 +1045,8 @@ class FlowApp(App):
             return
         db = Database()
         jobs = db.jobs()
+        from .variant_jobs import visible_queue, status as version_status
+        by_id = {j["id"]: j for j in jobs}
         events = db.job_events([j["id"] for j in jobs])
         now = time.time()
         elapsed = {j["id"]: work_elapsed([j], events, now) for j in jobs}
@@ -1050,6 +1064,9 @@ class FlowApp(App):
                 j["bytes_total"],
                 j["bytes_approx"],
                 j["meta"].get("_size", {}).get("bytes"),
+                j["meta"].get("variant_step"),
+                j["meta"].get("variant_sources_ready"),
+                version_status(j, by_id),
                 j.get("progress_at", 0),
                 int(elapsed[j["id"]]) if elapsed[j["id"]] is not None else None,
                 int(now) if j["id"] in self.transfer_graphs.histories else 0,
@@ -1058,7 +1075,7 @@ class FlowApp(App):
         ]
         if snapshot != self.last_queue:
             for selector, rows in (
-                ("#jobs", [j for j in jobs if j["state"] not in ("done", "cancelled")]),
+                ("#jobs", visible_queue(jobs)),
                 ("#history-table", [j for j in jobs if j["state"] in ("done", "cancelled")]),
             ):
                 table = self.query_one(selector, DataTable)
@@ -1086,7 +1103,7 @@ class FlowApp(App):
                         if graphed:
                             table.inline_graphs[j["id"]] = self.transfer_graphs.lines(
                                 j, self.size.width - (3 if self.size.width < 85 else 5), self.theme == "flow-light")
-                        status = Text(STATES[j["state"]], no_wrap=True, overflow="ellipsis")
+                        status = Text(version_status(j, by_id), no_wrap=True, overflow="ellipsis")
                         cells = [
                             Text(label),
                             status,
@@ -1111,7 +1128,7 @@ class FlowApp(App):
                         cells.append(remaining_label(elapsed[j["id"]]))
                         table.add_row(*cells, key=j["id"], height=4 if graphed else 1)
                     else:
-                        cells = [Text(j["title"]), STATES[j["state"]], Text(j["dest"])]
+                        cells = [Text(queue_title(j)), STATES[j["state"]], Text(j["dest"])]
                         if self.size.width >= 85:
                             cells.append(
                                 size_label({"bytes": j["bytes_total"], "approximate": bool(j["bytes_approx"])})
@@ -1209,12 +1226,17 @@ class FlowApp(App):
                     button.disabled = True
             if job and name == "pause":
                 button.disabled = job["state"] in ("paused", "done", "cancelled")
+            if job and name in ("up", "cancel") and job["state"] in ("done", "cancelled"):
+                button.disabled = True
             if job and job["control"] in ("pause", "cancel"):
                 button.disabled = name in ("pause", "resume", "queue-later", "up", "cancel")
         text = "Очередь пуста. Новые задания появятся здесь после запуска."
         if job:
-            text = job["title"] + " · " + destination_label(job["dest"])
+            text = queue_title(job) + " · " + destination_label(job["dest"])
             text += "\n" + STATES[job["state"]] + " · " + byte_progress(job)
+            from .variant_jobs import details as version_details
+            if job["options"].get("variant_parent"):
+                text += "\n" + version_details(job, Database()).split("\n")[0]
             if job["state"] == "queued" and job.get("run_requested"):
                 text += "\nРучной запуск запрошен; ожидает свободного места среди одновременно работающих заданий."
             if job["state"] == "queued" and not job.get("run_requested"):
@@ -1995,6 +2017,7 @@ class FlowApp(App):
             }
             if self.query_one("#variants-enabled", Checkbox).value:
                 from .variants import PROFILES, selection
+                opts["split_variants"] = True
                 opts["video_variants"] = {
                     key: [target for target, widget in (("destination", "dest"), ("local", "local"))
                           if self.query_one("#variant-" + widget + "-" + key, Checkbox).value]

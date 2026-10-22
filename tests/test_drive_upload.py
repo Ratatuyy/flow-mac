@@ -188,7 +188,9 @@ def test_failed_final_verification_retains_session_and_original(tmp_path, server
     assert server.created == 1 and not module.session_file(key).exists() and p.exists()
 
 
-def test_local_copy_resumes_verified_partial_without_resetting_progress(tmp_path):
+def test_local_copy_resumes_verified_partial_without_resetting_progress(tmp_path, monkeypatch):
+    # Exercise the streaming fallback used across volumes and without APFS clones.
+    monkeypatch.setattr('flow.storage.clone_local', lambda *args: False)
     from flow.storage import transfer
     p, expected = payload(tmp_path, 3 * 1024**2)
     dest = tmp_path / "copy.bin"

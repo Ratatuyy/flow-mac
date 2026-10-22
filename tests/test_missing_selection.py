@@ -79,7 +79,7 @@ async def test_wrong_folder_then_legacy_season_selects_only_three_missing_and_en
         assert app.query_one("#destination", Input).value == str(season)
         assert table.row_count == 24
         app.enqueue()
-        jobs = Database().jobs()
+        jobs = [j for j in Database().jobs() if j["kind"] != "variant"]
         assert len(jobs) == 3
         assert {j["meta"]["episode_number"] for j in jobs} == missing
         assert all(j["dest"] == str(season) for j in jobs)

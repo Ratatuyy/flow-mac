@@ -77,7 +77,7 @@ def remaining_time(jobs, events, now):
     if not pending:
         return 0
     # Future encoding time and final compressed sizes are not known yet.
-    if any(j.get("meta", {}).get("variants_total_bytes") for j in pending):
+    if any(j.get("meta", {}).get("variants_total_bytes") or j.get("kind") == "variant" for j in pending):
         return None
     if any(j["state"] in ("paused", "error", "waiting_network", "waiting_disk", "waiting_space") for j in pending):
         return None
@@ -134,8 +134,10 @@ def display_group(jobs):
         ids = {j["id"] for j in torrents} | {focus["id"]}
         if focus["group_id"]:
             groups.add(focus["group_id"])
-        return [j for j in jobs if j.get("kind") == "torrent" and j["state"] != "cancelled"
-                and (j["id"] in ids or j["group_id"] in groups)]
+        torrent_ids = {j["id"] for j in jobs if j.get("kind") == "torrent"
+                       and (j["id"] in ids or j["group_id"] in groups)}
+        return [j for j in jobs if j["state"] != "cancelled" and (
+            j["id"] in torrent_ids or j["options"].get("variant_parent") in torrent_ids)]
     if focus["group_id"]:
         return [j for j in jobs if j["group_id"] == focus["group_id"] and j["state"] != "cancelled"]
     return pending or [focus]
@@ -180,6 +182,12 @@ def group_totals(jobs, events, now=None):
     if not jobs:
         return None
     now = time.time() if now is None else now
+    all_work_jobs = jobs
+    source_only = [j for j in jobs if j["options"].get("split_variants") and not
+                   j["options"].get("video_variants", {}).get("original")]
+    deliveries = [j for j in jobs if j not in source_only]
+    if source_only and deliveries and any(job_size(j) for j in deliveries):
+        jobs = deliveries
     total = sum(job_size(j) for j in jobs)
     unknown = sum(not bool(job_size(j)) for j in jobs)
     ready = sum(job_complete(j) for j in jobs)
@@ -207,7 +215,10 @@ def group_totals(jobs, events, now=None):
             arrived = sum(r["size"] for r in receipts.values())
             active_target = job["meta"].get("variant_active_target")
             if publishing and active_target and active_target not in receipts:
-                arrived += amount
+                if phase == "verifying":
+                    arrived += positive(job["meta"].get("upload_confirmed_bytes")) if job["meta"].get("upload_dest") == active_target else 0
+                else:
+                    arrived += amount
             started = bool(receipts) or publishing
             destination_started |= started
         arrived = min(size, arrived) if size else arrived
@@ -219,7 +230,7 @@ def group_totals(jobs, events, now=None):
     # Before publication starts, show useful staging progress. Once it starts,
     # every byte and percent in the footer refers to the final destination.
     received = delivered if destination_started else downloaded
-    elapsed = work_elapsed(jobs, events, now)
+    elapsed = work_elapsed(all_work_jobs, events, now)
     average = received / elapsed if received and elapsed is not None and elapsed > 0 else None
     fraction = min(received / total, 0.999 if ready < len(jobs) else 1) if total and not unknown else None
     eta = remaining_time(jobs, events, now) if not unknown else None
@@ -236,7 +247,7 @@ def group_totals(jobs, events, now=None):
     target = "В облако" if cloud_only else "В назначение"
     if cloud_only and all(j["dest"].split(":", 1)[0].startswith("gdrive") for j in jobs):
         target = "Google Диск"
-    if any(j["meta"].get("variants_total_bytes") for j in jobs):
+    if any(j["meta"].get("variants_total_bytes") or j.get("kind") == "variant" for j in jobs):
         target = "Версии видео"
     return dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
                 approximate=bool(approximate and ready < len(jobs)), average=average, fraction=fraction,

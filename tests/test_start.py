@@ -9,6 +9,10 @@ from flow.safety import FlowError, Interrupted
 from flow.ui import FlowApp
 
 
+def source_jobs():
+    return [j for j in Database().jobs() if j["kind"] != "variant"]
+
+
 def metadata(playlist=False):
     items = [
         {"id": str(i), "title": f"Видео {i}", "webpage_url": f"https://example.org/watch?v={i}"}
@@ -36,13 +40,14 @@ async def test_one_click_start_and_no_duplicate(monkeypatch, tmp_path, size):
         assert button.region.bottom <= size[1]
         assert await pilot.click("#enqueue")
         await pilot.pause(0.4)
-        assert len(Database().jobs()) == 1
+        assert len(source_jobs()) == 1
+        assert len(Database().jobs()) == 3
         assert app.query_one("#tabs", TabbedContent).active == "queue"
         app.action_new()
         await pilot.pause()
         await pilot.click("#enqueue")
         await pilot.pause(0.4)
-        assert len(Database().jobs()) == 1
+        assert len(source_jobs()) == 1
 
 
 async def test_playlist_requires_selection_and_second_click(monkeypatch, tmp_path):
@@ -58,7 +63,7 @@ async def test_playlist_requires_selection_and_second_click(monkeypatch, tmp_pat
         await pilot.press("enter")
         await pilot.click("#enqueue")
         await pilot.pause(0.2)
-        assert len(Database().jobs()) == 1
+        assert len(source_jobs()) == 1
 
 
 async def test_existing_video_skips_download_and_source_edit_resets(monkeypatch, tmp_path):
@@ -103,7 +108,7 @@ async def test_inline_error_and_retry(monkeypatch, tmp_path, stage):
             patcher.setattr(target, success)
             await pilot.click("#enqueue")
             await pilot.pause(0.3)
-            assert len(Database().jobs()) == 1
+            assert len(source_jobs()) == 1
 
 
 async def test_cancel_preparation_stops_before_queue(monkeypatch, tmp_path):
@@ -139,7 +144,7 @@ async def test_one_click_local_upload_retains_size_before_worker_starts(monkeypa
     async with app.run_test(size=(100, 40)) as pilot:
         await pilot.click("#enqueue")
         await pilot.pause(0.4)
-        job, = Database().jobs()
+        job, = source_jobs()
         assert job["kind"] == "upload" and job["state"] == "queued"
         assert job["bytes_total"] == source.stat().st_size
         assert job["bytes_approx"] == 0

@@ -103,7 +103,7 @@ async def test_terminal_enqueues_the_exact_preview_folder(tmp_path, monkeypatch)
         assert season in str(app.query_one("#size-summary", Static).render())
         app.enqueue()
         await pilot.pause()
-        jobs = Database().jobs()
+        jobs = [j for j in Database().jobs() if j["kind"] != "variant"]
         assert len(jobs) == 1
         assert jobs[0]["dest"] == season
         assert jobs[0]["meta"]["id"] == "3-2"

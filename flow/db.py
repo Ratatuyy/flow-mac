@@ -119,7 +119,23 @@ class Database:
                     "UPDATE jobs SET bytes_total=?, bytes_approx=? WHERE id=?",
                     (int(options["expected_bytes"]), int((meta or {}).get("_size", {}).get("approximate", True)), jid),
                 )
+            from .variant_jobs import create_children
+            create_children(c, c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone())
         return jid
+
+    def expand_versions(self, jid):
+        """Idempotent migration of a quiescent existing family; no transfer state changes."""
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row:
+                raise ValueError("Задание не найдено")
+            if row["state"] in ACTIVE:
+                raise ValueError("Для разделения версий сначала приостановите задание")
+            options = {**json.loads(row["options"]), "split_variants": True}
+            c.execute("UPDATE jobs SET options=? WHERE id=?", (json.dumps(options), jid))
+            from .variant_jobs import create_children
+            create_children(c, c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone())
 
     @staticmethod
     def decode(r):
@@ -134,7 +150,8 @@ class Database:
         with self.connect() as c:
             q = "SELECT * FROM jobs" + (" WHERE state IN ('done','cancelled')" if history else "")
             rows = c.execute(q + " ORDER BY priority DESC, created").fetchall()
-        return [self.decode(r) for r in rows]
+        from .variant_jobs import ordered
+        return ordered([self.decode(r) for r in rows])
 
     def get(self, jid):
         with self.connect() as c:
@@ -197,13 +214,13 @@ class Database:
                 c.execute("UPDATE jobs SET meta=? WHERE id=?", (json.dumps(meta), jid))
 
     def claim(self):
+        from .variant_jobs import ordered, dependency_ready
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
-            r = c.execute(
-                "SELECT * FROM jobs WHERE state IN ('queued','waiting_network','waiting_disk','waiting_space') "
-                "AND next_try<=? AND control='' ORDER BY priority DESC,created LIMIT 1",
-                (time.time(),),
-            ).fetchone()
+            rows = ordered(c.execute("SELECT * FROM jobs").fetchall())
+            by_id = {r["id"]: r for r in rows}
+            r = next((r for r in rows if r["state"] in ("queued", "waiting_network", "waiting_disk", "waiting_space")
+                      and r["next_try"] <= time.time() and not r["control"] and dependency_ready(r, by_id)), None)
             if r:
                 c.execute("UPDATE jobs SET state='analyzing', attempts=attempts+1 WHERE id=?", (r["id"],))
         return self.get(r["id"]) if r else None
@@ -238,16 +255,17 @@ class Database:
         parallelism = max(1, min(4, int(parallelism)))
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
-            rows = c.execute(
-                "SELECT * FROM jobs WHERE state NOT IN ('done','cancelled','seeding') ORDER BY priority DESC,created"
-            ).fetchall()
+            from .variant_jobs import ordered, dependency_ready
+            all_rows = ordered(c.execute("SELECT * FROM jobs").fetchall())
+            by_id = {r["id"]: r for r in all_rows}
+            rows = [r for r in all_rows if r["state"] not in ('done', 'cancelled', 'seeding')]
             active = [r for r in rows if r["state"] in ACTIVE]
             if len(active) >= parallelism:
                 return None
             runnable = ("queued", "waiting_network", "waiting_disk", "waiting_space")
             now = time.time()
             requested = [r for r in rows if r["run_requested"] and r["state"] in runnable
-                         and not r["control"] and r["next_try"] <= now]
+                         and not r["control"] and r["next_try"] <= now and dependency_ready(r, by_id)]
             head = requested[0] if requested else None
             if head is None:
                 if not allow_serial or any(not r["run_requested"] and
@@ -256,7 +274,7 @@ class Database:
                 # An intentional pause affects only that file. Failures/retry
                 # delays still preserve the order of the automatic serial lane.
                 head = next((r for r in rows if r["state"] not in (*ACTIVE, "paused")
-                             and not r["run_requested"]), None)
+                             and not r["run_requested"] and dependency_ready(r, by_id)), None)
                 if not head or head["control"] or head["next_try"] > now or head["state"] not in runnable:
                     return None
                 if json.loads(head["options"]).get("mode", "safe") != "fast" and any(
@@ -299,11 +317,24 @@ class Database:
             elif action == "up":
                 values["priority"] = job["priority"] + 1
             elif action == "forget":
+                dependent = c.execute("SELECT state,options FROM jobs WHERE kind='variant'").fetchall()
+                if any(json.loads(r['options']).get('variant_parent') == jid and r['state'] not in ('done','cancelled') for r in dependent):
+                    raise ValueError("Сначала завершите зависимые версии: им нужен исходник этого задания")
+                pid = json.loads(job['options']).get('variant_parent', jid)
+                parent = c.execute("SELECT * FROM jobs WHERE id=?", (pid,)).fetchone()
+                siblings = [r for r in dependent if json.loads(r['options']).get('variant_parent') == pid]
+                if parent and siblings and all(r['state'] == 'done' for r in siblings) and parent['state'] in ('done','seeding') and not json.loads(parent['meta']).get('variant_cleanup_done'):
+                    raise ValueError("Подождите завершения проверки и очистки исходника всех версий")
                 if job["state"] not in ("done", "cancelled", "error", "paused"):
                     raise ValueError("Сначала остановите задание")
                 c.execute("DELETE FROM jobs WHERE id=?", (jid,))
                 c.execute("DELETE FROM events WHERE job_id=?", (jid,))
                 return
+            if action == "cancel" and not json.loads(job["meta"]).get("variant_sources_ready"):
+                for child in c.execute("SELECT id,state,options FROM jobs WHERE kind='variant'").fetchall():
+                    if json.loads(child['options']).get('variant_parent') == jid and child['state'] not in ('done','cancelled'):
+                        c.execute("UPDATE jobs SET state='cancelled',control='',error=?,finished=? WHERE id=?",
+                                  ('Исходник отменён до завершения скачивания', time.time(), child['id']))
             if values:
                 c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in values) + " WHERE id=?",
                           [*values.values(), jid])
