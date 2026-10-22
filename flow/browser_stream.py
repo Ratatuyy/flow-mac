@@ -61,7 +61,18 @@ def probe(url):
     video = next((s for s in data.get("streams", []) if s["codec_type"] == "video"), None)
     if not video:
         return {"duration": duration, "audio_only": True}
-    return {"duration": duration, "audio_only": False, "height": min(1080, video.get("height", 1080))}
+    return {"duration": duration, "audio_only": False, "height": video.get("height", 1080),
+            "width": video.get("width", 1920), "codec": video.get("codec_name")}
+
+
+def original_command(url, start=0):
+    """Only repackage video; preserve resolution, frame rate and HDR bitstream."""
+    return [tool('ffmpeg'), '-nostdin', '-hide_banner', '-loglevel', 'error',
+            '-rw_timeout', '60000000', '-probesize', '2097152', '-analyzeduration', '3000000',
+            '-ss', str(start), '-i', url, '-map', '0:v:0', '-map', '0:a:0?',
+            '-c:v', 'copy', '-tag:v', 'hvc1', '-c:a', 'aac', '-b:a', '256k',
+            '-sn', '-dn', '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+            '-f', 'mp4', 'pipe:1']
 
 
 class BrowserSession:
@@ -339,18 +350,23 @@ class BrowserStreams:
         self.metadata = {}
         self.lock = threading.RLock()
 
-    def start(self, root, rel, url):
+    def describe(self, root, rel, url):
+        key = (root, rel)
         with self.lock:
-            # Independent tabs must not stop each other's session. Only metadata is shared.
-            key = (root, rel)
             cached = self.metadata.get(key)
             if cached and time.monotonic() - cached[0] < 60:
-                metadata = cached[1]
-            else:
-                metadata = probe(url)
-                self.metadata[key] = (time.monotonic(), metadata)
-                while len(self.metadata) > 16:
-                    self.metadata.pop(next(iter(self.metadata)))
+                return cached[1]
+        metadata = probe(url)
+        with self.lock:
+            self.metadata[key] = (time.monotonic(), metadata)
+            while len(self.metadata) > 16:
+                self.metadata.pop(next(iter(self.metadata)))
+        return metadata
+
+    def start(self, root, rel, url):
+        metadata = self.describe(root, rel, url)
+        with self.lock:
+            # Independent tabs must not stop each other's session. Only metadata is shared.
             if metadata.get("audio_only"):
                 return None
             if len(self.sessions) >= 2:

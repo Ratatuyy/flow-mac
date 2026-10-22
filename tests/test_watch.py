@@ -125,6 +125,40 @@ def test_positions_are_atomic_and_scoped_to_library():
     assert watch_positions("gdrive:A")["episode.mp4"] == 42
 
 
+def test_original_browser_mode_preserves_source_metadata_auth_and_pipe(monkeypatch):
+    import sys
+    from flow.watch import WatchServer
+    metadata = {'duration': 600, 'width': 3840, 'height': 1600, 'codec': 'hevc', 'audio_only': False}
+    monkeypatch.setattr('flow.browser_stream.probe', lambda url: dict(metadata))
+    monkeypatch.setattr('flow.browser_stream.original_command',
+                        lambda url, start: [sys.executable, '-c', "import os;os.write(1,b'owned mp4 bytes')", 'hvc1'])
+    server = WatchServer(('127.0.0.1', 0))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    params = {'token': token(), 'path': 'owned.mkv'}
+    try:
+        response = httpx.post(base+'/api/browser-start', params=params,
+                              json={'path': 'owned.mkv', 'quality': 'original'}, trust_env=False)
+        assert response.json() == {'mode': 'original', **metadata}
+        assert httpx.get(base+'/browser-original', trust_env=False).status_code == 403
+        response = httpx.get(base+'/browser-original', params=params, trust_env=False)
+        assert response.status_code == 200 and response.content == b'owned mp4 bytes'
+        assert response.headers['Content-Type'] == 'video/mp4'
+        assert not server.active_streams
+        assert httpx.head(base+'/browser-original', params=params, trust_env=False).content == b''
+        assert httpx.get(base+'/browser-original', params={**params, 'start': 'nan'}, trust_env=False).status_code == 502
+        metadata['codec'] = 'unsupported'
+        response = httpx.post(base+'/api/browser-start', params=params,
+                              json={'path': 'other.mkv', 'quality': 'original'}, trust_env=False)
+        assert response.status_code == 400  # Never silently downscale.
+        metadata['audio_only'] = True
+        response = httpx.post(base+'/api/browser-start', params=params,
+                              json={'path': 'owned.mp3', 'quality': 'original'}, trust_env=False)
+        assert response.json() == {'mode': 'direct'}
+    finally:
+        server.shutdown();server.server_close()
+
+
 def test_explicit_refresh_bypasses_listing_cache(monkeypatch):
     from flow.watch import folder_entries
 
@@ -164,8 +198,12 @@ def test_open_player_requires_local_origin_and_uses_literal_args(monkeypatch):
         assert (
             httpx.post(base + "/api/open-player", params=params, json=body, trust_env=False).json()["opened"] == "IINA"
         )
+        from urllib.parse import parse_qs, urlsplit
         assert calls[0][:3] == ["/usr/bin/open", "-a", "IINA"]
-        assert "%24%28untrusted%29" in calls[0][-1]
+        options = parse_qs(urlsplit(calls[0][-1]).query)
+        assert options['mpv_cache-pause-wait'] == ['15']
+        assert options['mpv_demuxer-max-bytes'] == [str(512*1024**2)]
+        assert "%24%28untrusted%29" in options['url'][0]
         assert (
             httpx.post(
                 base + "/api/open-player", params=params, json={"path": "../outside"}, trust_env=False

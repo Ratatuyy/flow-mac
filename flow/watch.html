@@ -5,12 +5,13 @@
 </style>
 <main><header><div><div class="tag">ВАША ОБЛАЧНАЯ МЕДИАТЕКА</div><h1>Flow <span style="font-weight:350">Watch</span></h1></div><span style="color:var(--muted)">Только на этом Mac</span></header>
 <nav aria-label="Папка медиатеки"><button id="up">↑ Назад</button><div id="crumb"></div><button id="refresh">Обновить</button></nav>
-<section id="player" aria-label="Воспроизведение" hidden><h2 id="title"></h2><video id="video" controls preload="metadata" playsinline></video><p id="play-status" role="status" aria-live="polite"></p><p id="codec" hidden class="error" role="alert"></p><div class="actions"><button id="retry-play" hidden>Повторить</button><button id="play-browser" class="primary" disabled>Подготовка…</button><button id="open-player">Открыть в IINA / VLC</button><button id="copy">Скопировать адрес</button><button id="close-player">Закрыть видео</button></div><div class="actions"><button id="previous">← Предыдущее</button><button id="next">Следующее →</button></div></section>
+<section id="player" aria-label="Воспроизведение" hidden><h2 id="title"></h2><label for="quality">В браузере: </label><select id="quality"><option value="original">Оригинальное видео · без потери качества</option><option value="compatible">Совместимый режим · до 1080p</option></select><video id="video" controls preload="metadata" playsinline></video><div id="original-seek" hidden><label for="seek">Позиция фильма</label><input id="seek" type="range" min="0" step="1" value="0" style="width:100%"><span id="seek-time"></span></div><p id="play-status" role="status" aria-live="polite"></p><p id="codec" hidden class="error" role="alert"></p><div class="actions"><button id="retry-play" hidden>Повторить</button><button id="play-browser" class="primary" disabled>Подготовка…</button><button id="open-player">Открыть в IINA / VLC</button><button id="copy">Скопировать адрес</button><button id="close-player">Закрыть видео</button></div><div class="actions"><button id="previous">← Предыдущее</button><button id="next">Следующее →</button></div></section>
 <label for="search" style="display:block;margin-bottom:8px">Найти в этой папке</label><input type="search" id="search" placeholder="Название видео или папки…" autocomplete="off"><p id="message" role="status" aria-live="polite"></p><section id="items" aria-label="Видео и папки"></section>
-<footer>IINA читает оригинал с подгрузкой в памяти. Для браузера Flow подготавливает совместимые фрагменты до 1080p и небольшой временный кэш, который удаляется после закрытия просмотра. Вся медиатека на Mac не скачивается. Адрес потока содержит локальный ключ доступа — не передавайте его другим людям.</footer></main>
+<footer>IINA читает оригинал с подгрузкой в памяти. В браузере оригинальная видеодорожка, включая 4K, передаётся без перекодирования; звук упаковывается в AAC. Поддержка HEVC/HDR зависит от браузера и экрана. Совместимый режим до 1080p выбирается отдельно. Кэш временный. Вся медиатека на Mac не скачивается. Адрес потока содержит локальный ключ доступа — не передавайте его другим людям.</footer></main>
 <script>
 const token = new URLSearchParams(location.search).get('token');
 let folder = '', playing = '', mediaURL = '', positions = {}, entries = [], playlist = [], loadVersion = 0, playerName = null, saved = 0, positionReady = false, hls = null, browserSession = '', playVersion = 0, hlsScriptPromise = null, serverReadySeconds = 0, loadTimer = null;
+let originalPlayback = false, originalStart = 0, originalDuration = 0, originalFetch = null, originalObjectURL = null;
 const $ = id => document.getElementById(id);
 function endpoint(path, args = {}) { return path + '?' + new URLSearchParams({...args, token}); }
 function size(n) { for (const u of ['Б','КБ','МБ','ГБ','ТБ']) { if (n < 1000) return n.toFixed(1) + ' ' + u; n /= 1000; } }
@@ -66,11 +67,13 @@ async function playbackError(path, code) {
 }
 function savePosition() {
   if (!positionReady || !playing || $('video').seeking || !Number.isFinite($('video').currentTime)) return;
-  const position = $('video').currentTime;
+  const position = $('video').currentTime + (originalPlayback ? originalStart : 0);
   positions[playing] = position;
   fetch(endpoint('/api/position'), {method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({path:playing,position})}).catch(() => {});
 }
 function releaseBrowser() {
+  if(originalFetch) {originalFetch.abort();originalFetch=null;}
+  if(originalObjectURL) {URL.revokeObjectURL(originalObjectURL);originalObjectURL=null;}
   if(loadTimer) {clearInterval(loadTimer);loadTimer=null;}
   serverReadySeconds = 0;
   if (hls) { hls.destroy(); hls = null; }
@@ -95,15 +98,51 @@ function bufferedSeconds() {
 function showBuffer() {
   const video = $('video'), seconds = bufferedSeconds();
   if (!positionReady || video.hidden || !playing) return;
-  const target = Math.max(.1, Math.min(30, video.duration-video.currentTime-.1));
+  // Original mode has a bounded server-side reserve plus a MediaSource buffer.
+  const target = Math.max(.1, Math.min(originalPlayback?12:30, (originalPlayback?originalDuration-originalStart:video.duration)-video.currentTime-.1));
   $('play-browser').disabled = seconds < target;
   $('play-browser').textContent = seconds < target ? 'Готовим запас…' : 'Смотреть в браузере';
   if (video.paused) $('play-status').textContent = seconds < target ? 'Готовим запас перед просмотром: '+Math.floor(seconds)+' из '+Math.ceil(target)+' с…' : 'Готово · подготовлено вперёд: '+Math.floor(seconds)+' с';
-  else $('play-status').textContent = 'Подготовлено вперёд: '+Math.floor(seconds)+' с'+(browserSession?' · совместимый режим, до 1080p':'');
+  else $('play-status').textContent = 'Подготовлено вперёд: '+Math.floor(seconds)+' с'+(browserSession?' · совместимый режим, до 1080p':originalPlayback?' · оригинальная видеодорожка, без потери качества':'');
   if (!$('play-browser').disabled) video.controls = true;
 }
-async function play(path, name) {
+async function originalSource(video,path,data,current) {
+  const MS=window.MediaSource||window.ManagedMediaSource;
+  const codec=data.codec==='hevc'?'hvc1.2.4.L153.B0':'avc1.640028';
+  const mime='video/mp4; codecs="'+codec+',mp4a.40.2"';
+  if(!MS || !MS.isTypeSupported(mime)) throw Error('Браузер не поддерживает оригинальный кодек. Откройте IINA или выберите совместимый режим.');
+  const controller=new AbortController(); originalFetch=controller;
+  const signal=controller.signal, ms=new MS();
+  video.disableRemotePlayback=true;
+  originalObjectURL=URL.createObjectURL(ms); video.src=originalObjectURL;
+  const waitEvent=(target,name)=>new Promise((resolve,reject)=>{
+    const clean=()=>{target.removeEventListener(name,ok);target.removeEventListener('error',bad);signal.removeEventListener('abort',bad);};
+    const ok=()=>{clean();resolve();};
+    const bad=()=>{clean();reject(Error(signal.aborted?'Просмотр закрыт':'Ошибка потока оригинала'));};
+    target.addEventListener(name,ok,{once:true});target.addEventListener('error',bad,{once:true});signal.addEventListener('abort',bad,{once:true});
+  });
+  await waitEvent(ms,'sourceopen');
+  if(current!==playVersion||signal.aborted) return;
+  const sb=ms.addSourceBuffer(mime); ms.duration=data.duration-originalStart;
+  const response=await fetch(endpoint('/browser-original',{path,start:originalStart}),{signal});
+  if(!response.ok) throw Error('Не удалось получить оригинальный поток. Повторите или откройте IINA.');
+  const reader=response.body.getReader();
+  try {
+    while(current===playVersion&&!signal.aborted) {
+      while(bufferedSeconds()>60&&!signal.aborted) await new Promise(r=>setTimeout(r,200));
+      if(signal.aborted) break;
+      if(video.currentTime>45 && sb.buffered.length && sb.buffered.start(0)<video.currentTime-35) {
+        const done=waitEvent(sb,'updateend');sb.remove(0,video.currentTime-30);await done;
+      }
+      const next=await reader.read();
+      if(next.done) {if(ms.readyState==='open') ms.endOfStream();break;}
+      const done=waitEvent(sb,'updateend');sb.appendBuffer(next.value);await done;
+    }
+  } finally {await reader.cancel().catch(()=>{});}
+}
+async function play(path, name, requestedPosition = null) {
   savePosition(); const stopping=releaseBrowser();
+  originalPlayback=false; originalStart=0; $('original-seek').hidden=true;
   const current = ++playVersion;
   positionReady = false;
   const video = $('video'); video.pause(); video.hidden = true;
@@ -119,7 +158,7 @@ async function play(path, name) {
     if(current!==playVersion) return;
     clearInterval(timer);
     const position = positions[path] || 0;
-    if (!hls && position > 0 && position < video.duration-5) video.currentTime = position;
+    if (!hls && !originalPlayback && position > 0 && position < video.duration-5) video.currentTime = position;
     video.hidden = false; $('codec').hidden = true; $('retry-play').hidden = true; positionReady = true; showBuffer();
   };
   video.onprogress = showBuffer;
@@ -135,13 +174,25 @@ async function play(path, name) {
   try {
     await stopping;
     if(current!==playVersion) return;
-    const response = await fetch(endpoint('/api/browser-start'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path})});
+    const response = await fetch(endpoint('/api/browser-start'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,quality:$('quality').value})});
     const data = await response.json();
     if(current!==playVersion) {
       if(data.session) fetch(endpoint('/api/browser-stop'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session:data.session})}).catch(()=>{});
       return;
     }
     if(!response.ok) throw Error(data.error || 'Не удалось подготовить видео');
+    if(data.mode==='original') {
+      video.preload='auto';
+      $('play-status').textContent='Готовим запас оригинала · '+data.width+'×'+data.height+' · '+data.codec.toUpperCase()+' · без перекодирования видео…';
+      originalPlayback=true; originalDuration=data.duration;
+      const requested=requestedPosition===null?(positions[path]||0):requestedPosition;
+      originalStart=Math.max(0,Math.min(requested,data.duration-5));
+      $('seek').max=Math.floor(data.duration); $('seek').value=originalStart;
+      $('seek-time').textContent=time(originalStart)+' / '+time(data.duration);
+      $('original-seek').hidden=false;
+      originalSource(video,path,data,current).catch(error=>{if(current===playVersion&&(!originalFetch||!originalFetch.signal.aborted)){clearInterval(timer);$('codec').textContent=error.message;$('codec').hidden=false;$('retry-play').hidden=false;}});
+      return;
+    }
     if(data.mode==='direct') {video.src=mediaURL;return;}
     browserSession=data.session;
     const position=(positions[path]||0)<data.duration-5?(positions[path]||0):0;
@@ -170,7 +221,12 @@ async function play(path, name) {
 function adjacent(offset) { const i = playlist.findIndex(f => f.path === playing), next = playlist[i+offset]; if(next) play(next.path,next.name); }
 $('previous').onclick = () => adjacent(-1); $('next').onclick = () => adjacent(1);
 $('play-browser').onclick = () => $('video').play().catch(()=>{ $('play-status').textContent='Нажмите ▶ в самом видео для начала просмотра.'; $('video').controls=true; });
-$('video').ontimeupdate = () => { if (Date.now()-saved >= 10000) { saved = Date.now(); savePosition(); } };
+$('quality').onchange=()=>{if(playing) play(playing,$('title').textContent);};
+$('seek').oninput=()=>{$('seek-time').textContent=time(Number($('seek').value))+' / '+time(originalDuration);};
+$('seek').onchange=()=>play(playing,$('title').textContent,Number($('seek').value));
+$('video').ontimeupdate = () => {
+  if(originalPlayback) {const at=originalStart+$('video').currentTime; $('seek').value=at; $('seek-time').textContent=time(at)+' / '+time(originalDuration);}
+ if (Date.now()-saved >= 10000) { saved = Date.now(); savePosition(); } };
 $('video').onpause = () => { savePosition(); showBuffer(); };
 setInterval(async()=>{
   const session=browserSession; if(!session || !playing) return;

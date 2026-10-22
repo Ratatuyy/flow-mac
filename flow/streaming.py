@@ -139,13 +139,14 @@ class BufferedCloudStream:
 class ParallelCloudStream:
     """Fetch bounded ranges concurrently; publish exact bytes in source order."""
 
-    def __init__(self, command, count, *, prefill=1024**2, chunk=4 * 1024**2, workers=4):
+    def __init__(self, command, count, *, prefill=1024**2, chunk=4 * 1024**2, workers=4, fetch=None):
         self.command, self.count = command, count
         self.chunk, self.workers = chunk, workers
         self.prefill = min(count, prefill, chunk * workers)
         self.stop = threading.Event()
         self.lock = threading.RLock()
         self.processes = set()
+        self.fetch = fetch
 
     def cancel(self):
         self.stop.set()
@@ -158,6 +159,8 @@ class ParallelCloudStream:
         import subprocess
 
         length = min(length or self.chunk, self.count - offset)
+        if self.fetch:
+            return self.fetch(offset, length, self.stop)
         detail = ""
         for _attempt in range(3):
             with self.lock:

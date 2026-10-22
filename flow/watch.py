@@ -94,6 +94,14 @@ def external_player():
 
 
 def player_command(player, url, rel):
+    if player == 'IINA':
+        # Deliver per-playback options to the running instance. iina-cli starts
+        # another application process and leaves multiple independent players.
+        url = 'iina://open?' + urlencode({'url': url, 'new_window': '1',
+            'mpv_cache': 'yes', 'mpv_cache-secs': '120',
+            'mpv_demuxer-max-bytes': str(512 * 1024**2),
+            'mpv_demuxer-readahead-secs': '120', 'mpv_cache-pause-wait': '15',
+            'mpv_network-timeout': '60'})
     # Launch Services also delivers the URL to an already-running player.
     return ["/usr/bin/open", "-a", player, url]
 
@@ -178,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.media(
                     safe_relative(q.get("path", [""])[0]), prefill=(16 if q.get("prebuffer") == ["1"] else 1) * 1024**2
                 )
+            elif parsed.path == '/browser-original':
+                self.original(safe_relative(q.get('path', [''])[0]), float(q.get('start', ['0'])[0]))
             elif parsed.path == "/api/media-error":
                 rel = safe_relative(q.get("path", [""])[0])
                 key = join(config()["watch_root"], rel)
@@ -257,6 +267,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise FlowError("Выберите видео")
                 root = config()["watch_root"]
                 url = f"http://127.0.0.1:{self.server.server_port}/media?" + urlencode({"path": rel, "token": token()})
+                if data.get('quality', 'compatible') == 'original':
+                    metadata = self.server.browser.describe(root, rel, url)
+                    if metadata.get('audio_only'):
+                        self.reply(200, {'mode': 'direct'})
+                        return
+                    if metadata.get('codec') not in ('h264', 'hevc'):
+                        raise FlowError('Для этого кодека используйте IINA или совместимый режим.')
+                    self.reply(200, {'mode': 'original', **metadata})
+                    return
                 session = self.server.browser.start(root, rel, url)
                 if session is None:
                     self.reply(200, {"mode": "direct"})
@@ -267,8 +286,51 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"stopped": True})
             else:
                 self.reply(404, {"error": "Не найдено"})
-        except (ValueError, KeyError, TypeError, FlowError, subprocess.TimeoutExpired):
+        except FlowError as e:
+            self.reply(400, {'error': str(e)})
+        except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
             self.reply(400, {"error": "Не удалось подготовить просмотр. Повторите или откройте оригинал в IINA."})
+
+    def original(self, rel, start):
+        import math
+        from .browser_stream import original_command
+        from .remux import RemuxStream
+        if not rel or not math.isfinite(start) or not 0 <= start <= 7 * 86400:
+            raise FlowError('Неверная позиция просмотра')
+        url = f'http://127.0.0.1:{self.server.server_port}/media?' + urlencode({'path': rel, 'token': token()})
+        if self.command == 'HEAD':
+            self.send_response(200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return
+        metadata = self.server.browser.describe(config()['watch_root'], rel, url)
+        if metadata.get('codec') not in ('h264', 'hevc'):
+            raise FlowError('Этот кодек нужно открыть в IINA.')
+        if not self.server.original_slots.acquire(blocking=False):
+            raise FlowError('Уже открыто два оригинальных потока. Закройте лишнее видео.')
+        args = original_command(url, start)
+        if metadata['codec'] == 'h264':
+            args[args.index('hvc1')] = 'avc1'
+        reader = RemuxStream(args)
+        self.server.active_streams.add(reader)
+        stream = iter(reader)
+        try:
+            for block in stream:
+                if not self.streaming_started:
+                    self.streaming_started = True
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'video/mp4')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Referrer-Policy', 'no-referrer')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    self.close_connection = True
+                self.wfile.write(block)
+        finally:
+            stream.close()
+            self.server.active_streams.discard(reader)
+            self.server.original_slots.release()
 
     def media(self, rel, *, prefill=1024**2):
         if not rel:
@@ -323,7 +385,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "HEAD":
             headers()
             return
-        if count >= 8 * 1024**2:
+        from .drive_stream import drive_ranges
+        source = drive_ranges(path, info)
+        if source or count >= 8 * 1024**2:
             from .streaming import ParallelCloudStream
 
             def range_command(offset, length):
@@ -347,7 +411,9 @@ class Handler(BaseHTTPRequestHandler):
                     "30s",
                 ]
 
-            reader = ParallelCloudStream(range_command, count, prefill=prefill)
+            reader = ParallelCloudStream(range_command, count, prefill=prefill,
+                **({'chunk': 1024**2, 'workers': 8} if source else {}),
+                fetch=(lambda offset, length, stop: source.read(start + offset, length, stop)) if source else None)
             active = getattr(self.server, "active_streams", set())
             active.add(reader)
             stream = iter(reader)
@@ -360,6 +426,8 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 stream.close()
                 active.discard(reader)
+                if source:
+                    source.close()
             return
         with tempfile.TemporaryFile() as errors:
 
@@ -425,6 +493,7 @@ class WatchServer(ThreadingHTTPServer):
         super().__init__(address, handler)
         self.browser = BrowserStreams()
         self.active_streams = set()
+        self.original_slots = threading.BoundedSemaphore(2)
         self.last_expire = 0
 
     def service_actions(self):
@@ -433,8 +502,9 @@ class WatchServer(ThreadingHTTPServer):
             self.last_expire = time.monotonic()
 
     def server_close(self):
-        self.browser.close()
-        for reader in list(self.active_streams):
+        if hasattr(self, 'browser'):
+            self.browser.close()
+        for reader in list(getattr(self, 'active_streams', ())):
             reader.cancel()
         super().server_close()
 
