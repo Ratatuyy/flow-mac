@@ -201,7 +201,7 @@ def test_open_player_requires_local_origin_and_uses_literal_args(monkeypatch):
         from urllib.parse import parse_qs, urlsplit
         assert calls[0][:3] == ["/usr/bin/open", "-a", "IINA"]
         options = parse_qs(urlsplit(calls[0][-1]).query)
-        assert options['mpv_cache-pause-wait'] == ['15']
+        assert options['mpv_cache-pause-wait'] == ['30']
         assert options['mpv_demuxer-max-bytes'] == [str(512*1024**2)]
         assert "%24%28untrusted%29" in options['url'][0]
         assert (

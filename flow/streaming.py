@@ -139,10 +139,11 @@ class BufferedCloudStream:
 class ParallelCloudStream:
     """Fetch bounded ranges concurrently; publish exact bytes in source order."""
 
-    def __init__(self, command, count, *, prefill=1024**2, chunk=4 * 1024**2, workers=4, fetch=None):
+    def __init__(self, command, count, *, prefill=1024**2, chunk=4 * 1024**2, workers=4, fetch=None, lookahead=None):
         self.command, self.count = command, count
         self.chunk, self.workers = chunk, workers
-        self.prefill = min(count, prefill, chunk * workers)
+        self.lookahead = max(workers, min(64, lookahead or workers))
+        self.prefill = min(count, prefill, chunk * self.lookahead)
         self.stop = threading.Event()
         self.lock = threading.RLock()
         self.processes = set()
@@ -212,6 +213,8 @@ class ParallelCloudStream:
 
         try:
             initial = 1 if self.prefill <= min(self.chunk, 1024**2) else self.workers
+            if self.lookahead > self.workers:
+                initial = self.lookahead
             while next_offset < self.count and len(pending) < initial:
                 submit()
             # IINA gets a real initial reserve; no disk cache is created.
@@ -224,11 +227,13 @@ class ParallelCloudStream:
             del future
             while pending:
                 data = pending.pop(0)[1].result()
+                # Keep workers busy even when an early range stalls or the
+                # player applies backpressure. Results remain strictly ordered.
+                while next_offset < self.count and len(pending) < self.lookahead:
+                    submit()
                 for offset in range(0, len(data), BufferedCloudStream.CHUNK):
                     yield data[offset : offset + BufferedCloudStream.CHUNK]
                 del data
-                while next_offset < self.count and len(pending) < self.workers:
-                    submit()
         finally:
             self.cancel()
             for _, future in pending:

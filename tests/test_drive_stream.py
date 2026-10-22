@@ -80,6 +80,20 @@ def test_native_parallel_reader_keeps_source_bytes_and_offsets():
     assert stream.stop.is_set()
 
 
+def test_lookahead_keeps_fetching_beyond_a_slow_first_range():
+    from flow.streaming import ParallelCloudStream
+    far_started = threading.Event()
+    def fetch(offset, length, stop):
+        if offset >= 8 * 1024:
+            far_started.set()
+        if offset == 0:
+            assert far_started.wait(2), 'Other workers must not idle behind a slow first range'
+        return bytes([offset // 1024]) * length
+    stream = ParallelCloudStream(None, 16*1024, fetch=fetch, chunk=1024, workers=3, lookahead=12)
+    assert b''.join(stream) == b''.join(bytes([n])*1024 for n in range(16))
+    assert far_started.is_set()
+
+
 def test_original_browser_command_never_encodes_or_scales_video():
     from flow.browser_stream import original_command
     args = original_command('http://127.0.0.1/owned', 125)

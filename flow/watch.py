@@ -98,9 +98,9 @@ def player_command(player, url, rel):
         # Deliver per-playback options to the running instance. iina-cli starts
         # another application process and leaves multiple independent players.
         url = 'iina://open?' + urlencode({'url': url, 'new_window': '1',
-            'mpv_cache': 'yes', 'mpv_cache-secs': '120',
+            'mpv_cache': 'yes', 'mpv_cache-secs': '180',
             'mpv_demuxer-max-bytes': str(512 * 1024**2),
-            'mpv_demuxer-readahead-secs': '120', 'mpv_cache-pause-wait': '15',
+            'mpv_demuxer-readahead-secs': '180', 'mpv_cache-pause-wait': '30',
             'mpv_network-timeout': '60'})
     # Launch Services also delivers the URL to an already-running player.
     return ["/usr/bin/open", "-a", player, url]
@@ -412,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
                 ]
 
             reader = ParallelCloudStream(range_command, count, prefill=prefill,
-                **({'chunk': 1024**2, 'workers': 8} if source else {}),
+                **({'chunk': 1024**2, 'workers': 8, 'lookahead': 48} if source else {}),
                 fetch=(lambda offset, length, stop: source.read(start + offset, length, stop)) if source else None)
             active = getattr(self.server, "active_streams", set())
             active.add(reader)
