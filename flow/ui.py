@@ -134,6 +134,7 @@ class Details(ModalScreen):
                                   ("Локальное копирование", "processing")], value=self.phase, allow_blank=False, id="detail-phase")
                     yield Select([("1 минута", "60"), ("10 минут", "600"), ("1 час", "3600"),
                                   ("Всё время", "all")], value="all", allow_blank=False, id="detail-period")
+                yield Static("", id="detail-current-speed")
                 yield HistoryGraph(self.job["id"], self.phase, id="detail-graph")
                 yield Static("Линия — замеры движка. При сжатии времени сохранены минимум и максимум. Наведение — реальный замер, время по часам Mac.", classes="muted")
                 yield Static("", id="detail-stats")
@@ -190,11 +191,18 @@ class Details(ModalScreen):
             graph.set_window(self.window, self.phase)
             self.history_key = key
         self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + f" · {int(job['progress'] * 100)}% · " + byte_progress(job)))
+        current = "Сейчас: —"
+        if job["state"] == self.phase and self.phase in ("downloading", "uploading", "processing"):
+            if 0 <= time.time() - job.get("progress_at", 0) < 8:
+                current = f"Сейчас: {pretty_bytes(job['speed'])}/с"
+            else:
+                current += " · нет свежего замера"
+        self.query_one("#detail-current-speed", Static).update(Text(current))
         w = self.window
         stats = (f"Средняя замеров: {pretty_bytes(w['average'])}/с    Максимум: {pretty_bytes(w['peak'])}/с\n"
                  f"Замеров за период: {w['count']}    Запись: {clock(w['first'], True)} — {clock(w['last'], True)}"
                  if w and w["count"] else "Средняя и максимум неизвестны: за этот период нет записанных замеров.")
-        self.query_one("#detail-stats", Static).update(Text(stats))
+        self.query_one("#detail-stats", Static).update(Text(current + "\n" + stats))
         events = db.job_events([job["id"]])
         elapsed = work_elapsed([job], events)
         dates = []

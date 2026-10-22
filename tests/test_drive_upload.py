@@ -231,6 +231,42 @@ def test_inflight_heartbeat_keeps_speed_fresh_without_claiming_unconfirmed_bytes
     assert events[-1]["stats"]["bytes"] == p.stat().st_size
 
 
+def test_upload_speed_measures_intervals_across_blocks_and_response_waits(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(module, 'monotonic', lambda: now[0])
+    meter = module._UploadSpeed()
+    meter.pending += 2_000_000
+    now[0] += 1
+    assert meter.read() == 2_000_000
+    # Immediate acknowledgement retains the sample instead of a session average.
+    now[0] += .1
+    assert meter.read() == 2_000_000
+    meter.pending += 500_000
+    now[0] = 102
+    assert meter.read() == 500_000
+    # Waiting for Google's response is elapsed time, not a new chunk clock.
+    meter.pending += 250_000
+    now[0] = 104
+    assert meter.read() == 125_000
+    now[0] = 105
+    assert meter.read() == 0
+
+
+def test_restored_server_bytes_do_not_become_upload_speed(tmp_path, server, monkeypatch):
+    p, expected = payload(tmp_path)
+    def pause(line):
+        if json.loads(line)['stats']['bytes']:
+            raise Interrupted('pause')
+    with pytest.raises(Interrupted):
+        module.upload(p, 'gdrive:owned.bin', expected, {}, lambda: None, pause)
+    monkeypatch.setattr(module, 'monotonic', lambda: 100.0)
+    events = []
+    module.upload(p, 'gdrive:owned.bin', expected, {}, lambda: None,
+                  lambda line: events.append(json.loads(line)))
+    assert events[0]['stats']['bytes'] == module.CHUNK
+    assert events[0]['stats']['speed'] == 0
+
+
 def test_nested_zero_length_file_can_verify_completion(tmp_path, server, monkeypatch):
     from flow import storage
     p, expected = payload(tmp_path, 0)

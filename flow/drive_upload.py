@@ -32,6 +32,28 @@ API = "https://www.googleapis.com"
 CHUNK = 8 * 1024**2  # Google requires multiples of 256 KiB.
 
 
+class _UploadSpeed:
+    """Payload handed to HTTP per measured interval, including response waits.
+
+    Keep one clock across chunks; neither restored offsets nor acknowledgements
+    are newly transmitted bytes. Sub-half-second notifications reuse the last
+    measured rate rather than switching to a session average.
+    """
+    def __init__(self):
+        self.at = monotonic()
+        self.pending = 0
+        self.speed = 0
+
+    def read(self):
+        now = monotonic()
+        elapsed = now - self.at
+        if elapsed >= .5:
+            self.speed = self.pending / elapsed
+            self.pending = 0
+            self.at = now
+        return self.speed
+
+
 def remote_config(dest):
     name = dest.split(":", 1)[0]
     try:
@@ -159,12 +181,11 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
     key = session_key(path, dest, expected)
     size = path.stat().st_size
     drive = Drive(dest, settings)
-    start = monotonic()
-    initial = 0
+    meter = _UploadSpeed()
 
     def emit(done, **event):
         if progress:
-            rate = max(0, done - initial) / max(.001, monotonic() - start)
+            rate = meter.read()
             progress(json.dumps({**event, "upload_confirmed_bytes": done, "upload_dest": dest, "stats": {"bytes": done, "totalBytes": size, "speed": rate,
                                                      "eta": (size - done) / rate if rate else 0}}))
 
@@ -230,7 +251,7 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
         offset = acknowledged(r, size)
         if offset < state.get("ack", 0):
             needs_restart("Google больше не подтверждает ранее принятые байты.")
-        initial = offset
+        meter = _UploadSpeed()  # Account for transmission only after session setup/probe.
         emit(offset, upload_resume_supported=True, upload_resumed_bytes=offset)
         stalled = 0
         with path.open("rb") as source:
@@ -241,8 +262,6 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
                 def body(start_offset=offset, block_length=length):
                     source.seek(start_offset)
                     remaining = block_length
-                    began = last_notice = monotonic()
-                    sent = 0
                     while remaining:
                         guard()
                         data = source.read(min(256 * 1024, remaining))
@@ -250,14 +269,13 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
                             raise FlowError("Исходник изменился во время передачи")
                         remaining -= len(data)
                         yield data
-                        sent += len(data)
+                        meter.pending += len(data)
                         now = monotonic()
-                        if progress and now - last_notice >= .5:
+                        if progress and now - meter.at >= .5:
                             # Keep speed/graph fresh while a chunk is in flight,
                             # but count only bytes already acknowledged by Drive.
                             progress(json.dumps({"stats": {"bytes": start_offset, "totalBytes": size,
-                                "speed": sent / max(.001, now - began)}}))
-                            last_notice = now
+                                "speed": meter.read()}}))
 
                 content_range = f"bytes {offset}-{offset + length - 1}/{size}" if size else "bytes */0"
                 r = drive.request("PUT", state["uri"], body=body,

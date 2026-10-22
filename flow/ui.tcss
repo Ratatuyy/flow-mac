@@ -79,5 +79,6 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 #details-dialog HistoryGraph { height: 16; min-height: 8; }
 #detail-selectors { height: 3; margin-top: 1; }
 #detail-selectors Select { width: 1fr; margin-right: 1; margin-bottom: 0; }
+#detail-current-speed { height: 1; margin-top: 1; margin-bottom: 1; color: $primary; }
 #detail-stats { height: auto; padding: 1 0; border-top: solid $primary-muted; }
 #details-dialog #close { height: 3; }

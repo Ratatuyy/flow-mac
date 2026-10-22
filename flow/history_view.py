@@ -13,7 +13,7 @@ def clock(at, dated=False):
 
 class HistoryGraph(Static):
     DEFAULT_CSS = 'HistoryGraph { height: 16; min-height: 8; padding: 0; }'
-    AXIS = 12
+    AXIS = 0
 
     def __init__(self, jid, phase, **kwargs):
         super().__init__(**kwargs)
@@ -73,9 +73,7 @@ class HistoryGraph(Static):
                 previous = point
             previous_bucket = b
         result = Text(no_wrap=True)
-        for row, cells in enumerate(canvas):
-            label = pretty_bytes(self.scale) + '/с' if row == 0 else '0 Б/с' if row == height - 1 else ''
-            result.append(label.rjust(self.AXIS - 1) + ' ', style='dim')
+        for cells in canvas:
             result.append(''.join(chr(0x2800 + v) if v else ' ' for v in cells), style='#bada98' if self.app.theme != 'flow-light' else '#486d35')
             result.append('\n')
         dated = w['plot_end'] - w['start'] >= 86400

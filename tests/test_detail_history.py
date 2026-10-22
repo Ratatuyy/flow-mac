@@ -1,6 +1,6 @@
 import time
 import pytest
-from textual.widgets import Select, Button, TabbedContent
+from textual.widgets import Select, Button, TabbedContent, Static
 from flow.db import Database
 from flow.config import config
 from flow.history import history_window, observed_point, ceiling
@@ -151,6 +151,46 @@ async def test_live_tooltip_survives_chart_refresh(monkeypatch, tmp_path):
         assert graph.tooltip
         await pilot.pause(1.2)
         assert graph.tooltip and '100.0' in str(graph.tooltip)
+
+
+async def test_current_speed_is_fresh_phase_specific_and_independent_of_period(monkeypatch, tmp_path):
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    db = Database();jid = own(db, tmp_path);db.update(jid, state='downloading')
+    sample(db, jid, time.time() - 100, 99_000_000)
+    sample(db, jid, time.time(), 2_000_000)
+    app = FlowApp()
+    async with app.run_test(size=(120, 42)) as pilot:
+        app.push_screen(Details(db.get(jid)))
+        await pilot.pause()
+        dialog = app.screen
+        def current():
+            text = str(dialog.query_one('#detail-current-speed', Static).render())
+            assert str(dialog.query_one('#detail-stats', Static).render()).startswith(text + '\n')
+            return text
+        assert current() == 'Сейчас: 2.0 МБ/с'
+        graph = dialog.query_one('#detail-graph', HistoryGraph)
+        assert 'Б/с' not in graph.render().plain
+        assert dialog.query_one('#detail-current-speed').region.y > dialog.query_one('#detail-selectors').region.bottom
+        dialog.query_one('#detail-period', Select).value = '60'
+        await pilot.pause()
+        assert current() == 'Сейчас: 2.0 МБ/с'
+        sample(db, jid, time.time(), 0)
+        dialog.refresh_details()
+        assert current() == 'Сейчас: 0.0 Б/с'
+        sample(db, jid, time.time() - 9, 2_000_000)
+        dialog.refresh_details()
+        assert 'нет свежего замера' in current()
+        sample(db, jid, time.time(), 3_000_000)
+        dialog.query_one('#detail-phase', Select).value = 'uploading'
+        await pilot.pause()
+        assert current() == 'Сейчас: —'
+        dialog.query_one('#detail-phase', Select).value = 'downloading'
+        await pilot.pause()
+        assert current() == 'Сейчас: 3.0 МБ/с'
+        for state in ('paused', 'done'):
+            db.update(jid, state=state)
+            dialog.refresh_details()
+            assert current() == 'Сейчас: —'
 
 
 def test_short_period_connects_normal_sample_spacing_but_never_fakes_gap_values(tmp_path):
