@@ -1622,7 +1622,8 @@ class FlowApp(App):
                         self.app.call_from_thread(self.size_complete, marker, item, info)
 
     def size_complete(self, marker, item, info):
-        if marker != self.size_marker:
+        # A queued size result may arrive after the form has been unmounted.
+        if marker != self.size_marker or self.size_cancel.is_set() or not self.query("#analysis"):
             return
         item["_size"] = info
         if info.get("bytes") and any(r["item"] is item and r["kind"] == "video" for r in self.results):

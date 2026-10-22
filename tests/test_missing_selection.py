@@ -128,3 +128,24 @@ def test_corrupt_existing_file_is_not_marked_as_not_downloaded(tmp_path):
 
     row, = compare([item], str(tmp_path))
     assert row["state"] == "corrupt" and not row["selected"]
+
+
+async def test_late_size_result_ignored_after_form_unmount(monkeypatch):
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    app = FlowApp()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        await app.query_one('#analysis', DataTable).remove()
+        app.size_marker = 'late-result'
+        item = {'webpage_url': 'https://example.test/late'}
+        app.size_complete('late-result', item, {'bytes': 100, 'approximate': False})
+        assert '_size' not in item
+
+
+def test_cancelled_size_result_is_ignored():
+    app = FlowApp()
+    app.size_marker = 'cancelled-result'
+    app.size_cancel.set()
+    item = {'webpage_url': 'https://example.test/cancelled'}
+    app.size_complete('cancelled-result', item, {'bytes': 100, 'approximate': False})
+    assert '_size' not in item
