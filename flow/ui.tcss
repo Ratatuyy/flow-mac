@@ -71,3 +71,13 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 .narrow #queue-note { display: none; }
 
 .narrow #queue-actions Button { width: 1fr; min-width: 0; margin-right: 0; padding: 0; }
+
+#details-dialog { width: 96%; max-width: 164; height: 95%; padding: 1 2; background: $surface; border: round $primary; }
+#details-body { height: 1fr; }
+#details-dialog .section { max-height: 2; }
+#details-dialog Static { height: auto; }
+#details-dialog HistoryGraph { height: 16; min-height: 8; }
+#detail-selectors { height: 3; margin-top: 1; }
+#detail-selectors Select { width: 1fr; margin-right: 1; margin-bottom: 0; }
+#detail-stats { height: auto; padding: 1 0; border-top: solid $primary-muted; }
+#details-dialog #close { height: 3; }

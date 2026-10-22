@@ -229,3 +229,28 @@ def test_inflight_heartbeat_keeps_speed_fresh_without_claiming_unconfirmed_bytes
     module.upload(p, "gdrive:owned.bin", expected, {}, lambda: None, lambda line: events.append(json.loads(line)))
     assert any(e["stats"]["bytes"] == 0 and e["stats"]["speed"] > 0 for e in events)
     assert events[-1]["stats"]["bytes"] == p.stat().st_size
+
+
+def test_nested_zero_length_file_can_verify_completion(tmp_path, server, monkeypatch):
+    from flow import storage
+    p, expected = payload(tmp_path, 0)
+    monkeypatch.setattr(storage, 'stat_file', lambda dest: {'IsDir': True})
+    monkeypatch.setattr(storage, 'listing', lambda dest: [{'IsDir': True, 'Name': 'Owned', 'ID': 'owned-folder'}])
+    module.upload(p, 'gdrive:Owned/empty.bin', expected, {}, lambda: None)
+    assert server.created == 1
+
+
+def test_resume_trusts_server_if_last_ack_was_not_saved(tmp_path, server):
+    p, expected = payload(tmp_path)
+    def pause(line):
+        if json.loads(line).get('stats', {}).get('bytes', 0) >= module.CHUNK:
+            raise Interrupted('pause')
+    with pytest.raises(Interrupted):
+        module.upload(p, 'gdrive:owned.bin', expected, {}, lambda: None, pause)
+    # Google accepted another full block, but its reply never reached the app.
+    server.data.extend(p.read_bytes()[module.CHUNK:2 * module.CHUNK])
+    events = []
+    module.upload(p, 'gdrive:owned.bin', expected, {}, lambda: None,
+                  lambda line: events.append(json.loads(line)))
+    assert events[0]['upload_resumed_bytes'] == 2 * module.CHUNK
+    assert server.created == 1 and bytes(server.data) == p.read_bytes()

@@ -41,6 +41,8 @@ from .safety import FlowError, destination, join, remote, safe_relative, synced,
 from .storage import listing, mkdir, remotes
 from .sizes import size_label, total_label, byte_progress
 from .transfer_graph import TransferGraphs
+from .history import history_window
+from .history_view import HistoryGraph, clock
 from .queue_view import QueueTable, QueueTotals, column_layout, remaining_label
 from .queue_stats import display_group, group_totals, work_elapsed
 from .capacity import capacity_snapshot, capacity_label
@@ -112,37 +114,108 @@ class Details(ModalScreen):
     def __init__(self, job):
         super().__init__()
         self.job = job
+        self.phase = job["state"] if job["state"] in ("downloading", "uploading", "processing") else "downloading"
+        with Database().connect() as c:
+            last = c.execute("SELECT phase FROM transfer_samples WHERE job_id=? ORDER BY at DESC LIMIT 1", (job["id"],)).fetchone()
+        if last and job["state"] not in ("downloading", "uploading", "processing"):
+            self.phase = last["phase"]
+        self.period = None
+        self.follow_phase = True
+        self.window = None
+        self.history_key = None
 
     def compose(self):
-        with Vertical(id="large-dialog"):
-            yield Static(Text("Задание · " + self.job["title"]), classes="section")
-            with VerticalScroll():
-                yield Static(Text(STATES[self.job["state"]] + f" · {int(self.job['progress'] * 100)}%"))
-                yield Static(Text(byte_progress(self.job)))
-                yield Static(Text("Сохранить в: " + destination_label(self.job["dest"])), classes="muted")
-                if self.job["error"]:
-                    yield Static(Text(self.job["error"]), classes="muted")
-                if self.job.get("output"):
-                    yield Static(Text("Результат: " + self.job["output"]), classes="muted")
+        with Vertical(id="details-dialog"):
+            yield Static(Text(self.job["title"]), classes="section")
+            with VerticalScroll(id="details-body"):
+                yield Static("", id="detail-status")
+                with Horizontal(id="detail-selectors"):
+                    yield Select([("Скачивание", "downloading"), ("Google Диск / облако", "uploading"),
+                                  ("Локальное копирование", "processing")], value=self.phase, allow_blank=False, id="detail-phase")
+                    yield Select([("1 минута", "60"), ("10 минут", "600"), ("1 час", "3600"),
+                                  ("Всё время", "all")], value="all", allow_blank=False, id="detail-period")
+                yield HistoryGraph(self.job["id"], self.phase, id="detail-graph")
+                yield Static("Линия — замеры движка. При сжатии времени сохранены минимум и максимум. Наведение — реальный замер, время по часам Mac.", classes="muted")
+                yield Static("", id="detail-stats")
+                yield Static("", id="detail-file", classes="muted")
                 if self.job["kind"] == "torrent":
-                    yield Static("Для изменения файлов сначала приостановите торрент в очереди.", classes="muted")
                     yield Button("Изменить выбранные файлы…", id="torrent-info", disabled=self.job["state"] != "paused")
                 with Collapsible(title="Технические сведения", collapsed=True):
-                    yield Static(
-                        Text(
-                            json.dumps(
-                                {
-                                    "источник": self.job["source"],
-                                    "попыток": self.job["attempts"],
-                                    "настройки": self.job["options"],
-                                    "события": Database().events(self.job["id"]),
-                                },
-                                ensure_ascii=False,
-                                indent=2,
-                            )
-                        )
-                    )
+                    yield Static(Text(json.dumps({"источник": self.job["source"], "попыток": self.job["attempts"],
+                        "настройки": self.job["options"], "события": Database().events(self.job["id"])},
+                        ensure_ascii=False, indent=2)))
             yield Button("Закрыть", id="close")
+
+    def on_mount(self):
+        self.refresh_details()
+        self.set_interval(1, self.refresh_details)
+
+    @on(Select.Changed, "#detail-period")
+    @on(Select.Changed, "#detail-phase")
+    def history_choice(self, event):
+        event.stop()
+        if event.select.id == "detail-period":
+            self.period = None if event.value == "all" else int(event.value)
+        else:
+            if self.phase != str(event.value):
+                self.follow_phase = False
+            self.phase = str(event.value)
+        self.history_key = None
+        self.refresh_details()
+
+    def on_resize(self):
+        self.history_key = None
+        if self.query("#detail-graph"):
+            self.refresh_details()
+
+    def refresh_details(self):
+        if not self.query("#detail-graph"):
+            return
+        db = Database()
+        job = db.get(self.job["id"])
+        if not job:
+            return
+        self.job = job
+        if self.follow_phase and job["state"] in ("downloading", "uploading", "processing") and self.phase != job["state"]:
+            self.phase = job["state"]
+            self.query_one("#detail-phase", Select).value = self.phase
+        graph = self.query_one("#detail-graph", HistoryGraph)
+        graph.styles.height = max(8, min(22, self.app.size.height // 2))
+        columns = max(2, graph.content_size.width - graph.AXIS)
+        key = (int(time.time()) if job["state"] == self.phase else None, job["state"], self.phase, self.period, columns)
+        if self.history_key != key:
+            with db.connect() as c:
+                self.window = history_window(c, job["id"], self.phase, self.period, columns,
+                                             live=job["state"] == self.phase)
+            graph.set_window(self.window, self.phase)
+            self.history_key = key
+        self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + f" · {int(job['progress'] * 100)}% · " + byte_progress(job)))
+        w = self.window
+        stats = (f"Средняя замеров: {pretty_bytes(w['average'])}/с    Максимум: {pretty_bytes(w['peak'])}/с\n"
+                 f"Замеров за период: {w['count']}    Запись: {clock(w['first'], True)} — {clock(w['last'], True)}"
+                 if w and w["count"] else "Средняя и максимум неизвестны: за этот период нет записанных замеров.")
+        self.query_one("#detail-stats", Static).update(Text(stats))
+        events = db.job_events([job["id"]])
+        elapsed = work_elapsed([job], events)
+        dates = []
+        from datetime import datetime
+        for label, at in (("Добавлен", job["created"]), ("Завершён", job.get("finished"))):
+            if at:
+                dates.append(label + ": " + datetime.fromtimestamp(at).astimezone().strftime("%d.%m.%Y %H:%M:%S"))
+        fresh = time.time() - job.get("progress_at", 0) < 8
+        info = (f"Прошло активного времени: {remaining_label(elapsed)}    "
+                f"Осталось: {remaining_label(job.get('eta')) if fresh and job.get('eta', 0) > 0 else '—'}\n"
+                + " · ".join(dates) + "\nНазначение: " + destination_label(job["dest"]))
+        if job["state"] == "uploading":
+            info += ("\nПауза: подтверждённые Google байты сохраняются для продолжения." if job["meta"].get("upload_resume_supported")
+                     else "\nЭта отправка может начаться заново после паузы; приложение предупредит.")
+        if job["error"]:
+            info += "\n" + job["error"]
+        if job.get("output"):
+            info += "\nРезультат: " + job["output"]
+        self.query_one("#detail-file", Static).update(Text(info))
+        if self.query("#torrent-info"):
+            self.query_one("#torrent-info", Button).disabled = job["state"] != "paused"
 
     def action_close(self):
         self.dismiss()

@@ -72,7 +72,9 @@ class Database:
                         WHERE state='done' AND EXISTS(SELECT 1 FROM media WHERE media.dest=jobs.output AND size>0)""")
                 if "run_requested" not in columns:
                     c.execute("ALTER TABLE jobs ADD COLUMN run_requested INTEGER NOT NULL DEFAULT 0")
-                c.execute("PRAGMA user_version=4")
+                from .history import install_history
+                install_history(c)
+                c.execute("PRAGMA user_version=5")
             self._schemas.add(self.path)
         self.path.chmod(0o600)
 

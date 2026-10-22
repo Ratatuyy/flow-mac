@@ -196,10 +196,10 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
                     raise FlowError("Не удалось подтвердить папку Google Drive")
                 relative = parent.split(":", 1)[1]
                 container, leaf = parent.rsplit("/", 1) if "/" in relative else (drive.remote, relative)
-                matches = [item for item in listing(container) if item.get("IsDir") and item.get("Name") == leaf]
-                if len(matches) != 1 or not matches[0].get("ID"):
+                folders = [item for item in listing(container) if item.get("IsDir") and item.get("Name") == leaf]
+                if len(folders) != 1 or not folders[0].get("ID"):
                     raise FlowError("Не удалось однозначно подтвердить ID папки Google Drive")
-                parent_id = matches[0]["ID"]
+                parent_id = folders[0]["ID"]
             guard()
             mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
             ids = drive.request("GET", API + "/drive/v3/files/generateIds", params={"count": 1, "space": "drive"}).json()

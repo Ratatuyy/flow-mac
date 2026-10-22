@@ -1,0 +1,110 @@
+"""Large proportional time chart with real-sample hover values."""
+from datetime import datetime
+from rich.text import Text
+from textual.widgets import Static
+from .config import pretty_bytes
+from .db import Database
+from .history import ceiling, observed_point
+
+
+def clock(at, dated=False):
+    return datetime.fromtimestamp(at).astimezone().strftime('%d.%m %H:%M' if dated else '%H:%M:%S')
+
+
+class HistoryGraph(Static):
+    DEFAULT_CSS = 'HistoryGraph { height: 16; min-height: 8; padding: 0; }'
+    AXIS = 12
+
+    def __init__(self, jid, phase, **kwargs):
+        super().__init__(**kwargs)
+        self.jid, self.phase, self.window = jid, phase, None
+        self.scale = 1
+        self.hover_position = None
+
+    def set_window(self, window, phase):
+        if self.phase != phase:
+            self.hover_position = None
+        self.window, self.phase = window, phase
+        self.scale = ceiling(window['peak']) if window else 1
+        if self.hover_position is not None:
+            self.update_hover(*self.hover_position)
+        else:
+            self.tooltip = None
+        self.refresh()
+
+    def render(self):
+        w = self.window
+        if not w:
+            return Text('Для этого этапа нет записанных замеров.\nИстория скорости начнёт сохраняться с этого обновления.\nПрежний график восстановить достоверно невозможно.', style='dim')
+        if not w['count']:
+            return Text('За выбранный период нет замеров.\nОтсутствие данных не означает нулевую скорость.\nВыберите более длинный период или «Всё время».', style='dim')
+        width = max(2, self.content_size.width - self.AXIS)
+        height = max(2, self.content_size.height - 2)
+        canvas = [[0] * width for _ in range(height)]
+        dots = ((0, 3), (1, 4), (2, 5), (6, 7))
+
+        def pixel(x, y):
+            if 0 <= x < width * 2 and 0 <= y < height * 4:
+                canvas[y // 4][x // 2] |= 1 << dots[y % 4][x % 2]
+
+        def y(value):
+            return round((1 - min(1, max(0, value / self.scale))) * (height * 4 - 1))
+
+        def line(x0, y0, x1, y1):
+            steps = max(abs(x1 - x0), abs(y1 - y0), 1)
+            for n in range(steps + 1):
+                pixel(round(x0 + (x1 - x0) * n / steps), round(y0 + (y1 - y0) * n / steps))
+
+        previous = None
+        previous_bucket = None
+        for b in w['buckets']:
+            points = sorted({(b['low_at'], b['low']), (b['high_at'], b['high'])})
+            if b['low'] == b['high']:
+                points.append((b['last_at'], b['low']))
+            continuous = (previous_bucket and b['x'] == previous_bucket['x'] + 1
+                          and b['first_at'] - previous_bucket['last_at'] <= 4)
+            if not continuous:
+                previous = None
+            for at, rate in points:
+                x = min(width * 2 - 1, round((at - w['start']) / (w['plot_end'] - w['start']) * (width * 2 - 1)))
+                point = (x, y(rate))
+                if previous:
+                    line(*previous, *point)
+                pixel(*point)
+                previous = point
+            previous_bucket = b
+        result = Text(no_wrap=True)
+        for row, cells in enumerate(canvas):
+            label = pretty_bytes(self.scale) + '/с' if row == 0 else '0 Б/с' if row == height - 1 else ''
+            result.append(label.rjust(self.AXIS - 1) + ' ', style='dim')
+            result.append(''.join(chr(0x2800 + v) if v else ' ' for v in cells), style='#bada98' if self.app.theme != 'flow-light' else '#486d35')
+            result.append('\n')
+        dated = w['plot_end'] - w['start'] >= 86400
+        left, right = clock(w['start'], dated), clock(w['plot_end'], dated)
+        result.append(' ' * self.AXIS + left + ' ' * max(1, width - len(left) - len(right)) + right, style='dim')
+        return result
+
+    def on_mouse_move(self, event):
+        self.hover_position = (event.x, event.y)
+        self.update_hover(event.x, event.y)
+
+    def update_hover(self, mouse_x, mouse_y):
+        x = mouse_x - self.AXIS - self.styles.padding.left
+        height = max(2, self.content_size.height - 2)
+        if not self.window or not 0 <= x < self.window['columns'] or not 0 <= mouse_y < height:
+            self.tooltip = None
+            return
+        speed = self.scale * max(0, 1 - mouse_y / max(1, height - 1))
+        with Database().connect() as c:
+            point = observed_point(c, self.jid, self.phase, self.window, x, speed)
+        if point:
+            at = datetime.fromtimestamp(point['at']).astimezone()
+            count = next(b['count'] for b in self.window['buckets'] if b['x'] == x)
+            self.tooltip = Text(f"{at:%d.%m.%Y %H:%M:%S}.{at.microsecond // 1000:03d} · {pretty_bytes(point['speed'])}/с\n"
+                                f"Точный замер: {point['speed']} Б/с · {count} замеров в столбце")
+        else:
+            self.tooltip = None
+
+    def on_leave(self):
+        self.hover_position = None
+        self.tooltip = None

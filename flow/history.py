@@ -1,0 +1,81 @@
+"""Durable, unrounded engine observations. No UI polling or invented backfill."""
+import math
+import time
+
+
+def install_history(c):
+    c.executescript("""
+        CREATE TABLE IF NOT EXISTS transfer_samples (
+            id INTEGER PRIMARY KEY, job_id TEXT NOT NULL, phase TEXT NOT NULL,
+            at REAL NOT NULL, speed REAL NOT NULL, bytes_done INTEGER NOT NULL,
+            bytes_total INTEGER NOT NULL, progress REAL NOT NULL,
+            UNIQUE(job_id,phase,at)
+        );
+        CREATE INDEX IF NOT EXISTS sample_window ON transfer_samples(job_id,phase,at);
+        CREATE TRIGGER IF NOT EXISTS record_transfer_sample AFTER UPDATE OF progress_at ON jobs
+        WHEN NEW.progress_at > 0 AND NEW.progress_at != OLD.progress_at AND NEW.state = OLD.state
+            AND NEW.state IN ('downloading','uploading','processing')
+            AND NEW.speed IS NOT NULL AND NEW.speed >= 0 AND NEW.speed < 1e15
+            AND (NEW.bytes_total > 0 OR NEW.speed > 0)
+        BEGIN
+            INSERT OR IGNORE INTO transfer_samples(job_id,phase,at,speed,bytes_done,bytes_total,progress)
+            VALUES(NEW.id,NEW.state,NEW.progress_at,NEW.speed,NEW.bytes_done,NEW.bytes_total,NEW.progress);
+        END;
+        CREATE TRIGGER IF NOT EXISTS forget_transfer_samples AFTER DELETE ON jobs
+        BEGIN DELETE FROM transfer_samples WHERE job_id=OLD.id; END;
+    """)
+
+
+def history_window(c, jid, phase, seconds, columns, *, now=None, live=False):
+    columns = max(2, min(400, int(columns)))
+    bounds = c.execute('SELECT MIN(at),MAX(at),COUNT(*) FROM transfer_samples WHERE job_id=? AND phase=?',
+                       (jid, phase)).fetchone()
+    if not bounds[2]:
+        return None
+    now = time.time() if now is None else now
+    first, last = bounds[:2]
+    end = max(last, now) if live else last
+    start = max(first, end - seconds) if seconds else first
+    plot_end = max(end, start + (seconds or 1))
+    step = (plot_end - start) / columns
+    params = dict(jid=jid, phase=phase, start=start, end=end, step=step, columns=columns)
+    rows = c.execute("""
+        WITH points AS (
+            SELECT *, MIN(:columns-1,CAST((at-:start)/:step AS INTEGER)) AS x
+            FROM transfer_samples WHERE job_id=:jid AND phase=:phase AND at BETWEEN :start AND :end
+        ), buckets AS (
+            SELECT x,MIN(speed) AS low,MAX(speed) AS high,SUM(speed) AS total,COUNT(*) AS count,
+                MIN(at) AS first_at,MAX(at) AS last_at FROM points GROUP BY x
+        ), lows AS (SELECT x,MIN(speed),at AS low_at FROM points GROUP BY x),
+        highs AS (SELECT x,MAX(speed),at AS high_at FROM points GROUP BY x)
+        SELECT buckets.*,lows.low_at,highs.high_at FROM buckets
+        JOIN lows USING(x) JOIN highs USING(x) ORDER BY x
+    """, params).fetchall()
+    buckets = [dict(r) for r in rows]
+    count = sum(r['count'] for r in buckets)
+    peak = max((r['high'] for r in buckets), default=0)
+    return dict(start=start, end=end, plot_end=plot_end, step=step, columns=columns,
+                buckets=buckets, count=count, peak=peak,
+                average=sum(r['total'] for r in buckets) / count if count else 0,
+                first=first, last=last, recorded=bounds[2])
+
+
+def observed_point(c, jid, phase, window, column, speed):
+    if not window or not any(b['x'] == column for b in window['buckets']):
+        return None
+    start = window['start'] + column * window['step']
+    boundary = start + window['step']
+    # A terminal cell may represent many observations. Choose a real sample
+    # closest to the hovered speed; never invent an interpolated timestamp/rate.
+    r = c.execute('''SELECT at,speed,bytes_done,bytes_total FROM transfer_samples
+        WHERE job_id=? AND phase=? AND at>=? AND at<=? AND (at<? OR ?)
+        ORDER BY ABS(speed-?),at DESC LIMIT 1''',
+        (jid, phase, start, window['end'], boundary, column == window['columns'] - 1, speed)).fetchone()
+    return dict(r) if r else None
+
+
+def ceiling(value):
+    if value <= 0:
+        return 1
+    scale = 10 ** math.floor(math.log10(value))
+    return next(n * scale for n in (1, 2, 5, 10) if n * scale >= value)
