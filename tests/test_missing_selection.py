@@ -1,5 +1,7 @@
 """Regression: wrong folder -> actual legacy season -> missing-only selection."""
 
+import time
+
 from textual.widgets import Button, DataTable, Input, Static
 
 from flow.catalog import compare_or_wait, suggested_folder
@@ -13,6 +15,15 @@ def own_items(count=24):
              "season_number": 4, "episode_number": n, "playlist_title": "Own fourth season",
              "webpage_url": f"https://example.test/own/{n}", "_size": {"bytes": 1000, "approximate": True}}
             for n in range(1, count + 1)]
+
+
+async def preparation_finished(app, pilot, destination=None):
+    # Background filesystem work must complete, not merely fit a fixed 0.5s sleep.
+    deadline = time.monotonic() + 10
+    await pilot.pause(.05)
+    while app.preparing or (destination is not None and app.analysis_destination != destination):
+        assert time.monotonic() < deadline, "Destination comparison did not complete"
+        await pilot.pause(.05)
 
 
 async def test_wrong_folder_then_legacy_season_selects_only_three_missing_and_enqueues_there(tmp_path, monkeypatch):
@@ -37,7 +48,7 @@ async def test_wrong_folder_then_legacy_season_selects_only_three_missing_and_en
         app.analysis_source = "https://example.test/own-list"
         app.fill_analysis()
         app.query_one("#destination", Input).value = str(season)
-        await pilot.pause(0.5)
+        await preparation_finished(app, pilot, str(season))
         assert not app.preparing
         assert sum(r["state"] == "uncertain" for r in app.results) == 21
         assert {r["item"]["episode_number"] for r in app.results if r["selected"]} == missing
@@ -94,7 +105,7 @@ async def test_refresh_deselects_newly_found_file_and_keeps_manual_skip(tmp_path
         app.fill_analysis()
         (season / (items[0]["title"] + ".mkv")).write_bytes(b"own media arrived")
         app.analyze_sources()
-        await pilot.pause(0.5)
+        await preparation_finished(app, pilot)
         assert [r["state"] for r in app.results] == ["uncertain", "missing"]
         assert [r["selected"] for r in app.results] == [False, False]
         app.select_missing()
