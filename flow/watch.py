@@ -412,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
                 ]
 
             reader = ParallelCloudStream(range_command, count, prefill=prefill,
-                **({'chunk': 1024**2, 'workers': 8, 'lookahead': 48} if source else {}),
+                **({'chunk': 1024**2, 'workers': 16, 'lookahead': 64} if source else {}),
                 fetch=(lambda offset, length, stop: source.read(start + offset, length, stop)) if source else None)
             active = getattr(self.server, "active_streams", set())
             active.add(reader)
