@@ -94,7 +94,8 @@ def test_lookahead_keeps_fetching_beyond_a_slow_first_range():
     assert far_started.is_set()
 
 
-def test_original_browser_command_never_encodes_or_scales_video():
+def test_original_browser_command_never_encodes_or_scales_video(monkeypatch):
+    monkeypatch.setattr("flow.browser_stream.tool", lambda name: name)
     from flow.browser_stream import original_command
     args = original_command('http://127.0.0.1/owned', 125)
     assert args[args.index('-c:v')+1] == 'copy'

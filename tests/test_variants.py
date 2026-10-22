@@ -32,7 +32,8 @@ def test_plan_validation_and_legacy():
         selection({'video_variants': {'fhd': ['destination']}, 'mode': 'stream'})
 
 
-def test_geometry_hdr_audio_and_distinct_names():
+def test_geometry_hdr_audio_and_distinct_names(monkeypatch):
+    monkeypatch.setattr("flow.variants.tool", lambda name: name)
     info = source_info()
     s = settings(info, 'high')
     assert s['hdr'] and s['audio'] == [1, 3] and s['subtitles'] == [5]
@@ -200,6 +201,7 @@ def test_encoding_cache_and_cancel_keep_original(tmp_path, monkeypatch):
     from types import SimpleNamespace
     p=tmp_path/'source.mkv'; p.write_bytes(b'original')
     folder=tmp_path/'cache'; calls=[]
+    monkeypatch.setattr(v, 'tool', lambda name: name)
     monkeypatch.setattr(v, 'validate_copy', lambda *a: source_info())
     def monitored(args, guard, progress, **kwargs):
         calls.append(args)
