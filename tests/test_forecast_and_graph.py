@@ -1,7 +1,7 @@
 import pytest
 
 from flow.capacity import capacity_label, capacity_snapshot
-from flow.queue_stats import group_totals, remaining_time
+from flow.queue_stats import group_totals, remaining_time, transfer_eta
 from flow.transfer_graph import TransferGraphs, line_chart
 
 
@@ -60,6 +60,22 @@ def test_forecast_includes_future_download_and_upload_and_never_guesses_an_unkno
     assert remaining_time([second], {}, 20) is None
     second["state"] = "paused"
     assert remaining_time([first, second], history, 20) is None
+
+
+def test_upload_heartbeat_without_eta_still_has_current_transfer_forecast():
+    current = video('version', 'uploading', size=10000, speed=100, progress_at=100, eta=0)
+    current.update(kind='variant', bytes_done=2000)
+    current['meta'] = {'variants_total_bytes': 10000}
+    assert transfer_eta(current, 100) == 80
+    future = video('next', 'queued', size=5000)
+    future['kind'] = 'variant'
+    totals = group_totals([current, future], {}, now=100)
+    assert totals['eta'] == 80 and totals['eta_scope'] == 'Отправка'
+    assert remaining_time([current, future], {}, 100) is None  # Future encode time is unknown.
+    for state in ('paused', 'processing', 'verifying', 'done'):
+        assert transfer_eta({**current, 'state': state}, 100) is None
+    assert transfer_eta(current, 109) is None
+    assert transfer_eta({**current, 'speed': 0}, 100) is None
 
 
 def test_storage_is_not_replaced_with_macbook_free_space_when_disconnected(monkeypatch):

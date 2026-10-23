@@ -3,7 +3,7 @@ import pytest
 from textual.widgets import Select, Button, TabbedContent, Static
 from flow.db import Database
 from flow.config import config
-from flow.history import history_window, observed_point, ceiling
+from flow.history import history_window, observed_point, ceiling, trend_rate
 from flow.history_view import HistoryGraph
 from flow.ui import FlowApp, Details
 
@@ -65,6 +65,40 @@ def test_short_window_grows_from_left_and_phase_changes_pauses_are_not_faked(tmp
     with db.connect() as c:
         assert history_window(c, jid, 'downloading', None, 50)['count'] == 2
         assert history_window(c, jid, 'uploading', None, 50)['count'] == 1
+
+
+def test_long_views_fit_available_history_and_then_scroll(tmp_path):
+    db = Database();jid = own(db, tmp_path);db.update(jid, state='uploading')
+    for at in range(100, 401):sample(db, jid, at, 1000)
+    with db.connect() as c:
+        for seconds in (600, 3600, None):
+            w = history_window(c, jid, 'uploading', seconds, 80, now=400, live=True)
+            assert w['start'] == 100 and w['plot_end'] == 400
+            assert w['buckets'][-1]['x'] == 79
+        minute = history_window(c, jid, 'uploading', 60, 80, now=400, live=True)
+        assert minute['start'] == 340 and minute['plot_end'] == 400
+    sample(db, jid, 1000, 2000)
+    with db.connect() as c:
+        w = history_window(c, jid, 'uploading', 600, 80, now=1000, live=True)
+        assert w['start'] == 400 and w['plot_end'] == 1000
+        assert w['buckets'][-1]['x'] == 79
+
+
+def test_long_trend_softens_dense_oscillation_without_changing_raw_extrema(tmp_path):
+    db = Database();jid = own(db, tmp_path);db.update(jid, state='uploading')
+    for at in range(120):sample(db, jid, at, 100 if at % 2 else 900)
+    with db.connect() as c:
+        w = history_window(c, jid, 'uploading', None, 8)
+        rates = [trend_rate(w['buckets'], i) for i in range(len(w['buckets']))]
+        assert max(rates) - min(rates) < 100
+        assert w['peak'] == 900 and all(b['low'] == 100 for b in w['buckets'])
+        b = w['buckets'][3]
+        assert observed_point(c, jid, 'uploading', w, b['x'], 900)['speed'] == 900
+        assert observed_point(c, jid, 'uploading', w, b['x'], 100)['speed'] == 100
+        # Real changes in sustained speed survive averaging.
+        for at in range(120, 240):sample(db, jid, at, 3000)
+        w = history_window(c, jid, 'uploading', None, 8)
+        assert trend_rate(w['buckets'], 6) == 3000
 
 
 @pytest.mark.parametrize('size', [(120, 42), (80, 24), (64, 22)])
@@ -151,6 +185,17 @@ async def test_live_tooltip_survives_chart_refresh(monkeypatch, tmp_path):
         assert graph.tooltip
         await pilot.pause(1.2)
         assert graph.tooltip and '100.0' in str(graph.tooltip)
+
+
+async def test_details_estimates_upload_eta_when_heartbeat_has_no_eta(monkeypatch, tmp_path):
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    db = Database();jid = own(db, tmp_path);db.update(jid, state='uploading')
+    sample(db, jid, time.time(), 10, 100)
+    app = FlowApp()
+    async with app.run_test(size=(120, 42)) as pilot:
+        app.push_screen(Details(db.get(jid)));await pilot.pause()
+        info = str(app.screen.query_one('#detail-file', Static).render())
+        assert 'Осталось: ≈ 1м30с' in info
 
 
 async def test_current_speed_is_fresh_phase_specific_and_independent_of_period(monkeypatch, tmp_path):

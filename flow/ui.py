@@ -44,7 +44,7 @@ from .transfer_graph import TransferGraphs
 from .history import history_window
 from .history_view import HistoryGraph, clock
 from .queue_view import QueueTable, QueueTotals, column_layout, remaining_label
-from .queue_stats import display_group, group_totals, work_elapsed
+from .queue_stats import display_group, group_totals, work_elapsed, transfer_eta
 from .capacity import capacity_snapshot, capacity_label
 
 
@@ -145,7 +145,7 @@ class Details(ModalScreen):
                                   ("Всё время", "all")], value="all", allow_blank=False, id="detail-period")
                 yield Static("", id="detail-current-speed")
                 yield HistoryGraph(self.job["id"], self.phase, id="detail-graph")
-                yield Static("Линия — замеры движка. При сжатии времени сохранены минимум и максимум. Наведение — реальный замер, время по часам Mac.", classes="muted")
+                yield Static("", id="detail-chart-note", classes="muted")
                 yield Static("", id="detail-stats")
                 yield Static("", id="detail-file", classes="muted")
                 if self.job["kind"] == "torrent":
@@ -199,6 +199,7 @@ class Details(ModalScreen):
                                              live=job["state"] == self.phase)
             graph.set_window(self.window, self.phase)
             self.history_key = key
+        self.query_one("#detail-chart-note", Static).update("Линия — замеры движка. Наведение — реальный замер, время по часам Mac." if self.period == 60 else "Линия — сглаженная средняя; приглушённые точки — пики и просадки. Наведение — реальный замер, время по часам Mac.")
         self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + (" · " + job["meta"]["active_variant"] if job["meta"].get("active_variant") else "") + f" · {int(job['progress'] * 100)}% · " + byte_progress(job)))
         current = "Сейчас: —"
         if job["state"] == self.phase and self.phase in ("downloading", "uploading", "processing"):
@@ -219,9 +220,9 @@ class Details(ModalScreen):
         for label, at in (("Добавлен", job["created"]), ("Завершён", job.get("finished"))):
             if at:
                 dates.append(label + ": " + datetime.fromtimestamp(at).astimezone().strftime("%d.%m.%Y %H:%M:%S"))
-        fresh = time.time() - job.get("progress_at", 0) < 8
+        eta = transfer_eta(job)
         info = (f"Прошло активного времени: {remaining_label(elapsed)}    "
-                f"Осталось: {remaining_label(job.get('eta')) if fresh and job.get('eta', 0) > 0 else '—'}\n"
+                f"Осталось: {'≈ ' + remaining_label(eta) if eta is not None else '—'}\n"
                 + " · ".join(dates) + "\nНазначение: " + destination_label(job["dest"]))
         if job["meta"].get("active_variant") and job["state"] == "processing":
             info += "\nПодготавливается версия видео. После паузы незавершённое сжатие этой версии начнётся заново; готовые версии и подтверждённая отправка сохраняются."
@@ -1115,7 +1116,7 @@ class FlowApp(App):
                                 [
                                     Text(byte_progress(j).replace(" ", "").replace("/", " / "), no_wrap=True),
                                     pretty_bytes(j["speed"]) + "/с" if j["speed"] and fresh else "—",
-                                    remaining_label(j["eta"]) if j["eta"] > 0 and fresh else "—",
+                                    ("≈ " + remaining_label(transfer_eta(j, now))) if transfer_eta(j, now) is not None else "—",
                                 ]
                             )
                         if compact and graphed:
@@ -1124,7 +1125,7 @@ class FlowApp(App):
                             cells[2] = Text(size_label({"bytes": j["bytes_total"], "approximate": j["bytes_approx"]})
                                             if j["bytes_total"] else byte_progress(j), no_wrap=True)
                         if compact and self.size.width >= 80:
-                            cells.append(remaining_label(j["eta"]) if j["eta"] > 0 and fresh else "—")
+                            cells.append(("≈ " + remaining_label(transfer_eta(j, now))) if transfer_eta(j, now) is not None else "—")
                         cells.append(remaining_label(elapsed[j["id"]]))
                         table.add_row(*cells, key=j["id"], height=4 if graphed else 1)
                     else:

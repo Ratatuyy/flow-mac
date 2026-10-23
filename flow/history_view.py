@@ -4,7 +4,7 @@ from rich.text import Text
 from textual.widgets import Static
 from .config import pretty_bytes
 from .db import Database
-from .history import ceiling, observed_point
+from .history import ceiling, observed_point, trend_rate
 
 
 def clock(at, dated=False):
@@ -41,11 +41,12 @@ class HistoryGraph(Static):
         width = max(2, self.content_size.width - self.AXIS)
         height = max(2, self.content_size.height - 2)
         canvas = [[0] * width for _ in range(height)]
+        extrema = [[0] * width for _ in range(height)]
         dots = ((0, 3), (1, 4), (2, 5), (6, 7))
 
-        def pixel(x, y):
+        def pixel(x, y, layer=canvas):
             if 0 <= x < width * 2 and 0 <= y < height * 4:
-                canvas[y // 4][x // 2] |= 1 << dots[y % 4][x % 2]
+                layer[y // 4][x // 2] |= 1 << dots[y % 4][x % 2]
 
         def y(value):
             return round((1 - min(1, max(0, value / self.scale))) * (height * 4 - 1))
@@ -57,10 +58,16 @@ class HistoryGraph(Static):
 
         previous = None
         previous_bucket = None
-        for b in w['buckets']:
+        soft = w.get('seconds') != 60
+        for index, b in enumerate(w['buckets']):
             points = sorted({(b['low_at'], b['low']), (b['high_at'], b['high'])})
             if b['low'] == b['high']:
                 points.append((b['last_at'], b['low']))
+            if soft:
+                for at, rate in points:
+                    x = min(width * 2 - 1, round((at - w['start']) / (w['plot_end'] - w['start']) * (width * 2 - 1)))
+                    pixel(x, y(rate), extrema)
+                points = [((b['first_at'] + b['last_at']) / 2, trend_rate(w['buckets'], index))]
             continuous = (previous_bucket and b['first_at'] - previous_bucket['last_at'] <= 4)
             if not continuous:
                 previous = None
@@ -73,8 +80,12 @@ class HistoryGraph(Static):
                 previous = point
             previous_bucket = b
         result = Text(no_wrap=True)
-        for cells in canvas:
-            result.append(''.join(chr(0x2800 + v) if v else ' ' for v in cells), style='#bada98' if self.app.theme != 'flow-light' else '#486d35')
+        color = '#bada98' if self.app.theme != 'flow-light' else '#486d35'
+        for row, cells in enumerate(canvas):
+            for col, value in enumerate(cells):
+                faint = extrema[row][col]
+                result.append(chr(0x2800 + (value or faint)) if value or faint else ' ',
+                              style=color if value else color + ' dim')
             result.append('\n')
         dated = w['plot_end'] - w['start'] >= 86400
         left, right = clock(w['start'], dated), clock(w['plot_end'], dated)

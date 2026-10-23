@@ -148,7 +148,7 @@ async def test_full_width_graph_click_selects_file_and_footer_stays_below_list(m
         assert "Прошло" in [column.label.plain for column in table.columns.values()]
         assert table.get_row(ids[0])[-1] != "—"
         if size[0] >= 80:
-            assert table.get_row(ids[0])[-2] == "2ч01м"
+            assert table.get_row(ids[0])[-2] == "≈ 2ч01м"
         assert table.get_row(ids[1])[-1] == "—"
         assert "Google Диск" in str(app.query_one("#health", Static).render())
 

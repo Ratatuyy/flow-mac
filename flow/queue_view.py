@@ -69,6 +69,8 @@ class QueueTotals(Static):
 
     def set_totals(self, totals, width):
         self.totals, self.layout_width = totals, width
+        self.tooltip = ('Примерное время до конца текущей отправки. Подготовка следующих версий не включена.'
+                        if totals and totals.get('eta_scope') == 'Отправка' else None)
         self.refresh()
 
     def render(self):
@@ -87,7 +89,7 @@ class QueueTotals(Static):
                         f"Средняя {speed} · {scope} {eta} · Прошло {elapsed}")
         headings = ["ИТОГО", "Состояние", "Готово", "Получено / всего", "Средняя", "Осталось", "Прошло"]
         values = [f"{t['ready']} из {t['count']} файлов", t["target"], fraction, amount, speed, eta, elapsed]
-        if scope == "Скачать":
+        if scope in ("Скачать", "Отправка"):
             headings[5] = scope
         if t.get("torrent"):
             values[0] = f"{t['ready']} из {t['count']} торрентов"

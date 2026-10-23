@@ -22,6 +22,20 @@ def job_size(job):
             or positive(job["options"].get("expected_bytes")))
 
 
+def transfer_eta(job, now=None):
+    """Current transfer only; heartbeat messages may omit the engine's ETA."""
+    now = time.time() if now is None else now
+    if job['state'] not in ('uploading', 'downloading') or not 0 <= now - job.get('progress_at', 0) < 8:
+        return None
+    known = positive(job.get('eta'))
+    if known:
+        return known
+    speed, total = positive(job.get('speed')), positive(job.get('bytes_total'))
+    if speed and total:
+        return max(0, total - positive(job.get('bytes_done'))) / speed
+    return None
+
+
 def phase_duration(timeline, phase):
     """Last attempt only: an interrupted attempt must not poison the forecast."""
     indices = [i for i, event in enumerate(timeline) if event["state"] == phase]
@@ -241,6 +255,12 @@ def group_totals(jobs, events, now=None):
                       for j in jobs if not job_complete(j))
         if download_rate and not blocked:
             eta, scope = (total - downloaded) / download_rate, "Скачать"
+    if eta is None and any(j.get('kind') == 'variant' for j in jobs):
+        uploads = [j for j in jobs if j['state'] == 'uploading']
+        if len(uploads) == 1 and transfer_eta(uploads[0], now) is not None:
+            # Future encoding cannot be forecast from network speed. Name the
+            # current transfer explicitly, rather than presenting it as total ETA.
+            eta, scope = transfer_eta(uploads[0], now), 'Отправка'
     if ready == len(jobs) and not unknown:
         fraction, eta = 1, 0
     cloud_only = all(remote(j["dest"]) for j in jobs)

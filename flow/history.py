@@ -36,7 +36,9 @@ def history_window(c, jid, phase, seconds, columns, *, now=None, live=False):
     first, last = bounds[:2]
     end = max(last, now) if live else last
     start = max(first, end - seconds) if seconds else first
-    plot_end = max(end, start + (seconds or 1))
+    # Keep the familiar one-minute growth; longer views fit available history
+    # instead of reserving a mostly empty future hour to the right.
+    plot_end = max(end, start + (60 if seconds == 60 else 1))
     step = (plot_end - start) / columns
     params = dict(jid=jid, phase=phase, start=start, end=end, step=step, columns=columns)
     rows = c.execute("""
@@ -54,10 +56,29 @@ def history_window(c, jid, phase, seconds, columns, *, now=None, live=False):
     buckets = [dict(r) for r in rows]
     count = sum(r['count'] for r in buckets)
     peak = max((r['high'] for r in buckets), default=0)
-    return dict(start=start, end=end, plot_end=plot_end, step=step, columns=columns,
+    return dict(start=start, end=end, plot_end=plot_end, step=step, columns=columns, seconds=seconds,
                 buckets=buckets, count=count, peak=peak,
                 average=sum(r['total'] for r in buckets) / count if count else 0,
                 first=first, last=last, recorded=bounds[2])
+
+
+def trend_rate(buckets, index):
+    """A display-only local average; raw observations/extrema remain untouched."""
+    bucket = buckets[index]
+    rate = bucket['total'] / bucket['count']
+    if bucket['count'] < 3:
+        return rate
+    total, weight = rate, 1.0
+    for neighbor in (index - 1, index + 1):
+        if not 0 <= neighbor < len(buckets):
+            continue
+        other = buckets[neighbor]
+        gap = (bucket['first_at'] - other['last_at'] if neighbor < index
+               else other['first_at'] - bucket['last_at'])
+        if gap <= 4 and abs(other['x'] - bucket['x']) == 1:
+            total += .2 * other['total'] / other['count']
+            weight += .2
+    return total / weight
 
 
 def observed_point(c, jid, phase, window, column, speed):
