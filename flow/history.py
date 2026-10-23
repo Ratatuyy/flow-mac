@@ -23,6 +23,19 @@ def install_history(c):
         END;
         CREATE TRIGGER IF NOT EXISTS forget_transfer_samples AFTER DELETE ON jobs
         BEGIN DELETE FROM transfer_samples WHERE job_id=OLD.id; END;
+        CREATE TRIGGER IF NOT EXISTS record_encoding_sample AFTER UPDATE OF progress_at ON jobs
+        WHEN NEW.state='processing' AND OLD.state='processing'
+            AND json_extract(NEW.meta,'$.variant_step')='encode'
+            AND json_extract(NEW.meta,'$.encoding_duration')>0
+            AND json_extract(NEW.meta,'$.encoding_source')=json_extract(OLD.meta,'$.encoding_source')
+            AND NEW.progress_at>OLD.progress_at AND NEW.progress_at-OLD.progress_at<=8
+            AND NEW.progress>=OLD.progress AND OLD.progress_at>=json_extract(NEW.meta,'$.encoding_started_at')
+        BEGIN
+            INSERT OR IGNORE INTO transfer_samples(job_id,phase,at,speed,bytes_done,bytes_total,progress)
+            VALUES(NEW.id,'encoding',NEW.progress_at,
+                (NEW.progress-OLD.progress)*json_extract(NEW.meta,'$.encoding_duration')/(NEW.progress_at-OLD.progress_at),
+                0,0,NEW.progress);
+        END;
     """)
 
 

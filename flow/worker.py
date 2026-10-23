@@ -227,7 +227,10 @@ class Executor:
             if key == "original":
                 prepared = path
             else:
-                self.db.update_meta(self.job["id"], variant_step="encode", variant_active_target="")
+                self.db.update_meta(self.job["id"], variant_step="encode", variant_active_target="",
+                                    encoding_duration=duration, encoding_source=str(path.resolve()),
+                                    encoding_started_at=time.time(), encoding_profile=key,
+                                    encoding_original_bytes=path.stat().st_size)
                 self.state("processing")
                 prepared = encode(path, self.stage / "viewing", info, key, self.guard,
                                   lambda value: self.progress(value), float(self.cfg["min_free_gib"]) * GIB,

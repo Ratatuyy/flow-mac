@@ -82,6 +82,7 @@ def test_legacy_database_migration_preserves_jobs_and_adds_byte_counters(tmp_pat
         source.backup(legacy)
         # A real pre-history database has neither telemetry triggers nor data.
         legacy.execute("DROP TRIGGER IF EXISTS record_transfer_sample")
+        legacy.execute("DROP TRIGGER IF EXISTS record_encoding_sample")
         legacy.execute("DROP TRIGGER IF EXISTS forget_transfer_samples")
         legacy.execute("DROP TABLE IF EXISTS transfer_samples")
         for name in ("bytes_done", "bytes_total", "bytes_approx"):

@@ -46,6 +46,7 @@ from .history_view import HistoryGraph, clock
 from .queue_view import QueueTable, QueueTotals, column_layout, remaining_label
 from .queue_stats import display_group, group_totals, work_elapsed, transfer_eta
 from .capacity import capacity_snapshot, capacity_label
+from . import encoding_status as encoding
 
 
 def destination_label(path):
@@ -123,7 +124,7 @@ class Details(ModalScreen):
     def __init__(self, job):
         super().__init__()
         self.job = job
-        self.phase = job["state"] if job["state"] in ("downloading", "uploading", "processing") else "downloading"
+        self.phase = "encoding" if encoding.is_encoding(job) else job["state"] if job["state"] in ("downloading", "uploading", "processing") else "downloading"
         with Database().connect() as c:
             last = c.execute("SELECT phase FROM transfer_samples WHERE job_id=? ORDER BY at DESC LIMIT 1", (job["id"],)).fetchone()
         if last and job["state"] not in ("downloading", "uploading", "processing"):
@@ -140,7 +141,7 @@ class Details(ModalScreen):
                 yield Static("", id="detail-status")
                 with Horizontal(id="detail-selectors"):
                     yield Select([("Скачивание", "downloading"), ("Google Диск / облако", "uploading"),
-                                  ("Подготовка / локальная копия", "processing")], value=self.phase, allow_blank=False, id="detail-phase")
+                                  ("Подготовка / локальная копия", "processing"), ("Сжатие видео", "encoding")], value=self.phase, allow_blank=False, id="detail-phase")
                     yield Select([("1 минута", "60"), ("10 минут", "600"), ("1 час", "3600"),
                                   ("Всё время", "all")], value="all", allow_blank=False, id="detail-period")
                 yield Static("", id="detail-current-speed")
@@ -186,25 +187,28 @@ class Details(ModalScreen):
         if not job:
             return
         self.job = job
-        if self.follow_phase and job["state"] in ("downloading", "uploading", "processing") and self.phase != job["state"]:
-            self.phase = job["state"]
+        encoding.register_running(job, db)
+        encoded = encoding.status(job, db)
+        phase = "encoding" if encoding.is_encoding(job) else job["state"]
+        if self.follow_phase and phase in ("downloading", "uploading", "processing", "encoding") and self.phase != phase:
+            self.phase = phase
             self.query_one("#detail-phase", Select).value = self.phase
         graph = self.query_one("#detail-graph", HistoryGraph)
         graph.styles.height = max(8, min(22, self.app.size.height // 2))
         columns = max(2, graph.content_size.width - graph.AXIS)
-        key = (int(time.time()) if job["state"] == self.phase else None, job["state"], self.phase, self.period, columns)
+        key = (int(time.time()) if phase == self.phase else None, job["state"], self.phase, self.period, columns)
         if self.history_key != key:
             with db.connect() as c:
                 self.window = history_window(c, job["id"], self.phase, self.period, columns,
-                                             live=job["state"] == self.phase)
+                                             live=phase == self.phase)
             graph.set_window(self.window, self.phase)
             self.history_key = key
         self.query_one("#detail-chart-note", Static).update("Линия — замеры движка. Наведение — реальный замер, время по часам Mac." if self.period == 60 else "Линия — сглаженная средняя; приглушённые точки — пики и просадки. Наведение — реальный замер, время по часам Mac.")
-        self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + (" · " + job["meta"]["active_variant"] if job["meta"].get("active_variant") else "") + f" · {int(job['progress'] * 100)}% · " + byte_progress(job)))
+        self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + (" · " + job["meta"]["active_variant"] if job["meta"].get("active_variant") else "") + f" · {int(job['progress'] * 100)}% · " + (encoding.amount_label(encoded) if encoded else byte_progress(job))))
         current = "Сейчас: —"
-        if job["state"] == self.phase and self.phase in ("downloading", "uploading", "processing"):
+        if phase == self.phase and self.phase in ("downloading", "uploading", "processing", "encoding"):
             if 0 <= time.time() - job.get("progress_at", 0) < 8:
-                current = f"Сейчас: {pretty_bytes(job['speed'])}/с"
+                current = ("Темп: " + encoding.rate_label(encoded["rate"] if encoded else None) if self.phase == "encoding" else f"Сейчас: {pretty_bytes(job['speed'])}/с")
             else:
                 current += " · нет свежего замера"
         self.query_one("#detail-current-speed", Static).update(Text(current))
@@ -212,6 +216,9 @@ class Details(ModalScreen):
         stats = (f"Средняя замеров: {pretty_bytes(w['average'])}/с    Максимум: {pretty_bytes(w['peak'])}/с\n"
                  f"Замеров за период: {w['count']}    Запись: {clock(w['first'], True)} — {clock(w['last'], True)}"
                  if w and w["count"] else "Средняя и максимум неизвестны: за этот период нет записанных замеров.")
+        if self.phase == "encoding":
+            self.query_one("#detail-chart-note", Static).update("Секунд видео за секунду работы. График рассчитан по изменению обработанной длительности; прежние отсутствующие замеры не восстанавливаются.")
+            stats = (f"Средняя замеров: {encoding.rate_label(w['average'])}    Максимум: {encoding.rate_label(w['peak'])}" if w and w["count"] else "График появится по новым замерам обработки видео.")
         self.query_one("#detail-stats", Static).update(Text(current + "\n" + stats))
         events = db.job_events([job["id"]])
         elapsed = work_elapsed([job], events)
@@ -220,10 +227,12 @@ class Details(ModalScreen):
         for label, at in (("Добавлен", job["created"]), ("Завершён", job.get("finished"))):
             if at:
                 dates.append(label + ": " + datetime.fromtimestamp(at).astimezone().strftime("%d.%m.%Y %H:%M:%S"))
-        eta = transfer_eta(job)
+        eta = encoded["eta"] if encoded else transfer_eta(job)
         info = (f"Прошло активного времени: {remaining_label(elapsed)}    "
                 f"Осталось: {'≈ ' + remaining_label(eta) if eta is not None else '—'}\n"
                 + " · ".join(dates) + "\nНазначение: " + destination_label(job["dest"]))
+        if encoded:
+            info += "\n\n" + encoding.description(encoded)
         if job["meta"].get("active_variant") and job["state"] == "processing":
             info += "\nПодготавливается версия видео. После паузы незавершённое сжатие этой версии начнётся заново; готовые версии и подтверждённая отправка сохраняются."
         if job["state"] == "uploading":
@@ -1047,6 +1056,9 @@ class FlowApp(App):
         db = Database()
         jobs = db.jobs()
         from .variant_jobs import visible_queue, status as version_status
+        for job in jobs:
+            encoding.register_running(job, db)
+        encodings = {j["id"]: encoding.status(j, db) for j in jobs if encoding.is_encoding(j)}
         by_id = {j["id"]: j for j in jobs}
         events = db.job_events([j["id"] for j in jobs])
         now = time.time()
@@ -1066,6 +1078,7 @@ class FlowApp(App):
                 j["bytes_approx"],
                 j["meta"].get("_size", {}).get("bytes"),
                 j["meta"].get("variant_step"),
+                encodings.get(j["id"], {}).get("size") if encodings.get(j["id"]) else None,
                 j["meta"].get("variant_sources_ready"),
                 version_status(j, by_id),
                 j.get("progress_at", 0),
@@ -1097,6 +1110,8 @@ class FlowApp(App):
                     table.add_column("Прошло")
                 for j in rows:
                     if selector == "#jobs":
+                        encoded = encodings.get(j["id"])
+                        eta = encoded["eta"] if encoded else transfer_eta(j, now)
                         percent = int(j["progress"] * 100)
                         bar = "━" * (percent // 20) + "─" * (5 - percent // 20)
                         graphed = j["id"] in self.transfer_graphs.histories
@@ -1114,20 +1129,22 @@ class FlowApp(App):
                         if not compact:
                             cells.extend(
                                 [
-                                    Text(byte_progress(j).replace(" ", "").replace("/", " / "), no_wrap=True),
-                                    pretty_bytes(j["speed"]) + "/с" if j["speed"] and fresh else "—",
-                                    ("≈ " + remaining_label(transfer_eta(j, now))) if transfer_eta(j, now) is not None else "—",
+                                    Text((encoding.amount_label(encoded) if encoded else byte_progress(j)).replace(" ", "").replace("/", " / "), no_wrap=True),
+                                    encoding.rate_label(encoded["rate"]) if encoded else pretty_bytes(j["speed"]) + "/с" if j["speed"] and fresh else "—",
+                                    ("≈ " + remaining_label(eta)) if eta is not None else "—",
                                 ]
                             )
-                        if compact and graphed:
+                        if compact and encoded:
+                            cells[2] = Text(f"{percent}% · {encoding.rate_label(encoded['rate'])}\n" + encoding.amount_label(encoded).replace(' ', ''), no_wrap=True)
+                        elif compact and graphed:
                             cells[2] = Text(f"{percent}% · {pretty_bytes(j['speed'] if fresh else 0)}/с", no_wrap=True)
                         elif compact and j["state"] == "queued":
                             cells[2] = Text(size_label({"bytes": j["bytes_total"], "approximate": j["bytes_approx"]})
                                             if j["bytes_total"] else byte_progress(j), no_wrap=True)
                         if compact and self.size.width >= 80:
-                            cells.append(("≈ " + remaining_label(transfer_eta(j, now))) if transfer_eta(j, now) is not None else "—")
+                            cells.append(("≈ " + remaining_label(eta)) if eta is not None else "—")
                         cells.append(remaining_label(elapsed[j["id"]]))
-                        table.add_row(*cells, key=j["id"], height=4 if graphed else 1)
+                        table.add_row(*cells, key=j["id"], height=4 if graphed else 2 if compact and encoded else 1)
                     else:
                         cells = [Text(queue_title(j)), STATES[j["state"]], Text(j["dest"])]
                         if self.size.width >= 85:
@@ -1159,6 +1176,9 @@ class FlowApp(App):
         ]
         group = display_group(jobs)
         totals = group_totals(group, events, now)
+        current_encodes = [encodings[j['id']] for j in group if encodings.get(j['id'])]
+        if totals and totals['eta'] is None and len(current_encodes) == 1 and current_encodes[0]['eta'] is not None:
+            totals = {**totals, 'eta': current_encodes[0]['eta'], 'eta_scope': 'Сжатие'}
         self.query_one("#queue-totals", QueueTotals).set_totals(totals, self.size.width)
         self.queue_summary = ""
         if self.worker_failure:

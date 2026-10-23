@@ -5,6 +5,7 @@ from textual.widgets import Static
 from .config import pretty_bytes
 from .db import Database
 from .history import ceiling, observed_point, trend_rate
+from .encoding_status import rate_label
 
 
 def clock(at, dated=False):
@@ -109,8 +110,10 @@ class HistoryGraph(Static):
             at = datetime.fromtimestamp(point['at']).astimezone()
             count = next((b['count'] for b in self.window['buckets'] if b['x'] == x), 0)
             detail = f"{count} замеров в столбце" if count else "Ближайший реальный замер"
-            self.tooltip = Text(f"{at:%d.%m.%Y %H:%M:%S}.{at.microsecond // 1000:03d} · {pretty_bytes(point['speed'])}/с\n"
-                                f"Замер: {point['speed']} Б/с · {detail}")
+            value = rate_label(point['speed']) if self.phase == 'encoding' else pretty_bytes(point['speed']) + '/с'
+            unit = 'с/с' if self.phase == 'encoding' else 'Б/с'
+            self.tooltip = Text(f"{at:%d.%m.%Y %H:%M:%S}.{at.microsecond // 1000:03d} · {value}\n"
+                                f"Замер: {point['speed']} {unit} · {detail}")
         else:
             self.tooltip = None
 
