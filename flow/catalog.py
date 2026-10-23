@@ -109,7 +109,8 @@ def season_folder_number(name):
 
 def folder_key(item, options):
     ep = episode(item, options)
-    return bool(options.get("series_folders")), ep.get("series"), ep.get("season")
+    key = bool(options.get("series_folders")), ep.get("series"), ep.get("season")
+    return key if ep.get("series") and ep.get("season") else (*key, bool(options.get("movie_folders")))
 
 
 def suggested_folder(current, item, options):
@@ -168,6 +169,10 @@ def planned_destinations(items, base, options, *, cancel=None):
                 raise FlowError("Найдено несколько папок одного сезона. Выберите нужную папку явно.")
             if candidates:
                 target = join(parent, candidates[0]["Name"])
+        elif options.get('movie_folders') and remote(base):
+            from .movie_folders import grouped_target
+            proposed = grouped_target(join(base, filename(item.get('title', 'Видео')) + '.mkv'), options, item)
+            target = proposed.rsplit('/', 1)[0]
         targets.append(target)
     return targets
 

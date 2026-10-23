@@ -41,7 +41,7 @@ def probe(url):
                 "-analyzeduration",
                 "3000000",
                 "-show_entries",
-                "format=duration:stream=codec_type,codec_name,width,height",
+                "format=duration,format_name:stream=codec_type,codec_name,width,height",
                 "-of",
                 "json",
                 url,
@@ -61,7 +61,9 @@ def probe(url):
     video = next((s for s in data.get("streams", []) if s["codec_type"] == "video"), None)
     if not video:
         return {"duration": duration, "audio_only": True}
-    return {"duration": duration, "audio_only": False, "height": video.get("height", 1080),
+    audio = next((s for s in data.get("streams", []) if s["codec_type"] == "audio"), None)
+    direct = "mp4" in data.get("format", {}).get("format_name", "").split(",") and (not audio or audio.get("codec_name") in ("aac", "mp3"))
+    return {"duration": duration, "audio_only": False, "direct": direct, "height": video.get("height", 1080),
             "width": video.get("width", 1920), "codec": video.get("codec_name")}
 
 

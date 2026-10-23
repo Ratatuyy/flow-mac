@@ -1,0 +1,193 @@
+import json
+import socket
+import threading
+
+import pytest
+from textual.widgets import DataTable, TabbedContent, Checkbox
+
+from flow.config import config, save_config
+from flow.db import Database
+from flow.movie_folders import movie_name, grouped_target
+from flow.watch import watch_positions
+from flow.watch_catalog import cached, file_label, remember, relocate
+
+
+def test_cloud_grouping_keeps_original_and_versions_together_and_episodes_intact():
+    options = {'movie_folders': True}
+    name = 'Movie.Title.2024.2160p.HDR.mkv'
+    assert movie_name(name) == 'Movie Title (2024)'
+    assert movie_name('[Full HD · компактное · 1920x800] ' + name) == 'Movie Title (2024)'
+    target = grouped_target('cloud:Films/' + name, options)
+    assert target == 'cloud:Films/Movie Title (2024)/' + name
+    assert grouped_target(target, options) == target
+    assert grouped_target('cloud:Films/' + name, {'movie_folders': False}) == 'cloud:Films/' + name
+    assert grouped_target('/tmp/' + name, options) == '/tmp/' + name
+    episode = 'Show - S02E03.mkv'
+    assert grouped_target('cloud:Show/Season 2/' + episode, options) == 'cloud:Show/Season 2/' + episode
+    assert grouped_target('cloud:Season/one.mkv', options, {'series': 'Show', 'season_number': 2}) == 'cloud:Season/one.mkv'
+
+
+def test_compare_and_delivery_use_same_movie_folder(monkeypatch):
+    from flow.catalog import planned_destinations
+    from flow.worker import Executor
+    item = {'title': 'Own movie', 'id': 'video-id'}
+    opts = {**config(), 'movie_folders': True}
+    dest = planned_destinations([item], 'cloud:Films', opts)[0]
+    assert dest == 'cloud:Films/Own movie'
+    jid = Database().add('video', 'https://example.test/own', item['title'], dest, opts, item)
+    ex = Executor(Database().get(jid))
+    assert ex.movie_target(dest + '/Own movie [video-id].mkv', item) == dest + '/Own movie [video-id].mkv'
+    old = Database().add('video', 'https://example.test/old', 'Old', 'cloud:Films', {}, {})
+    assert Executor(Database().get(old)).movie_target('cloud:Films/Old.mkv', {}) == 'cloud:Films/Old.mkv'
+
+
+def test_metadata_labels_and_resume_survive_verified_relocation():
+    before, after = 'cloud:Films/Own.mkv', 'cloud:Films/Own/Own.mkv'
+    remember(before, 1234, {'duration': 7200, 'width': 3840, 'height': 1600, 'codec': 'hevc'})
+    assert cached(before, 1235) == {}
+    watch_positions('cloud:', 'Films/Own.mkv', 120)
+    watch_positions('other:', 'Films/Own.mkv', 45)
+    db = Database()
+    db.record({'title': 'Own'}, before, 1234, {'md5': 'owned'})
+    jid = db.add('upload', '/tmp/own.mkv', 'Own', 'cloud:Films', {}, {'variant_sources': [{'dest': before}]})
+    db.update(jid, output=before)
+    relocate(before, after)
+    assert watch_positions('cloud:') == {'Films/Own/Own.mkv': 120}
+    assert watch_positions('other:') == {'Films/Own.mkv': 45}
+    assert db.get(jid)['output'] == after
+    assert db.get(jid)['meta']['variant_sources'][0]['dest'] == after
+    assert db.media()[0]['dest'] == after
+    assert cached(after, 1234)['width'] == 3840
+    entry = {'Name': 'Own.mkv', 'Size': 1234, 'IsDir': False}
+    label = file_label(entry, cached(after, 1234), 120)
+    assert all(t in label for t in ('4K', '3840×1600', 'MKV', 'Просмотрено', '2 ч'))
+    assert 'Просмотрено' not in file_label(entry, cached(after, 1234), 120, False)
+
+
+@pytest.mark.parametrize('position', [float('nan'), float('inf'), -1, 10000001])
+def test_resume_rejects_invalid_numbers(position):
+    from flow.safety import FlowError
+    with pytest.raises(FlowError):
+        watch_positions('cloud:', 'own.mp4', position)
+
+
+def test_player_sync_only_records_its_own_file(tmp_path):
+    from flow.player_sync import PlayerSync
+    server, client = socket.socketpair()
+    def player():
+        reader = server.makefile('rb')
+        for _ in range(3):
+            data = json.loads(reader.readline())
+            prop = data['command'][-1]
+            value = {'path': 'owned-url', 'time-pos': 45.5, 'duration': 600}[prop]
+            server.sendall((json.dumps({'request_id': data['request_id'], 'error': 'success', 'data': value}) + '\n').encode())
+        reader.close();server.close()
+    thread = threading.Thread(target=player);thread.start()
+    manager = PlayerSync()
+    manager.sock, manager.reader = client, client.makefile('rb')
+    manager.current = ('cloud:', 'owned.mkv', 'owned-url')
+    manager.sample()
+    assert watch_positions('cloud:')['owned.mkv'] == 45.5
+    manager.disconnect();thread.join()
+    manager.current = ('cloud:', 'other.mkv', 'expected-url')
+    manager.request = lambda cmd: 'another-file'
+    manager.sample()
+    assert 'other.mkv' not in watch_positions('cloud:')
+
+
+async def test_embedded_folder_browser_and_metadata_updates(monkeypatch):
+    from flow.ui import FlowApp
+    from flow.watch_view import WatchBrowser, WatchActions
+    save_config({'watch_root': 'cloud:'})
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    monkeypatch.setattr('flow.watch.start', lambda **kw: None)
+    monkeypatch.setattr(FlowApp, 'start_worker', lambda self: None)
+    calls = []
+    def request(self, route, **kw):
+        calls.append((route, kw))
+        if route == '/api/info':
+            return {'info': {'duration': 3600, 'width': 1920, 'height': 1080}}
+        path = kw.get('path', '')
+        entries = [{'Name': 'Films', 'Path': 'Films', 'Size': 0, 'IsDir': True}] if not path else [
+            {'Name': 'Own.mkv', 'Path': 'Own.mkv', 'Size': 1000, 'IsDir': False}]
+        return {'root': 'cloud:', 'path': path, 'entries': entries, 'positions': {'Films/Own.mkv': 60}}
+    monkeypatch.setattr(WatchBrowser, 'request', request)
+    app = FlowApp()
+    async with app.run_test(size=(110, 44)) as pilot:
+        assert app.query_one('#movie-folders', Checkbox).value
+        app.query_one('#tabs', TabbedContent).active = 'library'
+        await pilot.pause(.4)
+        view = app.query_one(WatchBrowser)
+        assert view.folder == '' and view.entries[0]['IsDir']
+        view.choose()
+        await pilot.pause(.4)
+        assert view.folder == 'Films'
+        assert view.entries[0]['Info']['width'] == 1920
+        assert view.query_one('#watch-files', DataTable).row_count == 1
+        view.choose();await pilot.pause(.2)
+        assert isinstance(app.screen, WatchActions)
+        await pilot.press('escape')
+        assert not isinstance(app.screen, WatchActions)
+        view.load_folder('');await pilot.pause(.3)
+        assert view.folder == ''
+
+
+def test_new_watch_api_metadata_auth_resume_and_direct_4k(monkeypatch):
+    import httpx
+    from flow.watch import WatchServer, token
+    info = {'duration': 600, 'width': 3840, 'height': 2160, 'codec': 'hevc', 'direct': True, 'audio_only': False}
+    monkeypatch.setattr('flow.browser_stream.probe', lambda url: info)
+    monkeypatch.setattr('flow.watch.stat_file', lambda path: {'Size': 123, 'IsDir': False})
+    save_config({'watch_root': 'cloud:owned'})
+    server = WatchServer(('127.0.0.1', 0))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    params = {'token': token()}
+    opens = []
+    monkeypatch.setattr('flow.watch.external_player', lambda: 'IINA')
+    monkeypatch.setattr(server.player_sync, 'open', lambda *args: opens.append(args))
+    try:
+        with httpx.Client(base_url=base, trust_env=False) as client:
+            assert client.get('/player').status_code == 403
+            assert client.get('/watch.js').status_code == 403
+            assert client.get('/player', params=params).status_code == 200
+            script = client.get('/watch.js', params=params)
+            assert script.status_code == 200 and 'async function initialize' in script.text
+            response = client.get('/api/info', params={**params, 'path': 'own.mp4'})
+            assert response.json()['info']['width'] == 3840
+            monkeypatch.setattr('flow.browser_stream.probe', lambda url: pytest.fail('Metadata should be cached'))
+            assert client.get('/api/info', params={**params, 'path': 'own.mp4'}).json()['info']['duration'] == 600
+            assert client.post('/api/position', params=params, json={'path': 'own.mp4', 'position': 123}).status_code == 200
+            assert client.get('/api/positions', params=params).json()['positions']['own.mp4'] == 123
+            assert client.post('/api/position', params=params, content='{"path":"own.mp4","position":NaN}').status_code == 400
+            response = client.post('/api/browser-start', params=params, json={'path': 'own.mp4', 'quality': 'original'})
+            assert response.json()['mode'] == 'direct' and response.json()['width'] == 3840
+            assert client.post('/api/open-player', params=params, json={'path': 'own.mp4'}).json()['opened'] == 'IINA'
+            assert opens[-1][0:2] == ('cloud:owned', 'own.mp4') and opens[-1][-1] == 123
+            client.post('/api/open-player', params=params, json={'path': 'own.mp4', 'from_start': True})
+            assert opens[-1][-1] == 0
+    finally:
+        server.shutdown();server.server_close()
+
+
+def test_cloud_variant_family_keeps_one_movie_folder(tmp_path, monkeypatch):
+    from test_variant_jobs import family
+    from flow.worker import Executor, perform
+    from flow.variant_jobs import children
+    db, pid, source = family(tmp_path, monkeypatch)
+    job = db.get(pid)
+    db.update(pid, options={**job['options'], 'movie_folders': True})
+    calls = []
+    def publish(self, path, dest, meta, **kw):
+        calls.append(dest)
+        return {'md5': 'fixture'}
+    monkeypatch.setattr(Executor, 'publish', publish)
+    executor = Executor(db.get(pid))
+    target = executor.movie_target('cloud:Films/movie.mkv', {'title': 'movie.mkv'})
+    executor.deliver(source, target, {'title': 'movie.mkv'})
+    db.update(pid, state='done')
+    for child in children(db, pid):
+        perform(db.get(child['id']))
+        assert db.get(child['id'])['state'] == 'done', db.get(child['id'])['error']
+    cloud = [p for p in calls if p.startswith('cloud:')]
+    assert len(cloud) == 3 and all(p.rsplit('/', 1)[0] == 'cloud:Films/movie' for p in cloud)

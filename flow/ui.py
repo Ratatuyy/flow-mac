@@ -47,6 +47,7 @@ from .queue_view import QueueTable, QueueTotals, column_layout, remaining_label
 from .queue_stats import display_group, group_totals, work_elapsed, transfer_eta
 from .capacity import capacity_snapshot, capacity_label
 from . import encoding_status as encoding
+from .watch_view import WatchBrowser
 
 
 def destination_label(path):
@@ -493,7 +494,9 @@ class Browser(ModalScreen[str]):
 
 SETTING_LABELS = {
     "destination": "Папка назначения по умолчанию",
-    "watch_root": "Облачная папка Flow Watch",
+    "watch_root": "Облачная папка просмотра",
+    "watch_show_progress": "Показывать просмотренное время у видео",
+    "movie_folders": "Создавать отдельную папку для фильма и его версий",
     "mode": "Способ скачивания",
     "parallelism": "Одновременных заданий при ручном запуске / в быстром режиме (1–4)",
     "quality": "Качество видео",
@@ -626,6 +629,7 @@ class FlowApp(App):
                             prompt="Избранные и недавние папки",
                             id="favorite",
                         )
+                    yield Checkbox("Создать отдельную папку для фильма и всех его версий", value=cfg["movie_folders"], id="movie-folders")
                     yield Static("", id="download-summary", classes="muted")
                     with Collapsible(title="Качество и способ скачивания", id="download-options", collapsed=True):
                         with Horizontal(classes="row"):
@@ -754,17 +758,12 @@ class FlowApp(App):
                     id="queue-note",
                 )
             with TabPane("Смотреть", id="library"):
-                with VerticalScroll():
-                    yield Static("Видео из Google Drive", classes="section")
-                    yield Static(
-                        "Выберите папку и откройте плеер. Видео читается из облака, вся медиатека на Mac не скачивается.",
-                        classes="muted",
-                    )
-                    yield Static(destination_label(cfg["watch_root"]), id="library-summary")
-                    with Horizontal(classes="buttons"):
-                        yield Button("Открыть просмотр ↗", id="watch", variant="primary")
+                with Vertical(id="watch-pane"):
+                    with Horizontal(id="watch-root-toolbar"):
+                        yield Static(destination_label(cfg["watch_root"]), id="library-summary")
                         yield Button("Изменить папку…", id="library-browse")
-                    with Collapsible(title="Проверка медиатеки и плейлистов", collapsed=True):
+                    yield WatchBrowser(id="watch-browser")
+                    with Collapsible(title="Проверка файлов и плейлистов", collapsed=True):
                         yield Input(cfg["watch_root"], id="library-path", placeholder="Облачная папка")
                         with Horizontal(classes="buttons"):
                             yield Button("Импортировать существующие файлы", id="import-library")
@@ -819,6 +818,8 @@ class FlowApp(App):
                         "Хранилища и служебные параметры": (
                             "destination",
                             "watch_root",
+                            "watch_show_progress",
+                            "movie_folders",
                             "cookie_file",
                             "temp_dir",
                             "torrent_seed_ratio",
@@ -892,6 +893,11 @@ class FlowApp(App):
         self.storage_refresh()
         if config()["background"]:
             self.start_worker()
+
+    @on(TabbedContent.TabActivated)
+    def watch_tab(self, event):
+        if event.pane.id == 'library':
+            self.query_one('#watch-browser', WatchBrowser).activate()
 
     def action_analyze(self):
         self.analyze_sources()
@@ -996,6 +1002,8 @@ class FlowApp(App):
             selected = [label for key, label in labels.items() if any(
                 self.query_one("#variant-" + place + "-" + key, Checkbox).value for place in ("dest", "local"))]
             text += "\nВерсии видео: " + (", ".join(selected) if selected else "ничего не выбрано")
+        if self.query_one("#movie-folders", Checkbox).value:
+            text += "\nGoogle Drive: оригинал и версии — в отдельной папке фильма; серии остаются в папке сезона."
         self.query_one("#download-summary", Static).update(Text(text))
 
     @on(Checkbox.Changed)
@@ -1379,7 +1387,7 @@ class FlowApp(App):
             elif action == "storage-refresh":
                 self.storage_refresh()
             elif action == "watch":
-                self.watch()
+                self.query_one("#watch-browser", WatchBrowser).load_folder("", True)
             elif action == "watch-stop":
                 from .services import stop_service
 
@@ -1567,6 +1575,7 @@ class FlowApp(App):
 
     def folder_options(self):
         options = config()
+        options["movie_folders"] = self.query_one("#movie-folders", Checkbox).value
         for key in ("series", "season"):
             value = self.query_one("#" + key, Input).value.strip()
             if value:
@@ -2039,6 +2048,7 @@ class FlowApp(App):
                 "audio_language": self.query_one("#audio-language", Input).value,
                 "subtitles": self.query_one("#subtitles", Input).value,
                 "delete_original": self.query_one("#delete-original", Checkbox).value,
+                "movie_folders": self.query_one("#movie-folders", Checkbox).value,
                 "volume": planned_volume(dest),
             }
             if self.query_one("#variants-enabled", Checkbox).value:
@@ -2116,7 +2126,7 @@ class FlowApp(App):
                 )
                 added += 1
                 active.add((r["kind"], source, target))
-            save_config({"destination": dest})
+            save_config({"destination": dest, "movie_folders": opts["movie_folders"]})
             self.start_worker()
             self.query_one("#tabs", TabbedContent).active = "queue"
             self.refresh_queue()
@@ -2191,6 +2201,8 @@ class FlowApp(App):
             self.query_one("#destination", Input).value = str(c["destination"])
             self.query_one("#library-path", Input).value = str(c["watch_root"])
             self.query_one("#library-summary", Static).update(Text(destination_label(c["watch_root"])))
+            self.query_one("#movie-folders", Checkbox).value = c["movie_folders"]
+            self.query_one("#watch-browser", WatchBrowser).loaded = False
             from .services import configure_autostart
 
             configure_autostart(c["autostart"])
@@ -2302,6 +2314,7 @@ class FlowApp(App):
             self.query_one("#library-summary", Static).update(Text(destination_label(path)))
             self.query_one("#setting-watch_root", Input).value = path
             save_config({"watch_root": path})
+            self.query_one("#watch-browser", WatchBrowser).load_folder("")
 
     @work(thread=True)
     def import_files(self):

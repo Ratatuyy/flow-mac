@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import hmac
 import json
 import mimetypes
@@ -75,10 +76,14 @@ def watch_positions(root, path=None, position=None):
             libraries = {root: json.loads(old[0]) if old else {}}
         values = libraries.setdefault(root, {})
         if path is not None:
+            if not isinstance(position, (int, float)) or not math.isfinite(position) or not 0 <= position <= 1e7:
+                raise FlowError("Неверная позиция просмотра")
             values.pop(path, None)
             values[path] = position
             while len(values) > 2000:
                 values.pop(next(iter(values)))
+        if path is None and row:
+            return dict(values)
         c.execute(
             "INSERT OR REPLACE INTO settings VALUES('watch_positions_v2',?)",
             (json.dumps(libraries, ensure_ascii=False),),
@@ -167,6 +172,36 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/":
                 self.reply(200, Path(__file__).with_name("watch.html").read_bytes(), "text/html; charset=utf-8")
+            elif parsed.path in ('/player', '/watch.js'):
+                name = 'player.html' if parsed.path == '/player' else 'watch.js'
+                self.reply(200, Path(__file__).with_name(name).read_bytes(),
+                           'text/html; charset=utf-8' if name.endswith('.html') else 'text/javascript; charset=utf-8')
+            elif parsed.path == '/api/positions':
+                self.reply(200, {'positions': watch_positions(config()['watch_root']),
+                                 'show_progress': config()['watch_show_progress']})
+            elif parsed.path == '/api/info':
+                rel = safe_relative(q.get('path', [''])[0])
+                if not rel:
+                    raise FlowError('Выберите файл')
+                root = config()['watch_root']
+                location = join(root, rel)
+                actual = METADATA.get(('stat', location), lambda: stat_file(location))
+                if not actual or actual.get('IsDir'):
+                    raise FlowError('Видео не найдено')
+                from .watch_catalog import cached, remember
+                info = cached(location, actual['Size'])
+                if not info:
+                    url = f'http://127.0.0.1:{self.server.server_port}/media?' + urlencode({'path': rel, 'token': token()})
+                    # A single background metadata probe cannot multiply cloud traffic.
+                    if not self.server.info_slot.acquire(blocking=False):
+                        self.reply(202, {'info': {}})
+                        return
+                    try:
+                        info = self.server.browser.describe(root, rel, url)
+                        remember(location, actual['Size'], info)
+                    finally:
+                        self.server.info_slot.release()
+                self.reply(200, {'info': info})
             elif parsed.path == "/health":
                 self.reply(200, {"app": "flow-watch", "version": __version__})
             elif parsed.path == "/api/list":
@@ -177,7 +212,8 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "root": root,
                         "path": rel,
-                        "entries": folder_entries(join(root, rel) if rel else root, refresh=q.get("refresh") == ["1"]),
+                        "entries": self.entries(root, rel, refresh=q.get("refresh") == ["1"]),
+                        "show_progress": config()["watch_show_progress"],
                         "positions": watch_positions(root),
                         "player": external_player(),
                     },
@@ -242,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if parsed.path == "/api/position":
                 key = safe_relative(str(data["path"]))
-                position = max(0, min(float(data["position"]), 1e7))
+                position = float(data["position"])
                 watch_positions(config()["watch_root"], key, position)
                 self.reply(200, {"saved": True})
             elif parsed.path == "/api/open-player":
@@ -256,7 +292,12 @@ class Handler(BaseHTTPRequestHandler):
                 url = f"http://127.0.0.1:{self.server.server_port}/media?" + urlencode(
                     {"path": rel, "token": token(), "prebuffer": "1"}
                 )
-                result = subprocess.run(player_command(player, url, rel), capture_output=True, timeout=10)
+                position = 0 if data.get('from_start') else watch_positions(config()['watch_root']).get(rel, 0)
+                if player == 'IINA' and hasattr(self.server, 'player_sync'):
+                    self.server.player_sync.open(config()['watch_root'], rel, url, position)
+                    result = subprocess.CompletedProcess([], 0)
+                else:
+                    result = subprocess.run(player_command(player, url, rel), capture_output=True, timeout=10)
                 if result.returncode:
                     self.reply(502, {"error": "Плеер не открылся. Скопируйте адрес потока и откройте его в плеере."})
                 else:
@@ -274,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     if metadata.get('codec') not in ('h264', 'hevc'):
                         raise FlowError('Для этого кодека используйте IINA или совместимый режим.')
-                    self.reply(200, {'mode': 'original', **metadata})
+                    self.reply(200, {'mode': 'direct' if metadata.get('direct') else 'original', **metadata})
                     return
                 session = self.server.browser.start(root, rel, url)
                 if session is None:
@@ -290,6 +331,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {'error': str(e)})
         except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
             self.reply(400, {"error": "Не удалось подготовить просмотр. Повторите или откройте оригинал в IINA."})
+
+    def entries(self, root, rel, refresh=False):
+        from .watch_catalog import cached
+        entries = folder_entries(join(root, rel) if rel else root, refresh=refresh)
+        return [{**f, 'Info': cached(join(root, join(rel, f['Path']) if rel else f['Path']), f.get('Size', 0))}
+                for f in entries]
 
     def original(self, rel, start):
         import math
@@ -492,6 +539,9 @@ class WatchServer(ThreadingHTTPServer):
 
         super().__init__(address, handler)
         self.browser = BrowserStreams()
+        from .player_sync import PlayerSync
+        self.player_sync = PlayerSync()
+        self.info_slot = threading.BoundedSemaphore(1)
         self.active_streams = set()
         self.original_slots = threading.BoundedSemaphore(2)
         self.last_expire = 0
@@ -504,6 +554,8 @@ class WatchServer(ThreadingHTTPServer):
     def server_close(self):
         if hasattr(self, 'browser'):
             self.browser.close()
+        if hasattr(self, 'player_sync'):
+            self.player_sync.close()
         for reader in list(getattr(self, 'active_streams', ())):
             reader.cancel()
         super().server_close()

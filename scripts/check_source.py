@@ -23,6 +23,9 @@ for name in ("README.md", "flow/help.md", "ИНСТРУКЦИЯ.md"):
 assert f"## {version} —" in (root / "CHANGELOG.md").read_text(), "Missing release changelog"
 html = (root / "flow/watch.html").read_text()
 scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S | re.I)
+scripts += [(root / "flow/watch.js").read_text()]
+player = (root / "flow/player.html").read_text()
+scripts += re.findall(r"<script\b[^>]*>(.*?)</script>", player, re.S | re.I)
 assert scripts, "No browser script found"
 with tempfile.TemporaryDirectory(prefix="flow-js-check-") as directory:
     for index, script in enumerate(scripts):

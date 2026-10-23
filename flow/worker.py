@@ -135,8 +135,25 @@ class Executor:
             on_verify=lambda: self.state("verifying"),
         )
         self.db.record(meta, dest, path.stat().st_size, hs)
+        from .variants import VIDEO_SUFFIXES
+        if path.suffix.lower() in VIDEO_SUFFIXES:
+            try:
+                from .variants import probe
+                from .watch_catalog import remember
+                remember(dest, path.stat().st_size, probe(path))
+            except (FlowError, ValueError, OSError, RuntimeError):
+                pass  # Optional display metadata cannot fail a verified transfer.
         self.db.update(self.job["id"], bytes_done=offset + path.stat().st_size, bytes_total=total, bytes_approx=0)
         return hs
+
+    def movie_target(self, target, meta):
+        from .movie_folders import grouped_target
+        # Previously queued jobs keep their exact destination on resumption.
+        prefix = self.job['dest'].rstrip('/') + ('' if self.job['dest'].endswith(':') else '/')
+        relative = target[len(prefix):] if target.startswith(prefix) else ''
+        if self.job['kind'] in ('torrent', 'upload') and '/' in relative:
+            return target  # Preserve an existing torrent/upload directory structure.
+        return grouped_target(target, self.job['options'], meta)
 
     def deliver(self, path, dest, meta):
         from .variants import VIDEO_SUFFIXES, selection, probe, encode, copy_name, fingerprint, PROFILES
@@ -329,7 +346,7 @@ class Executor:
                 return
         elif kind == "direct" and self.options.get("mode") == "stream" and remote(dest):
             name = self.options.get("name") or meta.get("title") or "download"
-            final = join(dest, safe_relative(name))
+            final = self.movie_target(join(dest, safe_relative(name)), meta)
             size, hs = engines.stream_direct(self.job["source"], final, self.guard, self.progress)
             self.db.record(meta, final, size, hs)
             self.db.update(self.job["id"], output=final)
@@ -354,7 +371,7 @@ class Executor:
                 path = engines.direct(self.job["source"], self.stage, self.options, self.guard, self.progress)
                 name = self.options.get("name") or path.name
             self.writing_stage = False
-            final = join(dest, safe_relative(name))
+            final = self.movie_target(join(dest, safe_relative(name)), meta)
             self.deliver(path, final, meta)
             delivered = self.db.get(self.job["id"])["meta"]
             self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else final))
@@ -400,7 +417,7 @@ class Executor:
             s = p.stat()
             snapshot = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
             rel = p.name if source.is_file() else str(p.relative_to(source))
-            final = join(self.job["dest"], safe_relative(rel))
+            final = self.movie_target(join(self.job["dest"], safe_relative(rel)), {"title": p.name})
             meta = {**self.job["meta"], "id": str(p), "title": p.name, "webpage_url": str(p)}
             hs = self.deliver(p, final, meta)
             from .variant_jobs import split_family
@@ -517,12 +534,12 @@ class Executor:
                 self.torrent_transfer_offset = 0
                 for f in wanted:
                     rel = safe_relative(f["name"])
-                    self.deliver(directory / rel, join(self.job["dest"], rel), {"id": tid + ":" + rel, "title": rel})
+                    self.deliver(directory / rel, self.movie_target(join(self.job["dest"], rel), {"title": rel}), {"id": tid + ":" + rel, "title": rel})
                     self.torrent_transfer_offset += f["length"]
             elif self.options.get("video_variants"):
                 for f in wanted:
                     rel = safe_relative(f["name"])
-                    self.deliver(directory / rel, join(self.job["dest"], rel), {"id": tid + ":" + rel, "title": rel})
+                    self.deliver(directory / rel, self.movie_target(join(self.job["dest"], rel), {"title": rel}), {"id": tid + ":" + rel, "title": rel})
             delivered = self.db.get(self.job["id"])["meta"]
             fallback = self.job["dest"] if remote(self.job["dest"]) else str(directory)
             self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else fallback))
