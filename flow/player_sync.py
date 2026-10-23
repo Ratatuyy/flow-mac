@@ -2,14 +2,21 @@
 import json
 import math
 import socket
+import secrets
+import re
 import subprocess
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .config import HOME
 from .safety import FlowError
 
+PLAYBACK_OPTIONS = {
+    'resume-playback': 'no', 'cache': 'yes', 'cache-secs': '300',
+    'demuxer-max-bytes': str(512 * 1024**2), 'demuxer-readahead-secs': '300',
+    'cache-pause-initial': 'yes', 'cache-pause-wait': '60', 'network-timeout': '120',
+}
 
 def iina_cli():
     for base in (Path('/Applications'), Path.home() / 'Applications'):
@@ -17,6 +24,19 @@ def iina_cli():
         if path.is_file():
             return path
     return None
+
+
+def activate_player(pid):
+    """Activate the exact IINA instance connected through our private socket."""
+    if not isinstance(pid, int) or not 0 < pid < 2**31:
+        return False
+    import sys
+    try:
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name('player_focus.py')), str(pid)],
+                                capture_output=True, timeout=5)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 class PlayerSync:
@@ -28,6 +48,9 @@ class PlayerSync:
         self.serial = 0
         self.closed = threading.Event()
         self.thread = None
+        from .db import Database
+        saved = Database().setting('watch_player_socket', 'iina.sock')
+        self.socket_path = HOME / (saved if isinstance(saved, str) and re.fullmatch(r'iina(?:-[a-f0-9]{16})?\.sock', saved) else 'iina.sock')
 
     def request(self, command):
         self.serial += 1
@@ -43,18 +66,22 @@ class PlayerSync:
                 return value.get('data')
 
     def disconnect(self):
-        if self.reader:
-            self.reader.close()
-        if self.sock:
-            self.sock.close()
+        reader, sock = self.reader, self.sock
         self.reader = self.sock = None
+        if reader:
+            try:
+                reader.close()
+            except OSError:
+                pass
+        if sock:
+            sock.close()
 
     def connect(self):
         self.disconnect()
         sock = socket.socket(socket.AF_UNIX)
         sock.settimeout(2)
         try:
-            sock.connect(str(HOME / 'iina.sock'))
+            sock.connect(str(self.socket_path))
         except OSError:
             sock.close()
             raise
@@ -95,6 +122,7 @@ class PlayerSync:
         cli = iina_cli()
         if not cli:
             raise FlowError('Установите IINA для просмотра с общей позицией.')
+        options = {**PLAYBACK_OPTIONS, 'force-media-title': PurePosixPath(rel).name}
         with self.lock:
             if not self.sock:
                 try:
@@ -102,29 +130,42 @@ class PlayerSync:
                 except OSError:
                     pass
             reused = False
+            old_socket = self.socket_path
             if self.sock:
                 try:
                     self.sample()
-                    # mpv 0.38+: playlist index precedes per-file options.
-                    self.request(['loadfile', url, 'replace', -1, {'start': str(position)}])
-                    self.request(['set_property', 'pause', False])
-                    reused = True
+                    if self.request(['get_property', 'idle-active']):
+                        # Closing an IINA window leaves a live mpv core. Raw
+                        # loadfile cannot recreate the native IINA window.
+                        self.request(['quit'])
+                        self.disconnect()
+                    else:
+                        if self.current == (root, rel, url) and self.request(['get_property', 'path']) == url:
+                            try:
+                                at = self.request(['get_property', 'time-pos'])
+                            except FlowError:
+                                at = None
+                            if not (position == 0 and isinstance(at, (int, float)) and at > 3):
+                                # Clicking again during initial buffering must
+                                # focus the same movie without discarding its reserve.
+                                self.request(['set_property', 'pause', False])
+                                self.focus()
+                                return
+                        self.request(['loadfile', url, 'replace', -1, {**options, 'start': str(position)}])
+                        self.request(['set_property', 'pause', False])
+                        reused = True
                 except (OSError, ValueError, FlowError):
                     self.disconnect()
             if not reused:
-                # HOME is mode 0700; the socket grants access only to this user.
-                sockpath = HOME / 'iina.sock'
-                sockpath.unlink(missing_ok=True)
-                args = [str(cli), '--no-stdin', '--mpv-input-ipc-server=' + str(sockpath),
-                        '--mpv-start=' + str(position), '--mpv-resume-playback=no',
-                        '--mpv-cache=yes', '--mpv-cache-secs=180',
-                        '--mpv-demuxer-max-bytes=' + str(512 * 1024**2),
-                        '--mpv-demuxer-readahead-secs=180', '--mpv-cache-pause-wait=30',
-                        '--mpv-network-timeout=60', url]
+                # A fresh private socket cannot attach to a closing/old core.
+                self.socket_path = HOME / ('iina-' + secrets.token_hex(8) + '.sock')
+                args = [str(cli), '--no-stdin', '--mpv-input-ipc-server=' + str(self.socket_path),
+                        '--mpv-start=' + str(position),
+                        *['--mpv-' + k + '=' + v for k, v in options.items()], url]
                 result = subprocess.run(args, capture_output=True, timeout=10)
                 if result.returncode:
                     raise FlowError('Не удалось открыть IINA.')
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + 20
                 while time.monotonic() < deadline:
                     try:
                         self.connect()
@@ -133,12 +174,36 @@ class PlayerSync:
                         time.sleep(.1)
                 else:
                     raise FlowError('IINA открылась, но сохранение позиции не подключилось. Повторите открытие.')
+                # IPC can become ready before IINA has delivered its initial
+                # URL. A live, empty core is not a successful movie opening.
+                deadline = time.monotonic() + 2
+                loaded = False
+                while time.monotonic() < deadline:
+                    try:
+                        loaded = self.request(['get_property', 'path']) == url
+                    except FlowError:
+                        loaded = False
+                    if loaded:
+                        break
+                    time.sleep(.1)
+                if not loaded:
+                    self.request(['loadfile', url, 'replace', -1, {**options, 'start': str(position)}])
+                    self.request(['set_property', 'pause', False])
+                from .db import Database
+                Database().set_setting('watch_player_socket', self.socket_path.name)
+                if old_socket != self.socket_path:
+                    old_socket.unlink(missing_ok=True)
             self.current = (root, rel, url)
             if self.thread is None:
                 self.thread = threading.Thread(target=self.poll, daemon=True)
                 self.thread.start()
-            # Bring the reused player forward without opening another video.
-            subprocess.run(['/usr/bin/open', '-a', 'IINA'], capture_output=True, timeout=5)
+            self.focus()
+
+    def focus(self):
+        try:
+            activate_player(self.request(['get_property', 'pid']))
+        except (OSError, ValueError, FlowError):
+            pass  # Never activate an unrelated IINA instance as a fallback.
 
     def handoff_to_browser(self, root, rel):
         """Pause only our matching movie and stop publishing its old position."""

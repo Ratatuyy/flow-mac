@@ -24,12 +24,13 @@ def test_drive_ranges_exact_offset_retries_and_never_returns_partial(monkeypatch
     calls = []
     def handler(request):
         calls.append(request.headers['Range'])
-        return httpx.Response(206, headers={'Content-Range': 'bytes 10-19/100'},
-                              content=b'0123456789' if len(calls) > 1 else b'short')
+        offset = 10 if len(calls) == 1 else 15
+        return httpx.Response(206, headers={'Content-Range': f'bytes {offset}-19/100'},
+                              content=b'01234' if len(calls) == 1 else b'56789')
     source = reader(monkeypatch, handler)
     try:
         assert source.read(10, 10, threading.Event()) == b'0123456789'
-        assert calls == ['bytes=10-19'] * 2
+        assert calls == ['bytes=10-19', 'bytes=15-19']
     finally:
         source.close()
 
@@ -122,3 +123,75 @@ def test_remux_failure_is_not_reported_as_success():
     from flow.remux import RemuxStream
     with pytest.raises(FlowError, match='упаковать'):
         b''.join(RemuxStream([sys.executable, '-c', 'raise SystemExit(2)']))
+
+
+
+def test_range_recovers_more_than_three_network_failures_and_transient_403(monkeypatch):
+    calls = []
+    def handler(request):
+        calls.append(request.headers['Range'])
+        if len(calls) <= 4:
+            raise httpx.ReadTimeout('synthetic private request')
+        if len(calls) == 5:
+            return httpx.Response(403, json={'error': {'errors': [{'reason': 'userRateLimitExceeded'}]}})
+        return httpx.Response(206, headers={'Content-Range': 'bytes 10-19/100'}, content=b'0123456789')
+    class NoDelay:
+        def is_set(self): return False
+        def wait(self, seconds): return False
+    source = reader(monkeypatch, handler)
+    try:
+        assert source.read(10, 10, NoDelay()) == b'0123456789'
+        assert len(calls) == 6
+    finally:
+        source.close()
+
+
+def test_quota_denial_does_not_retry_or_expose_google_body(monkeypatch):
+    calls = []
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(403, json={'error': {'errors': [{'reason': 'downloadQuotaExceeded'}],
+                                                  'message': 'private example'}})
+    source = reader(monkeypatch, handler)
+    try:
+        with pytest.raises(FlowError, match='квоту') as error:
+            source.read(10, 10, threading.Event())
+        assert 'private example' not in str(error.value) and len(calls) == 1
+    finally:
+        source.close()
+
+
+def test_interrupted_range_continues_after_last_verified_byte(monkeypatch):
+    data = bytes(range(251)) * 400
+    calls = []
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield data[:65536]
+            raise httpx.ReadError('synthetic interruption')
+    def handler(request):
+        calls.append(request.headers['Range'])
+        start = 0 if len(calls) == 1 else 65536
+        kwargs = {'stream': Interrupted()} if len(calls) == 1 else {'content': data[start:]}
+        return httpx.Response(206, headers={'Content-Range': f'bytes {start}-{len(data)-1}/{len(data)}'}, **kwargs)
+    source = reader(monkeypatch, handler, len(data))
+    try:
+        assert source.read(0, len(data), threading.Event()) == data
+        assert calls == [f'bytes=0-{len(data)-1}', f'bytes=65536-{len(data)-1}']
+    finally:
+        source.close()
+
+
+def test_large_stream_uses_bounded_continuous_windows(monkeypatch):
+    monkeypatch.setattr(d, 'WINDOW', 10)
+    data = bytes(range(25))
+    calls = []
+    def handler(request):
+        value = request.headers['Range'];calls.append(value)
+        start, end = map(int, value.removeprefix('bytes=').split('-'))
+        return httpx.Response(206, headers={'Content-Range': f'bytes {start}-{end}/25'}, content=data[start:end+1])
+    source = reader(monkeypatch, handler, 25)
+    try:
+        assert b''.join(source.iter_range(0, 25, threading.Event())) == data
+        assert calls == ['bytes=0-9', 'bytes=10-19', 'bytes=20-24']
+    finally:
+        source.close()

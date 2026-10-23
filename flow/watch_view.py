@@ -6,9 +6,9 @@ import webbrowser
 import httpx
 from rich.text import Text
 from textual import on, work
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Input, Static
+from textual.widgets import Button, DataTable, Input, Static, ProgressBar
 
 from .config import config, pretty_bytes
 from .safety import FlowError, join
@@ -24,7 +24,7 @@ class WatchActions(ModalScreen):
 
     def compose(self):
         rel = self.entry['rel']
-        with Vertical(id='dialog'):
+        with VerticalScroll(id='dialog'):
             yield Static(Text(self.entry['Name'], style='bold'))
             yield Static(Text(file_label(self.entry, self.entry.get('Info'),
                                         self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
@@ -33,18 +33,107 @@ class WatchActions(ModalScreen):
                 yield Button('В IINA', id='play-iina', variant='primary')
                 yield Button('В браузере', id='play-web')
             with Horizontal(classes='buttons'):
+                yield Button('Подготовить без остановок', id='prepare-video')
+            with Horizontal(classes='buttons'):
                 yield Button('Сначала в IINA', id='start-iina')
                 yield Button('Сначала в браузере', id='start-web')
-                yield Button('Закрыть', id='watch-dismiss')
+            yield Button('Закрыть', id='watch-dismiss')
 
     @on(Button.Pressed)
     def pressed(self, event):
         event.stop()
         action = event.button.id
         self.dismiss()
-        if action != 'watch-dismiss':
+        if action == 'prepare-video':
+            self.browser.app.push_screen(WatchPreparation(self.browser, self.entry))
+        elif action != 'watch-dismiss':
             self.browser.open_video(self.entry['rel'], web=action.endswith('web'),
                                     from_start=action.startswith('start'))
+
+
+class WatchPreparation(ModalScreen):
+    BINDINGS = [('escape', 'dismiss', 'В фоне')]
+
+    def __init__(self, browser, entry):
+        super().__init__()
+        self.browser, self.entry = browser, entry
+        self.started = False
+
+    def compose(self):
+        with VerticalScroll(id='dialog'):
+            yield Static(Text(self.entry['Name'], style='bold'))
+            yield Static('Подготовка на Mac без изменения качества. После проверки можно смотреть без зависимости от сети.', classes='muted')
+            yield ProgressBar(total=100, show_eta=False, id='prepare-progress')
+            yield Static('Начинаем подготовку…', id='prepare-status')
+            yield Static('Кэш ограничен 30 ГБ, старые копии удаляются автоматически. Закрытие этого окна оставляет подготовку в фоне.', classes='muted')
+            with Horizontal(classes='buttons'):
+                yield Button('В IINA', id='prepared-open', variant='primary', disabled=True)
+                yield Button('Приостановить', id='prepare-toggle')
+                yield Button('В фоне', id='prepare-hide')
+
+    def on_mount(self):
+        self.begin()
+        self.set_interval(2, self.refresh_status)
+
+    @work(thread=True, group='prepare-command', exclusive=True)
+    def begin(self, cancel=False):
+        try:
+            self.browser.request('/api/prepare', body={'path': self.entry['rel'], 'cancel': cancel})
+            self.started = True
+            data = self.browser.request('/api/prepare-status', path=self.entry['rel'])
+            self.app.call_from_thread(self.show_status, data)
+        except Exception as error:
+            self.app.call_from_thread(self.show_error, str(error))
+
+    def show_error(self, error):
+        if self.is_mounted:
+            self.query_one('#prepare-status', Static).update(Text(error))
+            self.query_one('#prepare-toggle', Button).label = 'Повторить'
+
+    @work(thread=True, group='prepare-status', exclusive=True)
+    def refresh_status(self):
+        if not self.started or not self.is_mounted:
+            return
+        try:
+            data = self.browser.request('/api/prepare-status', path=self.entry['rel'])
+            self.app.call_from_thread(self.show_status, data)
+        except Exception as error:
+            self.app.call_from_thread(self.show_error, str(error))
+
+    def show_status(self, data):
+        if not self.is_mounted:
+            return
+        from .queue_view import remaining_label
+        state = data['state']
+        received, total = data['received'], data['total']
+        self.query_one('#prepare-progress', ProgressBar).update(progress=100 * received / max(1, total))
+        summary = pretty_bytes(received) + ' / ' + pretty_bytes(total)
+        if state == 'ready':
+            summary = 'Готово · проверка пройдена · качество исходного файла сохранено'
+        elif state == 'verifying':
+            summary += ' · проверяем контрольную сумму'
+        elif state == 'preparing':
+            summary += ' · ' + pretty_bytes(data.get('speed', 0)) + '/с'
+            if data.get('eta') is not None:
+                summary += ' · осталось ≈ ' + remaining_label(data['eta'])
+        else:
+            summary += ' · ' + data.get('error', 'Приостановлено. Можно продолжить.')
+        self.query_one('#prepare-status', Static).update(Text(summary))
+        self.query_one('#prepared-open', Button).disabled = state != 'ready'
+        button = self.query_one('#prepare-toggle', Button)
+        button.disabled = state == 'ready'
+        button.label = 'Приостановить' if state in ('preparing', 'verifying') else 'Продолжить'
+
+    @on(Button.Pressed)
+    def pressed(self, event):
+        event.stop()
+        if event.button.id == 'prepared-open':
+            self.dismiss()
+            self.browser.open_video(self.entry['rel'])
+        elif event.button.id == 'prepare-toggle':
+            self.begin(cancel=str(event.button.label) == 'Приостановить')
+        else:
+            self.dismiss()
 
 
 class WatchBrowser(Vertical):
@@ -57,6 +146,7 @@ class WatchBrowser(Vertical):
         self.generation = 0
         self.loaded = False
         self.layout_key = None
+        self.opening = False
 
     def compose(self):
         with Horizontal(classes='buttons'):
@@ -205,8 +295,8 @@ class WatchBrowser(Vertical):
         playable = item and not item['IsDir'] and PurePosixPath(item['Name']).suffix.lower() in {
             '.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi', '.ts', '.mpeg', '.mpg', '.m2ts', '.mp3', '.m4a', '.flac', '.opus'}
         for name in ('watch-iina', 'watch-web'):
-            self.query_one('#' + name, Button).disabled = not playable
-        self.query_one('#watch-open', Button).disabled = not (item and (item['IsDir'] or playable))
+            self.query_one('#' + name, Button).disabled = self.opening or not playable
+        self.query_one('#watch-open', Button).disabled = self.opening or not (item and (item['IsDir'] or playable))
 
     @on(DataTable.RowHighlighted, '#watch-files')
     def highlighted(self):
@@ -252,6 +342,8 @@ class WatchBrowser(Vertical):
 
     @work(thread=True)
     def open_video(self, rel, web=False, from_start=False):
+        if not self.app.call_from_thread(self.begin_open, web):
+            return
         try:
             from .watch import address, start, token
             start(open_browser=False)
@@ -265,6 +357,21 @@ class WatchBrowser(Vertical):
                                       'Открыто в браузере' if web else 'Открыто в IINA · позиция сохраняется')
         except Exception as error:
             self.app.call_from_thread(self.app.notify, str(error), severity='error')
+        finally:
+            self.app.call_from_thread(self.end_open)
+
+    def begin_open(self, web):
+        if self.opening:
+            return False
+        self.opening = True
+        self.update_buttons()
+        self.app.notify('Открываем браузер…' if web else 'Открываем IINA. Перед просмотром подготавливается запас видео.', timeout=8)
+        return True
+
+    def end_open(self):
+        self.opening = False
+        if self.is_mounted:
+            self.update_buttons()
 
     def refresh_positions(self):
         if not self.loaded or not self.is_mounted:

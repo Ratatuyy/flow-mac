@@ -139,7 +139,7 @@ class BufferedCloudStream:
 class ParallelCloudStream:
     """Fetch bounded ranges concurrently; publish exact bytes in source order."""
 
-    def __init__(self, command, count, *, prefill=1024**2, chunk=4 * 1024**2, workers=4, fetch=None, lookahead=None):
+    def __init__(self, command, count, *, prefill=1024**2, chunk=4 * 1024**2, workers=4, fetch=None, lookahead=None, cancelled=None):
         self.command, self.count = command, count
         self.chunk, self.workers = chunk, workers
         self.lookahead = max(workers, min(64, lookahead or workers))
@@ -148,6 +148,7 @@ class ParallelCloudStream:
         self.lock = threading.RLock()
         self.processes = set()
         self.fetch = fetch
+        self.cancelled = cancelled
 
     def cancel(self):
         self.stop.set()
@@ -196,6 +197,17 @@ class ParallelCloudStream:
                 process.stderr.close()
         raise FlowError(detail or "Не удалось получить полный фрагмент из облака")
 
+    def _result(self, future):
+        while True:
+            if self.stop.is_set() or (self.cancelled and self.cancelled()):
+                self.cancel()
+                raise FlowError('Просмотр завершён')
+            try:
+                return future.result(timeout=.2)
+            except TimeoutError:
+                if future.done():
+                    return future.result()  # Propagate a timeout raised by the fetch itself.
+
     def __iter__(self):
         from concurrent.futures import ThreadPoolExecutor
 
@@ -220,13 +232,13 @@ class ParallelCloudStream:
             # IINA gets a real initial reserve; no disk cache is created.
             ready = 0
             for length, future in pending:
-                future.result()
+                self._result(future)
                 ready += length
                 if ready >= self.prefill:
                     break
             del future
             while pending:
-                data = pending.pop(0)[1].result()
+                data = self._result(pending.pop(0)[1])
                 # Keep workers busy even when an early range stalls or the
                 # player applies backpressure. Results remain strictly ordered.
                 while next_offset < self.count and len(pending) < self.lookahead:

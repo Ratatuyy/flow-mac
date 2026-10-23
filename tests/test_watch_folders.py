@@ -323,3 +323,94 @@ async def test_watch_footer_and_menu_fit_compact_terminal(monkeypatch, size):
         await pilot.pause(.2)
         assert isinstance(app.screen, WatchTools)
         assert app.screen.query_one('#tools-close').region.bottom < size[1]
+
+
+async def test_repeated_iina_click_does_not_launch_a_second_open(monkeypatch):
+    from flow.ui import FlowApp
+    from flow.watch_view import WatchBrowser
+    from textual.widgets import Button
+    save_config({'watch_root': 'cloud:'})
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    monkeypatch.setattr('flow.watch.start', lambda **kw: None)
+    monkeypatch.setattr(FlowApp, 'start_worker', lambda self: None)
+    entered, release = threading.Event(), threading.Event()
+    opens = []
+    def request(self, route, **kw):
+        if route == '/api/open-player':
+            opens.append(kw['body']['path'])
+            entered.set()
+            assert release.wait(5)
+            return {'opened': 'IINA'}
+        return {'root': 'cloud:', 'path': '', 'positions': {}, 'entries': [
+            {'Name': 'Own.mp4', 'Path': 'Own.mp4', 'Size': 100, 'IsDir': False, 'Info': {'duration': 100}}]}
+    monkeypatch.setattr(WatchBrowser, 'request', request)
+    app = FlowApp()
+    try:
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.query_one('#tabs', TabbedContent).active = 'library'
+            await pilot.pause(.3)
+            view = app.query_one(WatchBrowser)
+            view.open_video('Own.mp4')
+            await pilot.pause(.2)
+            assert entered.is_set()
+            view.open_video('Own.mp4')
+            await pilot.pause(.2)
+            assert opens == ['Own.mp4']
+            assert view.query_one('#watch-iina', Button).disabled
+            release.set()
+            await pilot.pause(.2)
+            assert not view.opening and not view.query_one('#watch-iina', Button).disabled
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize('size', [(100, 36), (64, 24)])
+async def test_preparation_dialog_tracks_real_status_and_keeps_quality_choice(monkeypatch, size):
+    from flow.ui import FlowApp
+    from flow.watch_view import WatchBrowser, WatchActions, WatchPreparation
+    from textual.widgets import Button, Static, ProgressBar
+    save_config({'watch_root': 'cloud:'})
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    monkeypatch.setattr('flow.watch.start', lambda **kw: None)
+    monkeypatch.setattr(FlowApp, 'start_worker', lambda self: None)
+    entry = {'Name': '[4K] Own.mp4', 'Path': '[4K] Own.mp4', 'Size': 100,
+             'IsDir': False, 'Info': {'duration': 100}, 'rel': '[4K] Own.mp4'}
+    status = {'state': 'preparing', 'received': 50, 'total': 100, 'speed': 10, 'eta': 5}
+    commands = []
+    def request(self, route, **kw):
+        if route == '/api/prepare':
+            commands.append(kw['body'])
+            return status
+        if route == '/api/prepare-status':
+            return dict(status)
+        return {'root': 'cloud:', 'path': '', 'positions': {}, 'entries': [entry]}
+    monkeypatch.setattr(WatchBrowser, 'request', request)
+    opened = []
+    monkeypatch.setattr(WatchBrowser, 'open_video', lambda self, rel, **kw: opened.append(rel))
+    app = FlowApp()
+    async with app.run_test(size=size) as pilot:
+        app.query_one('#tabs', TabbedContent).active = 'library'
+        await pilot.pause(.2)
+        view = app.query_one(WatchBrowser)
+        app.push_screen(WatchActions(view, entry))
+        await pilot.pause(.1)
+        app.screen.query_one('#prepare-video', Button).press()
+        await pilot.pause(.3)
+        assert isinstance(app.screen, WatchPreparation)
+        modal = app.screen
+        assert commands == [{'path': entry['rel'], 'cancel': False}]
+        assert modal.query_one('#prepare-progress', ProgressBar).progress == 50
+        assert modal.query_one('#prepared-open', Button).disabled
+        assert 'осталось' in str(modal.query_one('#prepare-status', Static).content)
+        modal.query_one('#prepare-toggle', Button).press()
+        await pilot.pause(.2)
+        assert commands[-1]['cancel'] is True
+        status.update(state='ready', received=100)
+        modal.refresh_status()
+        await pilot.pause(.2)
+        assert not modal.query_one('#prepared-open', Button).disabled
+        assert 'проверка пройдена' in str(modal.query_one('#prepare-status', Static).content)
+        assert modal.query_one('#prepare-hide', Button).region.bottom <= modal.query_one('#dialog').region.bottom
+        modal.query_one('#prepared-open', Button).press()
+        await pilot.pause(.1)
+        assert opened == [entry['rel']]

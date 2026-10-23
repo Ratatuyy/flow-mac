@@ -108,3 +108,7 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 #watch-tools-dialog VerticalScroll { height: auto; max-height: 65vh; }
 #watch-tools-dialog Button { width: auto; max-width: 100%; }
 #tools-results { height: 10; }
+
+WatchActions #dialog, WatchPreparation #dialog { padding: 1 2; }
+WatchActions .buttons, WatchPreparation .buttons { height: 3; min-height: 3; margin: 0; }
+WatchPreparation ProgressBar { margin: 1 0; height: 1; }

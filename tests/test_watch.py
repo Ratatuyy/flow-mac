@@ -250,3 +250,85 @@ def test_browser_stream_routes_auth_playlist_stop_and_invalid_segment(tmp_path, 
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_native_drive_http_range_stream_uses_exact_bytes_and_closes_client(monkeypatch):
+    from flow.watch import WatchServer
+    from flow.drive_stream import DriveRanges
+    from flow import drive_stream
+    payload = bytes(range(251)) * 9000
+    closed, calls = [], []
+    class Drive:
+        def __init__(self, *args):
+            self.token = 'synthetic'
+            def respond(request):
+                calls.append(request.headers['Range'])
+                first, last = map(int, request.headers['Range'].removeprefix('bytes=').split('-'))
+                return httpx.Response(206, headers={'Content-Range': f'bytes {first}-{last}/{len(payload)}'},
+                                      content=payload[first:last+1])
+            self.client = httpx.Client(transport=httpx.MockTransport(respond))
+        def close(self):
+            closed.append(True);self.client.close()
+    monkeypatch.setattr(drive_stream, 'Drive', Drive)
+    monkeypatch.setattr(drive_stream, 'drive_ranges', lambda path, info: DriveRanges(path, info, {}))
+    monkeypatch.setattr('flow.watch.stat_file', lambda path: {'Size': len(payload), 'ID': 'synthetic', 'IsDir': False})
+    save_config({'watch_root': 'cloud:'})
+    server = WatchServer(('127.0.0.1', 0))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with httpx.Client(trust_env=False) as client:
+            response = client.get(f'http://127.0.0.1:{server.server_port}/media',
+                                  params={'path': 'own.mp4', 'token': token()},
+                                  headers={'Range': 'bytes=123-2000000'})
+            assert response.status_code == 206 and response.content == payload[123:2000001]
+            assert sorted(calls) == sorted(['bytes=123-1048698', 'bytes=1048699-2000000'])
+    finally:
+        server.shutdown();server.server_close()
+    assert closed
+
+
+def test_verified_prepared_ranges_need_no_cloud_even_after_metadata_expiry(tmp_path, monkeypatch):
+    from flow.watch import WatchServer, METADATA
+    from flow.watch_cache import WatchCache, identity
+    from types import SimpleNamespace
+    import hashlib
+    payload = b'original-4k-packets' * 50
+    info = {'Size': len(payload), 'ID': 'synthetic', 'ModTime': 'one'}
+    path = 'cloud:Films/own.mp4'
+    cache = WatchCache(tmp_path / 'prepared', reserve=0)
+    class Source:
+        url = 'https://www.googleapis.com/drive/v3/files/synthetic'
+        drive = SimpleNamespace(request=lambda *a, **kw: httpx.Response(200,
+                json={'size': str(len(payload)), 'md5Checksum': hashlib.md5(payload).hexdigest()},
+                request=httpx.Request('GET', 'https://www.googleapis.com')))
+        def iter_range(self, start, length, stop):
+            yield payload[start:start + length]
+        def close(self):
+            pass
+    cache.prepare(path, info, Source)
+    for job in cache.jobs.values():
+        job['thread'].join(5)
+    key = identity(path, info)
+    assert cache.snapshot(path, key)
+    assert cache.snapshot('cloud:Films/another.mp4', key) is None
+    save_config({'watch_root': 'cloud:'})
+    server = WatchServer(('127.0.0.1', 0))
+    server.prepared = cache
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr('flow.watch.stat_file', lambda *a: pytest.fail('Cloud unavailable'))
+    params = {'token': token(), 'path': 'Films/own.mp4', 'prepared': key}
+    base = f'http://127.0.0.1:{server.server_port}'
+    METADATA.values.clear()
+    try:
+        with httpx.Client(trust_env=False) as client:
+            for range_header, expected in [('bytes=123-456', payload[123:457]),
+                                           ('bytes=-17', payload[-17:]),
+                                           ('bytes=0-', payload)]:
+                response = client.get(base + '/media', params=params, headers={'Range': range_header})
+                assert response.status_code == 206 and response.content == expected
+            response = client.head(base + '/media', params=params)
+            assert response.status_code == 200 and int(response.headers['Content-Length']) == len(payload)
+            response = client.get(base + '/media', params=params, headers={'Range': 'bytes=99999-'})
+            assert response.status_code == 416
+    finally:
+        server.shutdown();server.server_close()

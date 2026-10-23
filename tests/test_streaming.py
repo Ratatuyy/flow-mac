@@ -189,3 +189,20 @@ def test_parallel_cloud_ranges_order_retry_and_cancel(tmp_path):
     next(iterator)
     iterator.close()
     assert stream.stop.is_set() and not stream.processes
+
+
+
+def test_disconnected_player_cancels_before_first_cloud_range():
+    from flow.streaming import ParallelCloudStream
+    calls = []
+    def fetch(offset, length, stop):
+        assert stop.wait(2)
+        return b'x' * length
+    def disconnected():
+        calls.append(1)
+        return len(calls) > 1
+    stream = ParallelCloudStream(None, 100, chunk=10, workers=2, prefill=20,
+                                 fetch=fetch, cancelled=disconnected)
+    with pytest.raises(FlowError, match='завершён'):
+        b''.join(stream)
+    assert stream.stop.is_set()

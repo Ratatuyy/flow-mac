@@ -204,6 +204,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {'info': info})
             elif parsed.path == "/health":
                 self.reply(200, {"app": "flow-watch", "version": __version__})
+            elif parsed.path == '/api/prepare-status':
+                rel = safe_relative(q.get('path', [''])[0])
+                if not rel:
+                    raise FlowError('Выберите видео')
+                path = join(config()['watch_root'], rel)
+                info = METADATA.get(('stat', path), lambda: stat_file(path))
+                if not info or info.get('IsDir'):
+                    raise FlowError('Видео не найдено')
+                self.reply(200, self.server.prepared.status(path, info))
             elif parsed.path == "/api/list":
                 rel = safe_relative(q.get("path", [""])[0])
                 root = config()["watch_root"]
@@ -220,7 +229,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif parsed.path == "/media":
                 self.media(
-                    safe_relative(q.get("path", [""])[0]), prefill=(16 if q.get("prebuffer") == ["1"] else 1) * 1024**2
+                    safe_relative(q.get("path", [""])[0]), prefill=(16 if q.get("prebuffer") == ["1"] else 1) * 1024**2,
+                    prepared_key=q.get('prepared', [''])[0]
                 )
             elif parsed.path == '/browser-original':
                 self.original(safe_relative(q.get('path', [''])[0]), float(q.get('start', ['0'])[0]))
@@ -256,7 +266,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.streaming_started:
                 self.close_connection = True
             else:
-                self.reply(503 if problem["code"] == "rate_limit" else 502, problem)
+                try:
+                    self.reply(503 if problem["code"] == "rate_limit" else 502, problem)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # The player may close while the cloud request retries.
 
     def do_POST(self):
         auth = self.authorized()
@@ -281,6 +294,20 @@ class Handler(BaseHTTPRequestHandler):
                 position = float(data["position"])
                 watch_positions(config()["watch_root"], key, position)
                 self.reply(200, {"saved": True})
+            elif parsed.path == '/api/prepare':
+                rel = safe_relative(str(data['path']))
+                if not rel:
+                    raise FlowError('Выберите видео')
+                path = join(config()['watch_root'], rel)
+                info = METADATA.get(('stat', path), lambda: stat_file(path))
+                if not info or info.get('IsDir') or info.get('Size', 0) <= 0:
+                    raise FlowError('Видео не найдено')
+                if data.get('cancel'):
+                    self.server.prepared.cancel(path, info)
+                    self.reply(200, self.server.prepared.status(path, info))
+                else:
+                    from .drive_stream import drive_ranges
+                    self.reply(200, self.server.prepared.prepare(path, info, lambda: drive_ranges(path, info)))
             elif parsed.path == "/api/open-player":
                 rel = safe_relative(str(data["path"]))
                 if not rel:
@@ -292,6 +319,12 @@ class Handler(BaseHTTPRequestHandler):
                 url = f"http://127.0.0.1:{self.server.server_port}/media?" + urlencode(
                     {"path": rel, "token": token(), "prebuffer": "1"}
                 )
+                if hasattr(self.server, 'prepared'):
+                    path = join(config()['watch_root'], rel)
+                    info = METADATA.get(('stat', path), lambda: stat_file(path))
+                    if info and self.server.prepared.ready(path, info):
+                        from .watch_cache import identity
+                        url += '&prepared=' + identity(path, info)
                 position = 0 if data.get('from_start') else watch_positions(config()['watch_root']).get(rel, 0)
                 if player == 'IINA' and hasattr(self.server, 'player_sync'):
                     self.server.player_sync.open(config()['watch_root'], rel, url, position)
@@ -386,11 +419,15 @@ class Handler(BaseHTTPRequestHandler):
             self.server.active_streams.discard(reader)
             self.server.original_slots.release()
 
-    def media(self, rel, *, prefill=1024**2):
+    def media(self, rel, *, prefill=1024**2, prepared_key=''):
         if not rel:
             raise FlowError("Выберите файл")
         path = join(config()["watch_root"], rel)
-        info = METADATA.get(("stat", path), lambda: stat_file(path))
+        prepared = getattr(self.server, 'prepared', None)
+        snapshot = prepared.snapshot(path, prepared_key) if prepared and prepared_key else None
+        if prepared_key and not snapshot:
+            raise FlowError('Подготовленная копия больше недоступна. Повторите открытие или подготовку.')
+        info = snapshot[1] if snapshot else METADATA.get(("stat", path), lambda: stat_file(path))
         if not info or info.get("IsDir"):
             problem = {
                 "code": "not_found",
@@ -439,6 +476,22 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "HEAD":
             headers()
             return
+        prepared = getattr(self.server, 'prepared', None)
+        local = prepared.ready(path, info) if prepared else None
+        if local:
+            from .watch_cache import identity
+            prepared.pinned = identity(path, info)
+            with local.open('rb') as media:
+                media.seek(start)
+                headers()
+                remaining = count
+                while remaining:
+                    block = media.read(min(256 * 1024, remaining))
+                    if not block:
+                        raise FlowError('Подготовленная копия повреждена. Повторите подготовку.')
+                    self.wfile.write(block)
+                    remaining -= len(block)
+            return
         from .drive_stream import drive_ranges
         source = drive_ranges(path, info)
         if source or count >= 8 * 1024**2:
@@ -465,9 +518,23 @@ class Handler(BaseHTTPRequestHandler):
                     "30s",
                 ]
 
-            reader = ParallelCloudStream(range_command, count, prefill=prefill,
-                **({'chunk': 1024**2, 'workers': 16, 'lookahead': 64} if source else {}),
-                fetch=(lambda offset, length, stop: source.read(start + offset, length, stop)) if source else None)
+            def disconnected():
+                import select
+                import socket
+                try:
+                    ready, _, _ = select.select([self.connection], [], [], 0)
+                    return bool(ready) and not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+                except (OSError, ValueError):
+                    return True
+
+            if source:
+                # Read ahead with bounded parallel ranges; mpv also prepares
+                # a reserve measured in playback time.
+                reader = ParallelCloudStream(range_command, count, prefill=1024**2,
+                    chunk=4 * 1024**2, workers=8, lookahead=32, cancelled=disconnected,
+                    fetch=lambda offset, length, stop: source.read(start + offset, length, stop))
+            else:
+                reader = ParallelCloudStream(range_command, count, prefill=prefill, cancelled=disconnected)
             active = getattr(self.server, "active_streams", set())
             active.add(reader)
             stream = iter(reader)
@@ -548,6 +615,8 @@ class WatchServer(ThreadingHTTPServer):
         self.browser = BrowserStreams()
         from .player_sync import PlayerSync
         self.player_sync = PlayerSync()
+        from .watch_cache import WatchCache
+        self.prepared = WatchCache()
         self.info_slot = threading.BoundedSemaphore(1)
         self.active_streams = set()
         self.original_slots = threading.BoundedSemaphore(2)
@@ -563,6 +632,8 @@ class WatchServer(ThreadingHTTPServer):
             self.browser.close()
         if hasattr(self, 'player_sync'):
             self.player_sync.close()
+        if hasattr(self, 'prepared'):
+            self.prepared.close()
         for reader in list(getattr(self, 'active_streams', ())):
             reader.cancel()
         super().server_close()

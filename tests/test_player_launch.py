@@ -1,0 +1,88 @@
+"""Closed IINA windows must reopen as real windows, not invisible mpv loads."""
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from flow import player_sync as p
+from flow.db import Database
+
+
+@pytest.mark.parametrize('idle', [True, False])
+def test_idle_core_relaunches_with_private_socket_and_active_core_reuses(monkeypatch, tmp_path, idle):
+    monkeypatch.setattr(p, 'HOME', tmp_path)
+    monkeypatch.setattr(p, 'iina_cli', lambda: Path('/Applications/IINA.app/Contents/MacOS/iina-cli'))
+    calls, commands, focused = [], [], []
+    monkeypatch.setattr(p, "activate_player", lambda pid: focused.append(pid) or True)
+    monkeypatch.setattr(p.subprocess, 'run', lambda args, **kw: calls.append(args) or subprocess.CompletedProcess([], 0))
+    manager = p.PlayerSync()
+    manager.sock = object()
+    manager.thread = object()  # No real polling thread/player in tests.
+    manager.sample = lambda: None
+    def request(cmd):
+        commands.append(cmd)
+        if cmd == ['get_property', 'pid']:
+            return 12345
+        return idle if cmd == ['get_property', 'idle-active'] else None
+    manager.request = request
+    manager.disconnect = lambda: setattr(manager, 'sock', None)
+    manager.connect = lambda: setattr(manager, 'sock', object())
+    manager.open('cloud:', 'own.mp4', 'http://127.0.0.1/owned', 410)
+    if idle:
+        assert ['quit'] in commands
+        assert next(c for c in commands if c[0] == 'loadfile')[-1]['start'] == '410'
+        assert len(calls) == 1 and calls[0][0].endswith('iina-cli')
+        assert '--mpv-cache-pause-initial=yes' in calls[0]
+        assert '--mpv-start=410' in calls[0]
+        assert manager.socket_path.name != 'iina.sock'
+        assert Database().setting('watch_player_socket') == manager.socket_path.name
+        assert p.PlayerSync().socket_path == manager.socket_path
+    else:
+        assert not any(c[0] == 'quit' for c in commands)
+        load = next(c for c in commands if c[0] == 'loadfile')
+        assert load[-1]['start'] == '410' and load[-1]['cache-pause-initial'] == 'yes'
+        assert all('iina-cli' not in str(c) for c in calls)
+    assert focused == [12345]
+    assert manager.current == ('cloud:', 'own.mp4', 'http://127.0.0.1/owned')
+
+
+def test_private_socket_record_cannot_escape_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, 'HOME', tmp_path)
+    Database().set_setting('watch_player_socket', '/tmp/other-user.sock')
+    assert p.PlayerSync().socket_path == tmp_path / 'iina.sock'
+
+
+def test_repeated_open_focuses_existing_buffer_without_reloading_but_start_over_is_explicit(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, 'HOME', tmp_path)
+    monkeypatch.setattr(p, 'iina_cli', lambda: Path('/Applications/IINA.app/Contents/MacOS/iina-cli'))
+    monkeypatch.setattr(p, 'activate_player', lambda pid: True)
+    manager = p.PlayerSync()
+    manager.sock, manager.thread = object(), object()
+    manager.current = ('cloud:', 'own.mp4', 'owned-url')
+    manager.sample = lambda: None
+    commands = []
+    def request(cmd):
+        commands.append(cmd)
+        if cmd[0] == 'get_property':
+            return {'idle-active': False, 'path': 'owned-url', 'time-pos': 430, 'pid': 12345}[cmd[-1]]
+    manager.request = request
+    manager.open('cloud:', 'own.mp4', 'owned-url', 430)
+    assert not any(cmd[0] == 'loadfile' for cmd in commands)
+    manager.open('cloud:', 'own.mp4', 'owned-url', 0)
+    assert next(cmd for cmd in commands if cmd[0] == 'loadfile')[-1]['start'] == '0'
+
+
+def test_focus_helper_is_bounded_and_does_not_load_cocoa_in_server(monkeypatch):
+    calls = []
+    monkeypatch.setattr(p.subprocess, 'run', lambda args, **kw:
+                        calls.append((args, kw)) or subprocess.CompletedProcess(args, 0))
+    assert p.activate_player(12345)
+    assert calls[0][0][-2] == str(Path(p.__file__).with_name('player_focus.py'))
+    assert calls[0][0][-1] == '12345'
+    assert calls[0][1]['timeout'] == 5
+    assert not p.activate_player(-1)
+    assert len(calls) == 1
+    def timeout(*a, **kw):
+        raise subprocess.TimeoutExpired('focus', 5)
+    monkeypatch.setattr(p.subprocess, 'run', timeout)
+    assert not p.activate_player(12345)
