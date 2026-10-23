@@ -227,6 +227,7 @@ def test_encoding_cache_and_cancel_keep_original(tmp_path, monkeypatch):
 
 def test_encode_progress_uses_video_frames_even_when_mux_time_is_missing_or_stuck(tmp_path,monkeypatch):
     import flow.variants as v
+    monkeypatch.setattr(v,'tool',lambda name:name)
     info=source_info();info['streams'][0]['avg_frame_rate']='24/1';info['format']['duration']='100'
     p=tmp_path/'owned.mkv';p.write_bytes(b'owned');values=[]
     monkeypatch.setattr(v,'validate_copy',lambda *a:info)
