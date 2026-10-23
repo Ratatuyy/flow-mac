@@ -4,7 +4,7 @@ import pytest
 from textual.widgets import Static, TabbedContent
 from flow.config import config
 from flow.db import Database
-from flow.encoding_status import register_running, status, amount_label, rate_label, description
+from flow.encoding_status import register_running, status, amount_label, rate_label, description, percent_label
 from flow.history import history_window
 from flow.ui import FlowApp, Details
 from flow.queue_view import QueueTable
@@ -76,8 +76,10 @@ async def test_encoding_values_use_existing_columns_and_details(monkeypatch,tmp_
         table=app.query_one('#jobs',QueueTable);row=table.get_row(jid)
         assert len(table.columns)==(7 if width>=114 else 5)
         if width>=114:
+            assert str(row[2]).startswith('20%')
             assert '≈' in row[3].plain and row[4]=='1,00 с/с' and row[5]=='≈ 1м20с'
         else:
+            assert row[2].plain.splitlines()[0]=='20%'
             assert '1,00 с/с' in row[2].plain and '≈' in row[2].plain and row[3]=='≈ 1м20с'
         app.push_screen(Details(d.get(jid)));await pilot.pause()
         assert app.screen.phase=='encoding'
@@ -86,3 +88,29 @@ async def test_encoding_values_use_existing_columns_and_details(monkeypatch,tmp_
         assert 'с/с' in str(app.screen.query_one('#detail-current-speed',Static).render())
         assert 'МБ/с' not in str(app.screen.query_one('#detail-stats',Static).render())
         assert p.exists() and d.get(jid)['progress']==.2
+
+
+def test_growing_output_does_not_report_zero_for_a_flat_mux_timestamp(tmp_path):
+    import os
+    d,jid,p=running(tmp_path);advance(d,jid)
+    for at in range(122,161,2):d.update(jid,progress_at=at,progress=.2)
+    os.utime(p,(160,160))
+    value=status(d.get(jid),d,now=160)
+    assert value['rate']>0 and value['estimated_rate'] and value['eta']>0
+    assert value['delayed'] and not value['recent']
+    # Even delayed heartbeats are not a stop if the output is being written.
+    os.utime(p,(171,171))
+    value=status(d.get(jid),d,now=171)
+    assert value['rate']>0 and value['fresh'] and value['eta']>0
+    os.utime(p,(100,100))
+    assert status(d.get(jid),d,now=175)['rate'] is None
+
+
+def test_initial_output_has_explicit_approximate_progress_until_video_time_arrives(tmp_path):
+    import os
+    d,jid,p=running(tmp_path);register_running(d.get(jid),d)
+    os.utime(p,(110,110))
+    v=status(d.get(jid),d,now=110)
+    assert v['approximate_progress'] and v['fraction']==pytest.approx(.2)
+    assert v['rate']>0 and v['eta']>0 and v['estimated_rate']
+    assert percent_label(.003)=='0,3%'

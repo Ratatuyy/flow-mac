@@ -204,11 +204,14 @@ class Details(ModalScreen):
             graph.set_window(self.window, self.phase)
             self.history_key = key
         self.query_one("#detail-chart-note", Static).update("Линия — замеры движка. Наведение — реальный замер, время по часам Mac." if self.period == 60 else "Линия — сглаженная средняя; приглушённые точки — пики и просадки. Наведение — реальный замер, время по часам Mac.")
-        self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + (" · " + job["meta"]["active_variant"] if job["meta"].get("active_variant") else "") + f" · {int(job['progress'] * 100)}% · " + (encoding.amount_label(encoded) if encoded else byte_progress(job))))
+        self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + (" · " + job["meta"]["active_variant"] if job["meta"].get("active_variant") else "") + " · " + (("≈" if encoded["approximate_progress"] else "") + encoding.percent_label(encoded["fraction"]) if encoded else encoding.percent_label(job["progress"])) + " · " + (encoding.amount_label(encoded) if encoded else byte_progress(job))))
         current = "Сейчас: —"
         if phase == self.phase and self.phase in ("downloading", "uploading", "processing", "encoding"):
-            if 0 <= time.time() - job.get("progress_at", 0) < 8:
-                current = ("Темп: " + encoding.rate_label(encoded["rate"] if encoded else None) if self.phase == "encoding" else f"Сейчас: {pretty_bytes(job['speed'])}/с")
+            if (encoded["fresh"] if self.phase == "encoding" and encoded else 0 <= time.time() - job.get("progress_at", 0) < 8):
+                if self.phase == "encoding":
+                    current = "Темп: " + (encoding.rate_label(encoded["rate"], encoded["estimated_rate"]) if encoded else "—")
+                else:
+                    current = f"Сейчас: {pretty_bytes(job['speed'])}/с"
             else:
                 current += " · нет свежего замера"
         self.query_one("#detail-current-speed", Static).update(Text(current))
@@ -1112,7 +1115,9 @@ class FlowApp(App):
                     if selector == "#jobs":
                         encoded = encodings.get(j["id"])
                         eta = encoded["eta"] if encoded else transfer_eta(j, now)
-                        percent = int(j["progress"] * 100)
+                        fraction = encoded["fraction"] if encoded else j["progress"]
+                        percent = int(fraction * 100)
+                        percent_text = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
                         bar = "━" * (percent // 20) + "─" * (5 - percent // 20)
                         graphed = j["id"] in self.transfer_graphs.histories
                         label = queue_title(j)
@@ -1123,19 +1128,19 @@ class FlowApp(App):
                         cells = [
                             Text(label),
                             status,
-                            f"{percent}%" if compact else f"{bar} {percent}%",
+                            percent_text if compact else f"{percent_text} {bar}",
                         ]
                         fresh = time.time() - j.get("progress_at", 0) < 8
                         if not compact:
                             cells.extend(
                                 [
                                     Text((encoding.amount_label(encoded) if encoded else byte_progress(j)).replace(" ", "").replace("/", " / "), no_wrap=True),
-                                    encoding.rate_label(encoded["rate"]) if encoded else pretty_bytes(j["speed"]) + "/с" if j["speed"] and fresh else "—",
+                                    encoding.rate_label(encoded["rate"], encoded["estimated_rate"]) if encoded else pretty_bytes(j["speed"]) + "/с" if j["speed"] and fresh else "—",
                                     ("≈ " + remaining_label(eta)) if eta is not None else "—",
                                 ]
                             )
                         if compact and encoded:
-                            cells[2] = Text(f"{percent}% · {encoding.rate_label(encoded['rate'])}\n" + encoding.amount_label(encoded).replace(' ', ''), no_wrap=True)
+                            cells[2] = Text(f"{percent_text}\n{encoding.rate_label(encoded['rate'], encoded['estimated_rate'])}\n" + encoding.amount_label(encoded).replace(' ', ''), no_wrap=True)
                         elif compact and graphed:
                             cells[2] = Text(f"{percent}% · {pretty_bytes(j['speed'] if fresh else 0)}/с", no_wrap=True)
                         elif compact and j["state"] == "queued":
@@ -1144,7 +1149,7 @@ class FlowApp(App):
                         if compact and self.size.width >= 80:
                             cells.append(("≈ " + remaining_label(eta)) if eta is not None else "—")
                         cells.append(remaining_label(elapsed[j["id"]]))
-                        table.add_row(*cells, key=j["id"], height=4 if graphed else 2 if compact and encoded else 1)
+                        table.add_row(*cells, key=j["id"], height=4 if graphed else 3 if compact and encoded else 1)
                     else:
                         cells = [Text(queue_title(j)), STATES[j["state"]], Text(j["dest"])]
                         if self.size.width >= 85:

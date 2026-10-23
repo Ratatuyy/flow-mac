@@ -190,8 +190,25 @@ def encode(path, folder, info, key, guard, progress, reserve, language=''):
             guard()
             if shutil.disk_usage(folder).free < reserve:
                 raise WaitSpace('Подготовка остановлена у резерва свободного места; исходник сохранён')
+        from fractions import Fraction
+        try:
+            stream = video_stream(info)
+            fps = float(Fraction(stream.get('avg_frame_rate') or stream.get('r_frame_rate') or '0'))
+        except (ValueError, ZeroDivisionError):
+            fps = 0
+        frames_seen = False
         def line(text):
-            if text.startswith('out_time_us='):
+            nonlocal frames_seen
+            # Mux output time may be N/A or jump to a sparse subtitle cue.
+            # Video frames keep advancing independently of those timestamps.
+            if text.startswith('frame=') and fps > 0:
+                try:
+                    frames = int(text.split('=', 1)[1])
+                    frames_seen = True
+                    progress(min(.999, max(0, frames / fps / duration)))
+                except ValueError:
+                    pass
+            elif text.startswith('out_time_us=') and not frames_seen:
                 try:
                     progress(min(.999, max(0, int(text.split('=', 1)[1]) / 1_000_000 / duration)))
                 except ValueError:

@@ -223,3 +223,17 @@ def test_encoding_cache_and_cancel_keep_original(tmp_path, monkeypatch):
     with pytest.raises(FlowError):
         v.encode(p,folder,source_info(),'qhd',lambda:None,lambda n:None,1)
     assert len(calls)==3
+
+
+def test_encode_progress_uses_video_frames_even_when_mux_time_is_missing_or_stuck(tmp_path,monkeypatch):
+    import flow.variants as v
+    info=source_info();info['streams'][0]['avg_frame_rate']='24/1';info['format']['duration']='100'
+    p=tmp_path/'owned.mkv';p.write_bytes(b'owned');values=[]
+    monkeypatch.setattr(v,'validate_copy',lambda *a:info)
+    def monitored(args,guard,progress,**kwargs):
+        for line in ['frame=24','out_time_us=N/A','frame=48','out_time_us=90000000','frame=72','out_time_us=90000000']:
+            progress(line)
+        Path(args[-1]).write_bytes(b'complete')
+    monkeypatch.setattr(v,'monitored',monitored)
+    v.encode(p,tmp_path/'cache',info,'fhd',lambda:None,values.append,0)
+    assert values==pytest.approx([.01,.02,.03])

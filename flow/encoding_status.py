@@ -14,8 +14,13 @@ def is_encoding(job):
     return job['state'] == 'processing' and job['meta'].get('variant_step') == 'encode'
 
 
-def rate_label(rate):
-    return (f'{rate:.2f}'.replace('.', ',') + ' с/с') if rate is not None else '—'
+def rate_label(rate, estimated=False):
+    return (('≈' if estimated else '') + f'{rate:.2f}'.replace('.', ',') + ' с/с') if rate is not None else '—'
+
+
+def percent_label(fraction):
+    value = min(100, max(0, fraction * 100))
+    return (f'{value:.1f}'.replace('.', ',') if 0 < value < 1 else str(int(value))) + '%'
 
 
 def encoding_context(job, db):
@@ -81,6 +86,12 @@ def status(job, db, now=None):
     fraction = min(1, max(0, job['progress']))
     processed = fraction * duration
     at = job.get('progress_at', 0)
+    try:
+        stat = context['file'].stat() if not context['file'].is_symlink() else None
+    except OSError:
+        stat = None
+    size = stat.st_size if stat else 0
+    writing = bool(stat and size >= 65536 and 0 <= now - stat.st_mtime < 15)
     fresh = 0 <= now - at < 8
     with db.connect() as c:
         points = c.execute("SELECT at,progress FROM transfer_samples WHERE job_id=? AND phase='encoding' AND at>=? ORDER BY at",
@@ -92,17 +103,29 @@ def status(job, db, now=None):
         recent = True
     elif fresh and at - started >= 3:
         rate = processed / (at - started)
-    try:
-        size = context['file'].stat().st_size if not context['file'].is_symlink() else 0
-    except OSError:
-        size = 0
+    delayed = bool(writing and (not fresh or rate == 0 or rate is None))
+    estimated_rate = False
+    if delayed and processed > 0 and now - started >= 3:
+        # Sparse mux/subtitle timestamps can stand still while video is encoded.
+        # Growing output is independent evidence of work: use the attempt mean,
+        # explicitly estimated, rather than declaring a false instantaneous zero.
+        rate = processed / (now - started)
+        recent, estimated_rate = False, True
     estimate = int(job['meta'].get('_size', {}).get('bytes', 0) / max(1, context['targets']))
     if fraction >= .02 and size >= 65536:
         estimate = max(size, int(size / fraction))
+    approximate_progress = False
+    if fraction == 0 and writing and estimate and now - started >= 3:
+        fraction = min(.99, size / estimate)
+        processed = fraction * duration
+        rate = processed / (now - started)
+        approximate_progress, estimated_rate, recent = True, True, False
     finishing = fraction >= .995
     eta = math.ceil((duration - processed) / rate) if rate and not finishing else None
     return dict(**context, processed=processed, rate=rate, recent=recent, size=size,
-                estimate=estimate, eta=eta, finishing=finishing, fresh=fresh)
+                estimate=estimate, eta=eta, finishing=finishing, fresh=fresh or writing,
+                estimated_rate=estimated_rate, delayed=delayed,
+                fraction=fraction, approximate_progress=approximate_progress)
 
 
 def amount_label(value):
@@ -110,12 +133,14 @@ def amount_label(value):
 
 
 def description(value):
-    text = (f"Обработано видео: {remaining_label(value['processed'])} / {remaining_label(value['duration'])}\n"
+    text = (f"Обработано видео: {'≈ ' if value['approximate_progress'] else ''}{remaining_label(value['processed'])} / {remaining_label(value['duration'])}\n"
             f"Создано: {amount_label(value)}\n"
-            f"Темп: {rate_label(value['rate'])} · секунд видео за одну секунду работы\n"
+            f"Темп: {rate_label(value['rate'], value['estimated_rate'])} · секунд видео за одну секунду работы\n"
             + ('Темп рассчитан за последние 30 секунд.' if value['recent'] else 'Темп рассчитан по текущей попытке сжатия.') + '\n'
             + ('Завершается подготовка контейнера MP4; остаток времени пока неизвестен.' if value['finishing'] else
                'До конца сжатия: ' + ('≈ ' + remaining_label(value['eta']) if value['eta'] is not None else 'уточняется')))
     if value['original'] and value['estimate']:
         text += f"\nИсходник: {pretty_bytes(value['original'])} · ожидаемый размер {100 * value['estimate'] / value['original']:.1f}% от оригинала."
+    if value['delayed']:
+        text += '\nСчётчик времени кодировщика задерживается, но файл продолжает расти. Показан приблизительный средний темп текущей попытки.'
     return text + '\nИтоговый размер и время приблизительные. Отправка в облако выполняется следующим этапом.'
