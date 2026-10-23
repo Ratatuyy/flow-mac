@@ -191,3 +191,26 @@ def test_cloud_variant_family_keeps_one_movie_folder(tmp_path, monkeypatch):
         assert db.get(child['id'])['state'] == 'done', db.get(child['id'])['error']
     cloud = [p for p in calls if p.startswith('cloud:')]
     assert len(cloud) == 3 and all(p.rsplit('/', 1)[0] == 'cloud:Films/movie' for p in cloud)
+
+
+def test_native_playback_ready_without_webkit_buffered_ranges():
+    import subprocess
+    from pathlib import Path
+    source = (Path(__file__).parents[1] / 'flow/watch.js').read_text()
+    # Execute the real buffer UI with a synthetic native video; no browser or cloud.
+    functions = source[source.index('function bufferedSeconds()'):source.index('async function originalSource')]
+    script = '''const nodes={video:{buffered:{length:0},currentTime:0,duration:600,hidden:false,
+        readyState:4,paused:true,videoWidth:3840,videoHeight:2160,controls:false},
+        'play-browser':{},'play-status':{}};
+        const $=id=>nodes[id];
+        let positionReady=true,playing='owned.mp4',originalPlayback=false,browserSession='';
+        let serverReadySeconds=0,originalDuration=0,originalStart=0;
+        ''' + functions + '''
+        showBuffer();
+        if(nodes['play-browser'].disabled || !nodes.video.controls) throw Error('Native player was blocked');
+        if(!nodes['play-status'].textContent.includes('3840×2160')) throw Error('Resolution missing');
+        if(nodes['play-status'].textContent.includes('0 с')) throw Error('False empty buffer');
+        nodes.video.readyState=1;showBuffer();
+        if(!nodes['play-browser'].disabled) throw Error('Not-yet-ready player enabled');
+        '''
+    subprocess.run(['node', '-e', script], check=True)

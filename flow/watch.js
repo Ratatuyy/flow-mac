@@ -88,6 +88,16 @@ function bufferedSeconds() {
 function showBuffer() {
   const video = $('video'), seconds = bufferedSeconds();
   if (!positionReady || video.hidden || !playing) return;
+  // Native playback manages its own buffering; WebKit may expose no buffered
+  // ranges even when it reports HAVE_ENOUGH_DATA. Do not block its play button.
+  if (!originalPlayback && !browserSession) {
+    const ready=video.readyState>=3;
+    $('play-browser').disabled=!ready;
+    $('play-browser').textContent=ready?'Смотреть в браузере':'Подготовка…';
+    if(ready) video.controls=true;
+    $('play-status').textContent=ready ? (video.paused?'Готово · ':'')+'Исходное качество'+(video.videoWidth?' · '+video.videoWidth+'×'+video.videoHeight:'') : 'Браузер подготавливает видео…';
+    return;
+  }
   // Original mode has a bounded server-side reserve plus a MediaSource buffer.
   const target = Math.max(.1, Math.min(originalPlayback?12:browserSession?30:3, (originalPlayback?originalDuration-originalStart:video.duration)-video.currentTime-.1));
   $('play-browser').disabled = seconds < target;
