@@ -214,3 +214,20 @@ def test_native_playback_ready_without_webkit_buffered_ranges():
         if(!nodes['play-browser'].disabled) throw Error('Not-yet-ready player enabled');
         '''
     subprocess.run(['node', '-e', script], check=True)
+
+
+def test_iina_position_monitor_waits_for_initial_buffering(monkeypatch):
+    from flow.player_sync import PlayerSync
+    from flow.safety import FlowError
+    manager = PlayerSync()
+    manager.sock = object()
+    manager.current = ('cloud:', 'owned.mkv', 'expected-url')
+    def unavailable(command):
+        raise FlowError('property unavailable')
+    manager.request = unavailable
+    manager.sample()  # A healthy connection survives the loading period.
+    assert manager.sock is not None
+    assert 'owned.mkv' not in watch_positions('cloud:')
+    manager.request = lambda cmd: {'path': 'expected-url', 'time-pos': 143.25, 'duration': 600}[cmd[-1]]
+    manager.sample()
+    assert watch_positions('cloud:')['owned.mkv'] == 143.25

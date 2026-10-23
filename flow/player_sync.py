@@ -65,10 +65,16 @@ class PlayerSync:
         if not self.current or self.sock is None:
             return
         root, rel, expected = self.current
-        if self.request(['get_property', 'path']) != expected:
-            return  # Never attribute unrelated files opened in IINA to this movie.
-        pos = self.request(['get_property', 'time-pos'])
-        duration = self.request(['get_property', 'duration'])
+        try:
+            if self.request(['get_property', 'path']) != expected:
+                return  # Never attribute unrelated files opened in IINA to this movie.
+            pos = self.request(['get_property', 'time-pos'])
+        except FlowError:
+            return  # Properties are unavailable while IINA initially buffers/loads.
+        try:
+            duration = self.request(['get_property', 'duration'])
+        except FlowError:
+            duration = None
         if isinstance(pos, (float, int)) and math.isfinite(pos) and pos >= 0:
             from .watch import watch_positions
             watch_positions(root, rel, pos)
