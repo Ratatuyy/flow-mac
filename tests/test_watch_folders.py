@@ -166,6 +166,9 @@ def test_new_watch_api_metadata_auth_resume_and_direct_4k(monkeypatch):
             assert opens[-1][0:2] == ('cloud:owned', 'own.mp4') and opens[-1][-1] == 123
             client.post('/api/open-player', params=params, json={'path': 'own.mp4', 'from_start': True})
             assert opens[-1][-1] == 0
+            response = client.post('/api/browser-resume', params=params, json={'path': 'own.mp4'})
+            assert response.status_code == 200 and response.json()['positions']['own.mp4'] == 123
+            assert client.post('/api/browser-resume', json={'path': 'own.mp4'}).status_code == 403
     finally:
         server.shutdown();server.server_close()
 
@@ -204,7 +207,7 @@ def test_native_playback_ready_without_webkit_buffered_ranges():
         'play-browser':{},'play-status':{}};
         const $=id=>nodes[id];
         let positionReady=true,playing='owned.mp4',originalPlayback=false,browserSession='';
-        let serverReadySeconds=0,originalDuration=0,originalStart=0;
+        let serverReadySeconds=0,originalDuration=0,originalStart=0,browserSuspended=false,resumeWhenReady=false;
         ''' + functions + '''
         showBuffer();
         if(nodes['play-browser'].disabled || !nodes.video.controls) throw Error('Native player was blocked');
@@ -231,3 +234,92 @@ def test_iina_position_monitor_waits_for_initial_buffering(monkeypatch):
     manager.request = lambda cmd: {'path': 'expected-url', 'time-pos': 143.25, 'duration': 600}[cmd[-1]]
     manager.sample()
     assert watch_positions('cloud:')['owned.mkv'] == 143.25
+
+
+async def test_watch_updates_keep_scroll_cursor_search_and_folder_totals(monkeypatch):
+    from flow.ui import FlowApp, WatchTools, Browser
+    from flow.watch_view import WatchBrowser
+    from textual.widgets import Input, Static, Button, Collapsible
+    save_config({'watch_root': 'cloud:'})
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    monkeypatch.setattr('flow.watch.start', lambda **kw: None)
+    monkeypatch.setattr(FlowApp, 'start_worker', lambda self: None)
+    entries = [{'Name': f'Episode {i:02}.mp4', 'Path': f'Episode {i:02}.mp4',
+                'Size': 1000000000, 'IsDir': False, 'Info': {'duration': 1200}} for i in range(30)]
+    def request(self, route, **kw):
+        return {'root': 'cloud:', 'path': 'Show/Season 1', 'entries': entries,
+                'positions': {}}
+    monkeypatch.setattr(WatchBrowser, 'request', request)
+    monkeypatch.setattr('flow.ui.audit', lambda: {'cloud:own.mp4': 'present'})
+    monkeypatch.setattr('flow.ui.import_library', lambda path: (3, 1))
+    app = FlowApp()
+    async with app.run_test(size=(110, 40)) as pilot:
+        app.query_one('#tabs', TabbedContent).active = 'library'
+        await pilot.pause(.4)
+        view = app.query_one(WatchBrowser)
+        table = view.query_one('#watch-files', DataTable)
+        assert str(app.query_one('#library-summary', Static).content) == 'cloud › Мой диск › Show › Season 1'
+        assert str(view.query_one('#watch-up', Button).label) == '← Назад'
+        assert '30.0 ГБ' in str(view.query_one('#watch-status', Static).content)
+        assert view.query_one('#watch-status').region.y > view.query_one('#watch-open').region.bottom
+        table.move_cursor(row=2, scroll=False)
+        table.scroll_to(y=24, animate=False, immediate=True, force=True)
+        await pilot.pause(.2)
+        y = table.scroll_y
+        row = table.rows[next(iter(table.rows))]
+        view.update_info('Show/Season 1/Episode 00.mp4', {'duration': 1300}, view.generation)
+        watch_positions('cloud:', 'Show/Season 1/Episode 02.mp4', 60)
+        view.refresh_positions()
+        await pilot.pause(.2)
+        assert table.scroll_y == y and table.cursor_row == 2
+        assert table.rows[next(iter(table.rows))] is row  # No rebuild during metadata/progress updates.
+        view.query_one('#watch-search', Input).value = 'Episode 02'
+        await pilot.pause(.2)
+        view.update_info('Show/Season 1/Episode 02.mp4', {'duration': 1400}, view.generation)
+        assert view.query_one('#watch-search', Input).value == 'Episode 02'
+        assert table.row_count == 1
+        assert 'Показано 1 из 30' in str(view.query_one('#watch-status', Static).content)
+        assert '1.0 ГБ' in str(view.query_one('#watch-status', Static).content)
+        save_config({'watch_table_background': False})
+        view.refresh_positions()
+        await pilot.pause(.2)
+        assert table.has_class('plain-list')
+        assert table.styles.background == app.screen.styles.background
+        await pilot.click('#watch-tools')
+        assert isinstance(app.screen, WatchTools)
+        tools = app.screen
+        tools.query_one(Collapsible).collapsed = False
+        tools.check_files('tools-audit')
+        await pilot.pause(.3)
+        assert tools.query_one('#tools-results', DataTable).row_count == 1
+        assert 'Проверено файлов: 1' in str(tools.query_one('#tools-status', Static).content)
+        tools.check_files('tools-import')
+        await pilot.pause(.3)
+        assert 'Распознано ID: 3' in str(tools.query_one('#tools-status', Static).content)
+        tools.query_one('#tools-folder', Button).press()
+        await pilot.pause(.2)
+        assert isinstance(app.screen, Browser)
+        await pilot.click('#browser-cancel')
+        assert not isinstance(app.screen, WatchTools)
+
+
+@pytest.mark.parametrize('size', [(80, 24), (64, 22)])
+async def test_watch_footer_and_menu_fit_compact_terminal(monkeypatch, size):
+    from flow.ui import FlowApp, WatchTools
+    from flow.watch_view import WatchBrowser
+    from textual.widgets import Button
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    monkeypatch.setattr('flow.watch.start', lambda **kw: None)
+    monkeypatch.setattr(FlowApp, 'start_worker', lambda self: None)
+    monkeypatch.setattr(WatchBrowser, 'request', lambda *args, **kw: {
+        'root': 'cloud:', 'path': '', 'positions': {}, 'entries': []})
+    app = FlowApp()
+    async with app.run_test(size=size) as pilot:
+        app.query_one('#tabs', TabbedContent).active = 'library'
+        await pilot.pause(.3)
+        assert app.query_one('#watch-status').region.bottom < size[1]
+        assert app.query_one('#watch-open').region.bottom < app.query_one('#watch-status').region.y
+        app.query_one('#watch-tools', Button).press()
+        await pilot.pause(.2)
+        assert isinstance(app.screen, WatchTools)
+        assert app.screen.query_one('#tools-close').region.bottom < size[1]

@@ -492,10 +492,100 @@ class Browser(ModalScreen[str]):
             self.app.call_from_thread(self.app.notify, str(e), severity="error")
 
 
+class WatchTools(ModalScreen):
+    BINDINGS = [('escape', 'dismiss', 'Закрыть')]
+
+    def __init__(self, browser):
+        super().__init__()
+        self.browser = browser
+        self.root = config()['watch_root']
+
+    def compose(self):
+        with Vertical(id='watch-tools-dialog'):
+            with VerticalScroll():
+                yield Static('Просмотр · дополнительные действия', classes='section')
+                yield Static(Text(destination_label(self.root)))
+                yield Static(self.browser.folder_summary(), classes='muted')
+                yield Static('Размер указан для файлов открытой папки, без содержимого вложенных папок.', classes='muted')
+                yield Button('Изменить папку просмотра…', id='tools-folder')
+                with Collapsible(title='Проверка файлов и плейлистов', collapsed=True):
+                    yield Static('Импорт запоминает ID ранее загруженных файлов для поиска совпадений. Проверка ищет отсутствующие или изменённые файлы в учёте Flow. Сами файлы не меняются.', classes='muted')
+                    yield Button('Импортировать существующие файлы', id='tools-import')
+                    yield Button('Проверить учтённые файлы', id='tools-audit')
+                    yield Static('Сверка заново изучит источник плейлиста и покажет недостающие серии на вкладке загрузки.', classes='muted')
+                    yield Select([(json.loads(p['metadata']).get('title', p['source']), p['source'])
+                                  for p in Database().playlists()], prompt='Ранее изученные плейлисты', id='tools-playlist')
+                    yield Button('Сверить плейлист с источником', id='tools-compare')
+                    yield DataTable(id='tools-results', cursor_type='row')
+                    yield Static('Остановка сервера прервёт активный просмотр в браузере и IINA.', classes='muted')
+                    yield Button('Остановить сервер просмотра', id='tools-stop')
+                yield Static('', id='tools-status', classes='muted')
+            yield Button('Закрыть', id='tools-close')
+
+    def on_mount(self):
+        self.query_one('#tools-results', DataTable).add_columns('Файл', 'Проверка')
+
+    @on(Button.Pressed)
+    def pressed(self, event):
+        event.stop()
+        action = event.button.id
+        if action == 'tools-close':
+            self.dismiss()
+        elif action == 'tools-folder':
+            app = self.app
+            self.dismiss()
+            app.push_screen(Browser(self.root), app.library_chosen)
+        elif action in ('tools-import', 'tools-audit'):
+            self.check_files(action)
+        elif action == 'tools-stop':
+            from .services import stop_service
+            stop_service('watch')
+            self.check_status('Сервер просмотра остановлен. При открытии следующего видео он запустится снова.')
+        elif action == 'tools-compare':
+            source = self.query_one('#tools-playlist', Select).value
+            if source == Select.BLANK:
+                self.app.notify('Выберите плейлист', severity='warning')
+                return
+            app = self.app
+            self.dismiss()
+            app.query_one('#sources', TextArea).load_text(source)
+            app.query_one('#destination', Input).value = self.root
+            app.action_new()
+            app.analyze_sources()
+
+    @work(thread=True, exclusive=True)
+    def check_files(self, action):
+        self.app.call_from_thread(self.check_status, 'Проверяем…')
+        try:
+            if action == 'tools-import':
+                imported, uncertain = import_library(destination(self.root))
+                self.app.call_from_thread(self.check_status, f'Распознано ID: {imported}. Без надёжного ID: {uncertain}.')
+            else:
+                rows = audit()
+                self.app.call_from_thread(self.show_results, rows)
+        except Exception as error:
+            self.app.call_from_thread(self.check_status, 'Не удалось проверить: ' + str(error))
+
+    def check_status(self, message):
+        if self.is_mounted:
+            self.query_one('#tools-status', Static).update(Text(message))
+
+    def show_results(self, rows):
+        if not self.is_mounted:
+            return
+        table = self.query_one('#tools-results', DataTable)
+        table.clear()
+        labels = {'present': 'Есть · размер/доступные хеши', 'missing': 'Отсутствует', 'corrupt': 'Повреждён или изменён'}
+        for path, state in rows.items():
+            table.add_row(Text(path), Text(labels.get(state, state)))
+        self.check_status(f'Проверено файлов: {len(rows)}')
+
+
 SETTING_LABELS = {
     "destination": "Папка назначения по умолчанию",
     "watch_root": "Облачная папка просмотра",
     "watch_show_progress": "Показывать просмотренное время у видео",
+    "watch_table_background": "Подложка списка во вкладке Смотреть",
     "movie_folders": "Создавать отдельную папку для фильма и его версий",
     "mode": "Способ скачивания",
     "parallelism": "Одновременных заданий при ручном запуске / в быстром режиме (1–4)",
@@ -761,28 +851,8 @@ class FlowApp(App):
                 with Vertical(id="watch-pane"):
                     with Horizontal(id="watch-root-toolbar"):
                         yield Static(destination_label(cfg["watch_root"]), id="library-summary")
-                        yield Button("Изменить папку…", id="library-browse")
+                        yield Button("⋯", id="watch-tools", tooltip="Папка просмотра и дополнительные действия")
                     yield WatchBrowser(id="watch-browser")
-                    with Collapsible(title="Проверка файлов и плейлистов", collapsed=True):
-                        yield Input(cfg["watch_root"], id="library-path", placeholder="Облачная папка")
-                        with Horizontal(classes="buttons"):
-                            yield Button("Импортировать существующие файлы", id="import-library")
-                            yield Button("Проверить учтённые файлы", id="audit-library")
-                            yield Button("Остановить просмотр", id="watch-stop")
-                        yield Select(
-                            [
-                                (json.loads(p["metadata"]).get("title", p["source"]), p["source"])
-                                for p in Database().playlists()
-                            ],
-                            prompt="Ранее изученные плейлисты",
-                            id="saved-playlist",
-                        )
-                        yield Button("Сверить плейлист с источником", id="check-playlist")
-                        yield Static(
-                            "Импорт распознаёт ID в именах. Совпадения только по названиям требуют подтверждения при анализе.",
-                            classes="muted",
-                        )
-                        yield DataTable(id="library-table", cursor_type="row")
             with TabPane("История", id="history"):
                 yield DataTable(id="history-table", cursor_type="row", zebra_stripes=True)
                 with Horizontal(classes="buttons"):
@@ -819,6 +889,7 @@ class FlowApp(App):
                             "destination",
                             "watch_root",
                             "watch_show_progress",
+                            "watch_table_background",
                             "movie_folders",
                             "cookie_file",
                             "temp_dir",
@@ -875,7 +946,6 @@ class FlowApp(App):
         for selector, columns in (
             ("#jobs", ("Задание", "Состояние", "Прогресс", "Скорость", "Осталось", "Ошибка")),
             ("#history-table", ("Задание", "Состояние", "Назначение")),
-            ("#library-table", ("Файл", "Проверка")),
         ):
             self.query_one(selector, DataTable).add_columns(*columns)
         table = self.query_one("#analysis", DataTable)
@@ -1327,8 +1397,8 @@ class FlowApp(App):
                 self.native_file()
             elif action == "native-source-folder":
                 self.native_source_folder()
-            elif action == "library-browse":
-                self.push_screen(Browser(self.query_one("#library-path", Input).value), self.library_chosen)
+            elif action == "watch-tools":
+                self.push_screen(WatchTools(self.query_one(WatchBrowser)))
             elif action == "torrent-choose":
                 table = self.query_one("#analysis", DataTable)
                 if table.row_count:
@@ -1388,23 +1458,6 @@ class FlowApp(App):
                 self.storage_refresh()
             elif action == "watch":
                 self.query_one("#watch-browser", WatchBrowser).load_folder("", True)
-            elif action == "watch-stop":
-                from .services import stop_service
-
-                stop_service("watch")
-                self.notify("Flow Watch остановлен")
-            elif action == "import-library":
-                self.import_files()
-            elif action == "audit-library":
-                self.audit_files()
-            elif action == "check-playlist":
-                source = self.query_one("#saved-playlist", Select).value
-                if source == Select.BLANK:
-                    raise FlowError("Выберите плейлист")
-                self.query_one("#sources", TextArea).load_text(source)
-                self.query_one("#destination", Input).value = self.query_one("#library-path", Input).value
-                self.action_new()
-                self.analyze_sources()
         except Exception as e:
             self.notify(str(e), severity="error", timeout=8)
 
@@ -2199,7 +2252,6 @@ class FlowApp(App):
             for name, key in (("audio-only", "audio_only"), ("metadata", "metadata"), ("thumbnail", "thumbnail")):
                 self.query_one("#" + name, Checkbox).value = c[key]
             self.query_one("#destination", Input).value = str(c["destination"])
-            self.query_one("#library-path", Input).value = str(c["watch_root"])
             self.query_one("#library-summary", Static).update(Text(destination_label(c["watch_root"])))
             self.query_one("#movie-folders", Checkbox).value = c["movie_folders"]
             self.query_one("#watch-browser", WatchBrowser).loaded = False
@@ -2266,7 +2318,7 @@ class FlowApp(App):
         try:
             from .watch import start
 
-            start(self.query_one("#library-path", Input).value)
+            start(config()["watch_root"])
         except Exception as e:
             self.app.call_from_thread(self.notify, str(e), severity="error")
 
@@ -2310,41 +2362,10 @@ class FlowApp(App):
             if not remote(path):
                 self.notify("Для просмотра выберите папку Google Drive", severity="warning")
                 return
-            self.query_one("#library-path", Input).value = path
             self.query_one("#library-summary", Static).update(Text(destination_label(path)))
             self.query_one("#setting-watch_root", Input).value = path
             save_config({"watch_root": path})
             self.query_one("#watch-browser", WatchBrowser).load_folder("")
-
-    @work(thread=True)
-    def import_files(self):
-        try:
-            imported, uncertain = import_library(destination(self.query_one("#library-path", Input).value))
-            self.app.call_from_thread(
-                self.notify, f"Распознано ID: {imported}. Без надёжного ID: {uncertain}.", timeout=10
-            )
-        except Exception as e:
-            self.app.call_from_thread(self.notify, str(e), severity="error")
-
-    @work(thread=True)
-    def audit_files(self):
-        try:
-            rows = audit()
-            self.app.call_from_thread(self.fill_library, rows)
-        except Exception as e:
-            self.app.call_from_thread(self.notify, str(e), severity="error")
-
-    def fill_library(self, rows):
-        table = self.query_one("#library-table", DataTable)
-        table.clear()
-        labels = {
-            "present": "Есть · размер/доступные хеши",
-            "missing": "Отсутствует",
-            "corrupt": "Повреждён или изменён",
-        }
-        for path, state in rows.items():
-            table.add_row(Text(path), Text(labels.get(state, state)))
-        self.notify(f"Проверено файлов: {len(rows)}")
 
     @work(thread=True)
     def formats(self):

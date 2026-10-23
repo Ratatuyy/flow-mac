@@ -39,6 +39,7 @@ DEFAULTS = {
     "series_folders": True,
     "movie_folders": True,
     "watch_show_progress": True,
+    "watch_table_background": True,
     "watch_port": 19080,
     "torrent_port": 19091,
     "torrent_transport": "tcp_first",

@@ -90,13 +90,20 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 
 /* Embedded cloud browser: file names with metadata below, no extra columns. */
 #watch-pane { height: 1fr; }
+#library { padding-top: 0; }
 #watch-root-toolbar { height: 3; margin-bottom: 0; }
 #watch-root-toolbar #library-summary { width: 1fr; height: 3; padding: 1 0; }
 #watch-root-toolbar Button { width: auto; }
-#watch-browser { height: 1fr; min-height: 12; }
-#watch-files { height: 1fr; min-height: 6; }
-#watch-location { height: auto; color: $primary; margin: 0 0 1 0; }
+#watch-root-toolbar #watch-tools { min-width: 5; width: 5; }
+#watch-browser { height: 1fr; min-height: 0; }
+#watch-files { height: 1fr; min-height: 1; margin-top: 1; }
+#watch-files.plain-list { background: $background; }
+#watch-files.plain-list > .datatable--even-row, #watch-files.plain-list > .datatable--odd-row { background: $background; }
 #watch-search { height: 3; width: 1fr; min-width: 12; margin: 0; }
-#watch-status { margin: 0; min-height: 1; max-height: 2; }
+#watch-status { margin: 1 0 0 0; min-height: 1; max-height: 3; }
 #watch-browser .buttons { margin: 0; height: 3; min-height: 3; }
 #watch-browser Button { width: auto; min-width: 9; padding: 0 1; }
+#watch-tools-dialog { width: 85; max-width: 95%; height: auto; max-height: 90%; padding: 1 2; background: $surface; border: round $primary; }
+#watch-tools-dialog VerticalScroll { height: auto; max-height: 65vh; }
+#watch-tools-dialog Button { width: auto; max-width: 100%; }
+#tools-results { height: 10; }

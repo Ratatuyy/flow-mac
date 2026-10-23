@@ -140,6 +140,20 @@ class PlayerSync:
             # Bring the reused player forward without opening another video.
             subprocess.run(['/usr/bin/open', '-a', 'IINA'], capture_output=True, timeout=5)
 
+    def handoff_to_browser(self, root, rel):
+        """Pause only our matching movie and stop publishing its old position."""
+        with self.lock:
+            if not self.current or self.current[:2] != (root, rel):
+                return
+            try:
+                if self.sock and self.request(['get_property', 'path']) == self.current[2]:
+                    self.request(['set_property', 'pause', True])
+                    self.sample()
+            except (OSError, ValueError, FlowError):
+                self.disconnect()
+            finally:
+                self.current = None
+
     def close(self):
         self.closed.set()
         with self.lock:

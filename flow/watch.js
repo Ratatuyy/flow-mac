@@ -2,6 +2,7 @@
 const token = new URLSearchParams(location.search).get('token');
 let folder = '', playing = '', mediaURL = '', positions = {}, entries = [], playlist = [], loadVersion = 0, playerName = null, saved = 0, positionReady = false, hls = null, browserSession = '', playVersion = 0, hlsScriptPromise = null, serverReadySeconds = 0, loadTimer = null;
 let originalPlayback = false, originalStart = 0, originalDuration = 0, originalFetch = null, originalObjectURL = null;
+let browserSuspended = false, resumeWhenReady = false;
 const $ = id => document.getElementById(id);
 function endpoint(path, args = {}) { return path + '?' + new URLSearchParams({...args, token}); }
 function size(n) { for (const u of ['Б','КБ','МБ','ГБ','ТБ']) { if (n < 1000) return n.toFixed(1) + ' ' + u; n /= 1000; } }
@@ -87,7 +88,7 @@ function bufferedSeconds() {
 }
 function showBuffer() {
   const video = $('video'), seconds = bufferedSeconds();
-  if (!positionReady || video.hidden || !playing) return;
+  if (browserSuspended || !positionReady || video.hidden || !playing) return;
   // Native playback manages its own buffering; WebKit may expose no buffered
   // ranges even when it reports HAVE_ENOUGH_DATA. Do not block its play button.
   if (!originalPlayback && !browserSession) {
@@ -96,6 +97,7 @@ function showBuffer() {
     $('play-browser').textContent=ready?'Смотреть в браузере':'Подготовка…';
     if(ready) video.controls=true;
     $('play-status').textContent=ready ? (video.paused?'Готово · ':'')+'Исходное качество'+(video.videoWidth?' · '+video.videoWidth+'×'+video.videoHeight:'') : 'Браузер подготавливает видео…';
+    if(ready) resumeIfReady();
     return;
   }
   // Original mode has a bounded server-side reserve plus a MediaSource buffer.
@@ -105,6 +107,12 @@ function showBuffer() {
   if (video.paused) $('play-status').textContent = seconds < target ? 'Готовим запас перед просмотром: '+Math.floor(seconds)+' из '+Math.ceil(target)+' с…' : 'Готово · подготовлено вперёд: '+Math.floor(seconds)+' с';
   else $('play-status').textContent = 'Подготовлено вперёд: '+Math.floor(seconds)+' с'+(browserSession?' · совместимый режим, до 1080p':originalPlayback?' · оригинальная видеодорожка, без потери качества':'');
   if (!$('play-browser').disabled) video.controls = true;
+  if (!$('play-browser').disabled) resumeIfReady();
+}
+function resumeIfReady() {
+  if (!resumeWhenReady) return;
+  resumeWhenReady=false;
+  $('video').play().catch(()=>{ $('play-browser').hidden=false; $('play-status').textContent='Видео готово. Нажмите «Смотреть в браузере».'; });
 }
 async function originalSource(video,path,data,current) {
   const MS=window.MediaSource||window.ManagedMediaSource;
@@ -140,8 +148,9 @@ async function originalSource(video,path,data,current) {
     }
   } finally {await reader.cancel().catch(()=>{});}
 }
-async function play(path, name, requestedPosition = null) {
+async function play(path, name, requestedPosition = null, autoplay = false) {
   savePosition(); const stopping=releaseBrowser();
+  browserSuspended=false; resumeWhenReady=autoplay;
   originalPlayback=false; originalStart=0; $('original-seek').hidden=true;
   const current = ++playVersion;
   positionReady = false;
@@ -159,6 +168,7 @@ async function play(path, name, requestedPosition = null) {
     clearInterval(timer);
     const position = positions[path] || 0;
     if (!hls && !originalPlayback && position > 0 && position < video.duration-5) video.currentTime = position;
+    video.removeAttribute('poster'); video.style.aspectRatio='';
     video.hidden = false; $('codec').hidden = true; $('retry-play').hidden = true; positionReady = true; showBuffer();
   };
   video.onprogress = showBuffer;
@@ -220,7 +230,21 @@ async function play(path, name, requestedPosition = null) {
 }
 function adjacent(offset) { const i = playlist.findIndex(f => f.path === playing), next = playlist[i+offset]; if(next) play(next.path,next.name); }
 $('previous').onclick = () => adjacent(-1); $('next').onclick = () => adjacent(1);
-$('play-browser').onclick = () => $('video').play().catch(()=>{ $('play-status').textContent='Нажмите ▶ в самом видео для начала просмотра.'; $('video').controls=true; });
+async function continueInBrowser() {
+  if (!browserSuspended) return $('video').play().catch(()=>{ $('play-status').textContent='Нажмите ▶ в самом видео для начала просмотра.'; $('video').controls=true; });
+  const path=playing, version=playVersion;
+  $('play-browser').disabled=true;
+  try {
+    const r=await fetch(endpoint('/api/browser-resume'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path})}), data=await r.json();
+    if(version!==playVersion) return;
+    if(!r.ok) throw Error(data.error || 'Не удалось получить позицию просмотра');
+    positions=data.positions;
+    await play(path,$('title').textContent,null,true);
+  } catch(error) {
+    if(version===playVersion) { $('play-status').textContent=error.message; $('play-browser').disabled=false; }
+  }
+}
+$('play-browser').onclick = continueInBrowser;
 $('quality').onchange=()=>{if(playing) play(playing,$('title').textContent);};
 $('seek').oninput=()=>{$('seek-time').textContent=time(Number($('seek').value))+' / '+time(originalDuration);};
 $('seek').onchange=()=>play(playing,$('title').textContent,Number($('seek').value));
@@ -238,14 +262,40 @@ $('video').onended = () => { savePosition(); $('play-status').textContent = 'В�
 $('close-player').onclick = () => { savePosition(); ++playVersion; releaseBrowser(); positionReady = false; playing = ''; $('video').pause(); $('video').removeAttribute('src'); $('video').load(); $('player').hidden = true; render(); };
 $('retry-play').onclick = () => play(playing,$('title').textContent);
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(mediaURL); $('play-status').textContent = 'Адрес скопирован. Вставьте его в сетевой поток плеера.'; } catch (_) { $('play-status').textContent = 'Браузер запретил копирование. Разрешите доступ к буферу обмена.'; } };
+function suspendBrowser(poster) {
+  const video=$('video');
+  ++playVersion; positionReady=false; browserSuspended=true; resumeWhenReady=false;
+  video.pause(); releaseBrowser();
+  for(const name of ['onloadedmetadata','onprogress','oncanplay','onplay','onseeking','onwaiting','onplaying','onerror']) video[name]=null;
+  video.style.aspectRatio=video.videoWidth && video.videoHeight ? video.videoWidth+'/'+video.videoHeight : '16/9';
+  if(poster) video.poster=poster;
+  video.removeAttribute('src'); video.preload='none'; video.controls=false; video.load(); video.hidden=false;
+  $('original-seek').hidden=true; $('retry-play').hidden=true; $('codec').hidden=true;
+  $('play-browser').hidden=false; $('play-browser').disabled=false; $('play-browser').textContent='Продолжить в браузере';
+}
+function pausedFrame() {
+  const video=$('video');
+  if(video.readyState<2 || !video.videoWidth) return video.poster;
+  try {
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.min(video.videoWidth,1280); canvas.height=Math.round(canvas.width*video.videoHeight/video.videoWidth);
+    canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+    return canvas.toDataURL('image/jpeg',.85);
+  } catch(_) { return video.poster; }
+}
 $('open-player').onclick = async () => {
+  const path=playing, version=playVersion, poster=pausedFrame();
+  $('open-player').disabled=true;
   try {
     $('video').pause();
     await savePosition();
-    const r = await fetch(endpoint('/api/open-player'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:playing})});
+    const r = await fetch(endpoint('/api/open-player'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path})});
     const d = await r.json(); if(!r.ok) throw Error(d.error);
-    ++playVersion; releaseBrowser(); positionReady=false; $('video').pause(); $('video').removeAttribute('src'); $('video').load(); $('video').hidden=true; $('play-browser').hidden=true; $('play-status').textContent = 'Видео открыто в ' + d.opened + '. Браузер можно оставить открытым.';
-  } catch(e) { $('play-status').textContent = e.message; }
+    if(version!==playVersion) return;
+    suspendBrowser(poster);
+    $('play-status').textContent = 'Открыто в ' + d.opened + '. Поток браузера остановлен. Вернуться можно с последнего сохранённого места.';
+  } catch(e) { if(version===playVersion) $('play-status').textContent = e.message; }
+  finally { $('open-player').disabled=false; }
 };
 $('search').oninput = render; $('up').onclick = () => load(folder.split('/').slice(0,-1).join('/')); $('refresh').onclick = () => load(folder,true);
 async function initialize() {

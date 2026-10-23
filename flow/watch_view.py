@@ -10,7 +10,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Static
 
-from .config import config
+from .config import config, pretty_bytes
 from .safety import FlowError, join
 from .watch_catalog import file_label
 
@@ -56,20 +56,20 @@ class WatchBrowser(Vertical):
         self.positions = {}
         self.generation = 0
         self.loaded = False
+        self.layout_key = None
 
     def compose(self):
         with Horizontal(classes='buttons'):
             yield Button('Главная', id='watch-home')
-            yield Button('↑ Назад', id='watch-up')
+            yield Button('← Назад', id='watch-up')
             yield Button('Обновить', id='watch-refresh')
             yield Input(placeholder='Найти в папке', id='watch-search')
-        yield Static('Главная', id='watch-location')
         yield DataTable(id='watch-files', cursor_type='row', show_header=False)
-        yield Static('Откройте папку, затем выберите видео.', id='watch-status', classes='muted')
         with Horizontal(classes='buttons'):
             yield Button('Открыть', id='watch-open', variant='primary')
             yield Button('В IINA', id='watch-iina')
             yield Button('В браузере', id='watch-web')
+        yield Static('Откройте папку, затем выберите видео.', id='watch-status', classes='muted')
 
     def on_mount(self):
         self.query_one('#watch-files', DataTable).add_column('Файл', key='file')
@@ -130,9 +130,22 @@ class WatchBrowser(Vertical):
         self.entries.sort(key=lambda f: (not f['IsDir'], f['Name'].casefold()))
         self.loaded = True
         self.query_one('#watch-search', Input).value = ''
-        self.query_one('#watch-location', Static).update(Text('Главная' + (' / ' + self.folder if self.folder else '')))
+        self.update_path()
         self.query_one('#watch-up', Button).disabled = not bool(self.folder)
-        self.render_files()
+        self.render_files(new_folder=True)
+
+    def update_path(self):
+        from .ui import destination_label
+        root = self.root or config()['watch_root']
+        label = destination_label(root).replace('/', ' › ')
+        self.app.query_one('#library-summary', Static).update(Text(label + (' › ' + self.folder.replace('/', ' › ') if self.folder else '')))
+
+    def folder_summary(self, entries=None):
+        entries = self.entries if entries is None else entries
+        files = [e for e in entries if not e['IsDir']]
+        folders = len(entries) - len(files)
+        total = sum(max(0, e.get('Size', 0)) for e in files)
+        return f'Объектов: {len(entries)} · папок: {folders} · файлов: {len(files)} · размер файлов: {pretty_bytes(total)}'
 
     def update_info(self, rel, info, generation):
         if generation != self.generation:
@@ -142,22 +155,40 @@ class WatchBrowser(Vertical):
                 entry['Info'] = info
         self.render_files()
 
-    def render_files(self):
+    def render_files(self, new_folder=False):
         table = self.query_one('#watch-files', DataTable)
+        cfg = config()
+        table.set_class(not cfg['watch_table_background'], 'plain-list')
         selected = self.selected()
         key = selected['rel'] if selected else None
-        table.clear(columns=True)
-        table.add_column("Файл", key="file", width=max(20, table.size.width - 4))
+        scroll = table.scroll_offset
         search = self.query_one('#watch-search', Input).value.casefold()
         self.shown = [e for e in self.entries if search in e['Name'].casefold()]
+        layout = (tuple(e['rel'] for e in self.shown), table.size.width)
+        rebuild = new_folder or self.layout_key != layout
+        if rebuild:
+            table.clear(columns=True)
+            table.add_column('Файл', key='file', width=max(20, table.size.width - 4))
+            self.layout_key = layout
         for index, entry in enumerate(self.shown):
             label = Text(('▱  ' if entry['IsDir'] else '▷  ') + entry['Name'] + '\n', style='bold')
             label.append('   ' + file_label(entry, entry.get('Info'), self.positions.get(entry['rel'], 0),
-                                          config()['watch_show_progress']), style='dim')
-            table.add_row(label, key=entry['rel'], height=4 if table.size.width < 75 else 3)
-            if entry['rel'] == key:
-                table.move_cursor(row=index)
-        self.query_one('#watch-status', Static).update(f'{len(self.shown)} объектов · Enter или нажатие: открыть')
+                                          cfg['watch_show_progress']), style='dim')
+            if rebuild:
+                table.add_row(label, key=entry['rel'], height=4 if table.size.width < 75 else 3)
+                if not new_folder and entry['rel'] == key:
+                    table.move_cursor(row=index, scroll=False)
+            elif table.get_cell(entry['rel'], 'file') != label:
+                table.update_cell(entry['rel'], 'file', label)
+        if rebuild and not new_folder:
+            table.scroll_to(scroll.x, scroll.y, animate=False, force=True)
+        if new_folder:
+            table.move_cursor(row=0, scroll=False)
+            table.scroll_to(0, 0, animate=False, force=True)
+        summary = self.folder_summary(self.shown)
+        if search:
+            summary = f'Показано {len(self.shown)} из {len(self.entries)} · ' + summary
+        self.query_one('#watch-status', Static).update(summary)
         self.update_buttons()
 
     def on_resize(self):
@@ -230,7 +261,7 @@ class WatchBrowser(Vertical):
                 webbrowser.open(url, new=1)
             else:
                 self.request('/api/open-player', body={'path': rel, 'from_start': from_start})
-            self.app.call_from_thread(self.query_one('#watch-status', Static).update,
+            self.app.call_from_thread(self.app.notify,
                                       'Открыто в браузере' if web else 'Открыто в IINA · позиция сохраняется')
         except Exception as error:
             self.app.call_from_thread(self.app.notify, str(error), severity='error')
@@ -240,7 +271,8 @@ class WatchBrowser(Vertical):
             return
         from .watch import watch_positions
         positions = watch_positions(self.root)
-        key = (positions, config()['watch_show_progress'])
+        cfg = config()
+        key = (positions, cfg['watch_show_progress'], cfg['watch_table_background'])
         if key != getattr(self, 'last_progress', None):
             self.last_progress = key
             self.positions = positions

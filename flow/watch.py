@@ -302,6 +302,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(502, {"error": "Плеер не открылся. Скопируйте адрес потока и откройте его в плеере."})
                 else:
                     self.reply(200, {"opened": player})
+            elif parsed.path == "/api/browser-resume":
+                rel = safe_relative(str(data['path']))
+                if not rel:
+                    raise FlowError('Выберите видео')
+                root = config()['watch_root']
+                self.server.player_sync.handoff_to_browser(root, rel)
+                self.reply(200, {'positions': watch_positions(root)})
             elif parsed.path == "/api/browser-start":
                 rel = safe_relative(str(data["path"]))
                 if not rel:
