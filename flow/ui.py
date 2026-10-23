@@ -981,6 +981,7 @@ class FlowApp(App):
 
     def on_resize(self, event):
         self.set_class(event.size.width < 85, "narrow")
+        self.set_class(event.size.height < 24, "short-terminal")
         self.last_queue = None
 
     def action_new(self):

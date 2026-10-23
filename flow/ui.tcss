@@ -91,12 +91,13 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 /* Embedded cloud browser: file names with metadata below, no extra columns. */
 #watch-pane { height: 1fr; }
 #library { padding-top: 0; }
-#watch-root-toolbar { height: 3; margin-bottom: 0; }
+#watch-root-toolbar { height: 3; margin-bottom: 1; }
 #watch-root-toolbar #library-summary { width: 1fr; height: 3; padding: 1 0; }
 #watch-root-toolbar Button { width: auto; }
-#watch-root-toolbar #watch-tools { min-width: 5; width: 5; }
+#watch-root-toolbar #watch-tools { min-width: 3; width: 3; padding: 0; margin-right: 0; }
 #watch-browser { height: 1fr; min-height: 0; }
-#watch-files { height: 1fr; min-height: 1; margin-top: 1; }
+#watch-files { height: 1fr; min-height: 1; margin: 1 0; padding: 1; }
+.short-terminal #watch-files { padding: 0 1; }
 #watch-files.plain-list { background: $background; }
 #watch-files.plain-list > .datatable--even-row, #watch-files.plain-list > .datatable--odd-row { background: $background; }
 #watch-search { height: 3; width: 1fr; min-width: 12; margin: 0; }

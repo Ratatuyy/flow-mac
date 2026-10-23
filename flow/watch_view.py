@@ -171,7 +171,7 @@ class WatchBrowser(Vertical):
             table.add_column('Файл', key='file', width=max(20, table.size.width - 4))
             self.layout_key = layout
         for index, entry in enumerate(self.shown):
-            label = Text(('▱  ' if entry['IsDir'] else '▷  ') + entry['Name'] + '\n', style='bold')
+            label = Text(('▱  ' if entry['IsDir'] else '▷  ') + entry['Name'] + '\n')
             label.append('   ' + file_label(entry, entry.get('Info'), self.positions.get(entry['rel'], 0),
                                           cfg['watch_show_progress']), style='dim')
             if rebuild:
