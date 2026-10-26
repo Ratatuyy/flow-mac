@@ -1,0 +1,145 @@
+import contextlib
+import hashlib
+import threading
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from flow import cloud_download as d
+from flow import watch_cache as cache
+from flow.config import config
+from flow.db import Database
+from flow.safety import FlowError
+from flow.worker import perform
+
+
+class Source:
+    def __init__(self, data, reads, *, gate=None, delay=0, checksum=None):
+        self.data, self.reads, self.gate, self.delay = data, reads, gate, delay
+        self.url = 'https://www.googleapis.com/drive/v3/files/synthetic'
+        self.drive = SimpleNamespace(request=lambda *a, **kw: httpx.Response(200,
+            request=httpx.Request('GET', self.url), json={'size': str(len(data)),
+            'md5Checksum': checksum or hashlib.md5(data).hexdigest()}))
+    def iter_range(self, start, length, stop):
+        self.reads.append(start)
+        if self.gate and start:
+            while not self.gate.wait(.01):
+                if stop.is_set():
+                    raise FlowError('Просмотр завершён')
+        for pos in range(start, start + length, 1024):
+            if stop.is_set():
+                raise FlowError('Просмотр завершён')
+            if self.delay:
+                time.sleep(self.delay)
+            yield self.data[pos:min(start + length, pos + 1024)]
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def fixture(monkeypatch, tmp_path):
+    monkeypatch.setattr(cache, 'CHUNK', 16 * 1024)
+    monkeypatch.setattr('flow.power.active_transfer', contextlib.nullcontext)
+    data, reads = bytes(range(251)) * 4400, []
+    info = {'Size': len(data), 'ID': 'owned', 'ModTime': 'version-1', 'IsDir': False,
+            'Hashes': {'md5': hashlib.md5(data).hexdigest()}}
+    monkeypatch.setattr(d, 'stat_file', lambda source: info)
+    factory = lambda path, actual: Source(data, reads, delay=.005)
+    monkeypatch.setattr('flow.drive_stream.drive_ranges', factory)
+    folder = tmp_path / 'chosen';folder.mkdir()
+    db = Database()
+    opts = {**config(), 'video_variants': None, 'name': 'Own movie.mp4', 'expected_bytes': len(data),
+            'split_variants': False, 'movie_folders': False, 'delete_original': False}
+    def add():
+        return db.add('cloud', 'cloud:Films/Own movie.mp4', 'Own movie.mp4', str(folder), opts,
+                      {'title': 'Own movie.mp4', 'cloud_identity': {k: info[k] for k in ('Size', 'ID', 'ModTime')},
+                       '_size': {'bytes': len(data), 'approximate': False}})
+    return SimpleNamespace(data=data, reads=reads, info=info, db=db, folder=folder, add=add)
+
+
+def test_cloud_download_enters_normal_queue_records_graph_and_publishes_verified_file(fixture):
+    f=fixture;jid=f.add();perform(f.db.claim())
+    job=f.db.get(jid)
+    assert job['state']=='done',job['error']
+    assert (f.folder/'Own movie.mp4').read_bytes()==f.data
+    assert job['output']==str(f.folder/'Own movie.mp4')
+    assert job['bytes_done']==job['bytes_total']==len(f.data)
+    assert not list(f.folder.glob('.flow-download-*'))
+    with f.db.connect() as conn:
+        samples=conn.execute("SELECT speed FROM transfer_samples WHERE job_id=? AND phase='downloading'",(jid,)).fetchall()
+    assert any(row['speed']>0 for row in samples)
+    assert len(f.db.media())==1
+
+
+def test_pause_resume_preserves_completed_cloud_parts(fixture, monkeypatch):
+    f=fixture;jid=f.add();gate=threading.Event()
+    monkeypatch.setattr('flow.drive_stream.drive_ranges',lambda *a:Source(f.data,f.reads,gate=gate))
+    thread=threading.Thread(target=perform,args=(f.db.claim(),));thread.start()
+    deadline=time.monotonic()+5
+    while (f.db.get(jid)['bytes_done']<cache.CHUNK) and time.monotonic()<deadline:
+        time.sleep(.05)
+    f.db.control(jid,'pause');thread.join(5)
+    assert not thread.is_alive() and f.db.get(jid)['state']=='paused'
+    assert not (f.folder/'Own movie.mp4').exists()
+    assert list(f.folder.glob('.flow-download-*'))
+    gate.set();f.db.control(jid,'resume');perform(f.db.claim())
+    assert f.db.get(jid)['state']=='done',f.db.get(jid)['error']
+    assert f.reads.count(0)==1
+    assert (f.folder/'Own movie.mp4').read_bytes()==f.data
+
+
+def test_checksum_failure_and_existing_destination_never_publish_bad_data(fixture, monkeypatch):
+    f=fixture
+    monkeypatch.setattr('flow.drive_stream.drive_ranges',lambda *a:Source(f.data,[],checksum='0'*32))
+    jid=f.add();perform(f.db.claim())
+    assert f.db.get(jid)['state']=='error'
+    assert not (f.folder/'Own movie.mp4').exists()
+    existing=f.folder/'Own movie.mp4';existing.write_bytes(b'keep original')
+    jid=f.add();perform(f.db.claim())
+    assert f.db.get(jid)['state']=='error'
+    assert existing.read_bytes()==b'keep original'
+
+
+def test_ready_playback_cache_is_copied_without_network_and_original_retained(fixture, monkeypatch, tmp_path):
+    f=fixture
+    prepared=tmp_path/'cached-video';prepared.write_bytes(f.data)
+    monkeypatch.setattr(cache.WatchCache,'ready',lambda *a:prepared)
+    monkeypatch.setattr('flow.drive_stream.drive_ranges',lambda *a:pytest.fail('Unnecessary network download'))
+    jid=f.add();perform(f.db.claim())
+    assert f.db.get(jid)['state']=='done',f.db.get(jid)['error']
+    assert f.db.get(jid)['meta']['cloud_cached_source']
+    assert prepared.read_bytes()==(f.folder/'Own movie.mp4').read_bytes()==f.data
+
+
+def test_changed_source_and_missing_volume_stop_without_creating_file(fixture):
+    f=fixture;jid=f.add();f.info['ModTime']='changed';perform(f.db.claim())
+    assert f.db.get(jid)['state']=='error'
+    assert not list(f.folder.iterdir())
+    assert not f.reads
+
+
+def test_download_name_preserves_extension_without_path_traversal():
+    assert d.download_name('a'*250+'.mkv').endswith('.mkv')
+    assert len(d.download_name('a'*250+'.mkv'))<=160
+    assert '/' not in d.download_name('../../outside.mp4')
+
+
+def test_disconnected_destination_waits_without_downloading_or_fallback(fixture):
+    f=fixture
+    jid=f.db.add('cloud','cloud:owned','Own movie.mp4',str(f.folder),
+        {**config(),'video_variants':None,'volume':{'mount':'/Volumes/FlowTest','device':-1}}, {})
+    perform(f.db.claim())
+    assert f.db.get(jid)['state']=='waiting_disk'
+    assert not f.reads and not list(f.folder.iterdir())
+
+
+def test_temporary_cloud_failure_returns_to_normal_retry_queue(fixture, monkeypatch):
+    f=fixture
+    def offline(*args):
+        raise ConnectionError('synthetic network interruption')
+    monkeypatch.setattr('flow.drive_stream.drive_ranges',offline)
+    jid=f.add();perform(f.db.claim())
+    assert f.db.get(jid)['state']=='waiting_network'
+    assert not (f.folder/'Own movie.mp4').exists()

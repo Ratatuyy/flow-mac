@@ -278,32 +278,42 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
             os.fsync(out.fileno())
         if not cloned and hashes(partial) != expected:
             raise FlowError("Проверка локального временного файла не пройдена")
-        import sys
-
-        if sys.platform == "darwin":
-            import ctypes, errno
-
-            libc = ctypes.CDLL(None, use_errno=True)
-            rename_exclusive = libc.renamex_np
-            rename_exclusive.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-            rename_exclusive.restype = ctypes.c_int
-            # RENAME_EXCL: publish atomically and refuse replacement, including on supported external filesystems.
-            if rename_exclusive(os.fsencode(partial), os.fsencode(target), 4) != 0:
-                code = ctypes.get_errno()
-                if code == errno.EEXIST:
-                    raise FlowError("Файл назначения появился во время передачи; он не перезаписан")
-                if code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
-                    publish_exclusive_copy(partial, target, guard, identity)
-                else:
-                    raise OSError(code, os.strerror(code), str(target))
-        else:
-            os.link(partial, target)
-            partial.unlink()
+        publish_local(partial, target, guard, identity)
     guard()
     if on_verify:
         on_verify()
     verify(path, dest, expected)
     return expected
+
+
+def publish_local(partial, target, guard, identity=None):
+    """Publish a verified local partial without replacing any existing file."""
+    guard()
+    require_volume(str(target), identity)
+    import sys
+
+    if sys.platform == "darwin":
+        import ctypes, errno
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        rename_exclusive = libc.renamex_np
+        rename_exclusive.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        rename_exclusive.restype = ctypes.c_int
+        # RENAME_EXCL: publish atomically and refuse replacement, including on supported external filesystems.
+        if rename_exclusive(os.fsencode(partial), os.fsencode(target), 4) != 0:
+            code = ctypes.get_errno()
+            if code == errno.EEXIST:
+                raise FlowError("Файл назначения появился во время передачи; он не перезаписан")
+            if code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
+                publish_exclusive_copy(partial, target, guard, identity)
+            else:
+                raise OSError(code, os.strerror(code), str(target))
+    else:
+        try:
+            os.link(partial, target)
+        except FileExistsError:
+            raise FlowError('Файл назначения появился во время передачи; он не перезаписан') from None
+        partial.unlink()
 
 
 def remove_original(path: Path, expected: dict, original_stat: tuple):

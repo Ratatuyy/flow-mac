@@ -235,6 +235,10 @@ class Details(ModalScreen):
         info = (f"Прошло активного времени: {remaining_label(elapsed)}    "
                 f"Осталось: {'≈ ' + remaining_label(eta) if eta is not None else '—'}\n"
                 + " · ".join(dates) + "\nНазначение: " + destination_label(job["dest"]))
+        if job['kind'] == 'cloud':
+            info += '\nСохранение выбранного файла с Google Drive без изменения качества. Облачный оригинал остаётся.'
+            if job['meta'].get('cloud_cached_source'):
+                info += '\nИспользуется уже подготовленная копия на Mac; повторное скачивание не требуется.'
         if encoded:
             info += "\n\n" + encoding.description(encoded)
         if job["meta"].get("active_variant") and job["state"] == "processing":

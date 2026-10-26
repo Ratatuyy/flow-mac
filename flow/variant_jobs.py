@@ -149,7 +149,7 @@ def run_version(executor):
 def cleanup_family(db, pid):
     """Only the last successful version may release the shared source."""
     parent = db.get(pid)
-    if not parent or parent['meta'].get('variant_cleanup_done') or parent['state'] not in ('done', 'seeding'):
+    if not parent or not split_family(parent['options']) or parent['meta'].get('variant_cleanup_done') or parent['state'] not in ('done', 'seeding'):
         return
     siblings = children(db, pid)
     expected = {k for k,v in parent['options'].get('video_variants', {}).items() if k != 'original' and v}

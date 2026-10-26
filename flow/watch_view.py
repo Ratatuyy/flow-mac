@@ -1,5 +1,5 @@
 """Compact cloud folder browser inside the terminal app."""
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
 import webbrowser
 
@@ -30,13 +30,12 @@ class WatchActions(ModalScreen):
                                         self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
             yield Static('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.', classes='muted')
             with Horizontal(classes='buttons'):
-                yield Button('В IINA', id='play-iina', variant='primary')
+                yield Button('В IINA', id='play-iina')
                 yield Button('В браузере', id='play-web')
             with Horizontal(classes='buttons'):
                 yield Button('Подготовить без остановок', id='prepare-video')
             with Horizontal(classes='buttons'):
-                yield Button('Сначала в IINA', id='start-iina')
-                yield Button('Сначала в браузере', id='start-web')
+                yield Button('Скачать на ноутбук…', id='download-video')
             yield Button('Закрыть', id='watch-dismiss')
 
     @on(Button.Pressed)
@@ -46,9 +45,65 @@ class WatchActions(ModalScreen):
         self.dismiss()
         if action == 'prepare-video':
             self.browser.app.push_screen(WatchPreparation(self.browser, self.entry))
-        elif action != 'watch-dismiss':
-            self.browser.open_video(self.entry['rel'], web=action.endswith('web'),
-                                    from_start=action.startswith('start'))
+        elif action == 'download-video':
+            self.browser.download_video(self.entry)
+        elif action in ('play-iina', 'play-web'):
+            self.browser.open_video(self.entry['rel'], web=action == 'play-web')
+
+
+class WatchDownload(ModalScreen):
+    BINDINGS = [('escape', 'dismiss', 'Отмена')]
+
+    def __init__(self, browser, entry, source, folder, volume):
+        super().__init__()
+        self.browser, self.entry, self.source = browser, entry, source
+        self.folder, self.volume = folder, volume
+
+    def compose(self):
+        from .cloud_download import download_name
+        with VerticalScroll(id='dialog'):
+            yield Static('Скачать на ноутбук', classes='section')
+            yield Static(Text(self.entry['Name'], style='bold'))
+            yield Static(Text(file_label(self.entry, self.entry.get('Info'))))
+            yield Static(Text(str(Path(self.folder) / download_name(self.entry['Name']))))
+            yield Static('Выбранный файл сохранится без сжатия и изменения качества. Оригинал на Google Drive останется. Прогресс и управление будут в «Очереди».', classes='muted')
+            with Horizontal(classes='buttons'):
+                yield Button('Скачать', id='download-confirm', variant='primary')
+                yield Button('Отмена', id='download-dismiss')
+
+    @on(Button.Pressed)
+    def pressed(self, event):
+        event.stop()
+        if event.button.id != 'download-confirm':
+            self.dismiss()
+            return
+        from .db import Database
+        from .cloud_download import download_name
+        from .safety import require_volume
+        from textual.widgets import TabbedContent
+        try:
+            require_volume(self.folder, self.volume)
+            db = Database()
+            name = download_name(self.entry['Name'])
+            existing = next((j for j in db.jobs() if j['kind'] == 'cloud' and j['source'] == self.source
+                             and j['dest'] == self.folder and j['options'].get('name') == name
+                             and j['state'] not in ('done', 'cancelled', 'error')), None)
+            if not existing:
+                options = {'name': name, 'volume': self.volume, 'expected_bytes': self.entry.get('Size', 0),
+                           'video_variants': None, 'split_variants': False, 'delete_original': False,
+                           'auto_cleanup': True, 'movie_folders': False, 'audio_only': False, 'mode': 'safe'}
+                meta = {'title': name, 'extractor_key': 'GoogleDrive',
+                        '_size': {'bytes': self.entry.get('Size', 0), 'approximate': False},
+                        'cloud_identity': {k: self.entry[k] for k in ('Size', 'ID', 'ModTime') if k in self.entry}}
+                db.add('cloud', self.source, name, self.folder, options, meta)
+            db.set_setting('watch_download_folder', self.folder)
+            self.dismiss()
+            self.app.start_worker()
+            self.app.query_one('#tabs', TabbedContent).active = 'queue'
+            self.app.refresh_queue()
+            self.app.notify('Файл уже в очереди' if existing else 'Скачивание добавлено в очередь')
+        except Exception as error:
+            self.app.notify(str(error), severity='error')
 
 
 class WatchPreparation(ModalScreen):
@@ -62,7 +117,7 @@ class WatchPreparation(ModalScreen):
     def compose(self):
         with VerticalScroll(id='dialog'):
             yield Static(Text(self.entry['Name'], style='bold'))
-            yield Static('Подготовка на Mac без изменения качества. После проверки можно смотреть без зависимости от сети.', classes='muted')
+            yield Static('Сначала файл целиком скачивается в служебный кэш на Mac и проверяется. Затем его можно смотреть без зависимости от сети, в выбранном качестве.', classes='muted')
             yield ProgressBar(total=100, show_eta=False, id='prepare-progress')
             yield Static('Начинаем подготовку…', id='prepare-status')
             yield Static('Кэш ограничен 30 ГБ, старые копии удаляются автоматически. Закрытие этого окна оставляет подготовку в фоне.', classes='muted')
@@ -339,6 +394,23 @@ class WatchBrowser(Vertical):
             entry = self.selected()
             if entry and not entry['IsDir']:
                 self.open_video(entry['rel'], web=action.endswith('web'))
+
+    @work(thread=True, group='watch-download-folder', exclusive=True)
+    def download_video(self, entry):
+        from .dialogs import choose_folder
+        from .db import Database
+        from .safety import volume_identity
+        root = self.root or config()['watch_root']
+        source = join(root, entry['rel'])
+        try:
+            initial = Database().setting('watch_download_folder', str(Path.home() / 'Downloads'))
+            folder = choose_folder(initial)
+            if folder:
+                volume = volume_identity(folder)
+                self.app.call_from_thread(self.app.push_screen,
+                    WatchDownload(self, entry, source, folder, volume))
+        except Exception as error:
+            self.app.call_from_thread(self.app.notify, str(error), severity='error')
 
     @work(thread=True)
     def open_video(self, rel, web=False, from_start=False):

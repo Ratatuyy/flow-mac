@@ -325,6 +325,9 @@ class Executor:
         if kind == "variant":
             from .variant_jobs import run_version
             run_version(self)
+        elif kind == "cloud":
+            from .cloud_download import download
+            download(self)
         elif kind == "upload":
             self.local_upload()
         elif kind == "torrent":

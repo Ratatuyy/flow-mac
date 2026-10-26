@@ -109,6 +109,10 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 #watch-tools-dialog Button { width: auto; max-width: 100%; }
 #tools-results { height: 10; }
 
-WatchActions #dialog, WatchPreparation #dialog { padding: 1 2; }
-WatchActions .buttons, WatchPreparation .buttons { height: 3; min-height: 3; margin: 0; }
+WatchActions #dialog, WatchPreparation #dialog, WatchDownload #dialog { padding: 1 2; }
+WatchActions .buttons, WatchPreparation .buttons, WatchDownload .buttons { height: 3; min-height: 3; margin: 0; }
 WatchPreparation ProgressBar { margin: 1 0; height: 1; }
+
+/* A one-line overflow control, with no empty button rectangle. */
+#watch-root-toolbar #watch-tools { width: 3; min-width: 3; height: 1; min-height: 1; border: none; background: transparent; color: $text-muted; padding: 0; margin: 1 0 1 1; content-align: center middle; }
+#watch-root-toolbar #watch-tools:hover, #watch-root-toolbar #watch-tools:focus { color: $primary; background: $primary 10%; text-style: bold; }

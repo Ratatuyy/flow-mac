@@ -414,3 +414,65 @@ async def test_preparation_dialog_tracks_real_status_and_keeps_quality_choice(mo
         modal.query_one('#prepared-open', Button).press()
         await pilot.pause(.1)
         assert opened == [entry['rel']]
+
+
+@pytest.mark.parametrize('size', [(110, 40), (80, 24), (64, 22)])
+async def test_watch_download_dialog_queues_local_copy_and_overflow_is_only_three_dots(monkeypatch, tmp_path, size):
+    from flow.ui import FlowApp
+    from flow.watch_view import WatchBrowser, WatchActions, WatchDownload
+    from textual.widgets import Button
+    from flow.queue_view import QueueTable
+    import time
+    save_config({'watch_root': 'cloud:Library'})
+    monkeypatch.setattr('flow.ui.remotes', lambda: [])
+    monkeypatch.setattr('flow.watch.start', lambda **kw: None)
+    starts=[]
+    monkeypatch.setattr(FlowApp, 'start_worker', lambda self: starts.append(True))
+    entry={'Name':'Own episode.mp4','Path':'Own episode.mp4','rel':'Season/Own episode.mp4',
+           'Size':1000,'IsDir':False,'ID':'owned','ModTime':'same','Info':{'duration':100}}
+    monkeypatch.setattr(WatchBrowser,'request',lambda *a,**kw:{
+        'root':'cloud:Library','path':'Season','positions':{},'entries':[entry]})
+    choices=[]
+    monkeypatch.setattr('flow.dialogs.choose_folder',lambda initial: choices.append(initial) or str(tmp_path))
+    app=FlowApp()
+    async with app.run_test(size=size) as pilot:
+        app.query_one('#tabs',TabbedContent).active='library'
+        await pilot.pause(.2)
+        menu=app.query_one('#watch-tools',Button)
+        assert menu.region.height==1 and menu.region.width==3
+        assert not menu.styles.border_top[0] and str(menu.label)=='⋯'
+        view=app.query_one(WatchBrowser)
+        app.push_screen(WatchActions(view,entry));await pilot.pause(.1)
+        assert not app.screen.query('#start-iina') and not app.screen.query('#start-web')
+        assert app.screen.query_one('#play-iina',Button).variant==app.screen.query_one('#play-web',Button).variant
+        app.screen.query_one('#download-video',Button).press();await pilot.pause(.3)
+        assert isinstance(app.screen,WatchDownload) and choices
+        app.screen.query_one('#download-confirm',Button).press();await pilot.pause(.3)
+        jobs=Database().jobs();assert len(jobs)==1
+        job=jobs[0]
+        assert job['kind']=='cloud' and job['source']=='cloud:Library/Season/Own episode.mp4'
+        assert job['dest']==str(tmp_path) and job['bytes_total']==1000
+        assert job['options']['video_variants'] is None and not job['options']['delete_original']
+        assert app.query_one('#tabs',TabbedContent).active=='queue'
+        Database().update(job['id'],state='downloading',bytes_done=100,bytes_total=1000,
+                          speed=50,progress=.1,progress_at=time.time())
+        app.refresh_queue();await pilot.pause(.1)
+        assert app.query_one('#jobs',QueueTable).inline_graphs.get(job['id'])
+        # A second request for the same file/destination must not duplicate the queue.
+        app.push_screen(WatchDownload(view,entry,job['source'],str(tmp_path),{}));await pilot.pause(.1)
+        app.screen.query_one('#download-confirm',Button).press();await pilot.pause(.1)
+        assert len(Database().jobs())==1
+
+
+async def test_watch_download_cancelled_folder_picker_adds_nothing(monkeypatch):
+    from flow.ui import FlowApp
+    from flow.watch_view import WatchBrowser, WatchDownload
+    monkeypatch.setattr('flow.ui.remotes',lambda:[])
+    monkeypatch.setattr(FlowApp,'start_worker',lambda self:None)
+    monkeypatch.setattr('flow.dialogs.choose_folder',lambda initial:None)
+    app=FlowApp()
+    async with app.run_test(size=(100,36)) as pilot:
+        view=app.query_one(WatchBrowser)
+        view.download_video({'Name':'own.mp4','rel':'own.mp4','Size':100})
+        await pilot.pause(.2)
+        assert not isinstance(app.screen,WatchDownload) and not Database().jobs()
