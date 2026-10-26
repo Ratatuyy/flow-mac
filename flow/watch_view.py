@@ -202,6 +202,7 @@ class WatchBrowser(Vertical):
         self.loaded = False
         self.layout_key = None
         self.opening = False
+        self.totals = None
 
     def compose(self):
         with Horizontal(classes='buttons'):
@@ -248,6 +249,7 @@ class WatchBrowser(Vertical):
             start(open_browser=False)
             data = self.request('/api/list', path=path, refresh='1' if refresh else '0')
             self.app.call_from_thread(self.show_folder, data, generation)
+            self.app.call_from_thread(self.load_totals, path, generation, refresh)
             for entry in data['entries']:
                 if generation != self.generation or not self.is_mounted:
                     return
@@ -269,6 +271,7 @@ class WatchBrowser(Vertical):
         if generation != self.generation:
             return
         self.root, self.folder = data['root'], data['path']
+        self.totals = None
         self.positions = data['positions']
         self.entries = [{**f, 'rel': join(self.folder, f['Path']) if self.folder else f['Path']}
                         for f in data['entries']]
@@ -289,8 +292,45 @@ class WatchBrowser(Vertical):
         entries = self.entries if entries is None else entries
         files = [e for e in entries if not e['IsDir']]
         folders = len(entries) - len(files)
-        total = sum(max(0, e.get('Size', 0)) for e in files)
-        return f'Объектов: {len(entries)} · папок: {folders} · файлов: {len(files)} · размер файлов: {pretty_bytes(total)}'
+        summary = f'Объектов: {len(entries)} · папок: {folders} · файлов: {len(files)}'
+        totals = self.totals
+        if totals and totals.get('state') == 'ready':
+            summary += f" · вся папка: {'≥ ' if totals.get('unknown') else ''}{pretty_bytes(totals['bytes'])}"
+            if totals.get('unknown'):
+                summary += f" · без размера: {totals['unknown']}"
+        elif totals and totals.get('state') == 'error':
+            summary += ' · размер недоступен · «Обновить» для повтора'
+        else:
+            summary += ' · размер всей папки: считаем…'
+        return summary
+
+    @work(thread=True, group='watch-folder-size', exclusive=True)
+    def load_totals(self, path, generation, refresh=False):
+        from textual.worker import get_current_worker
+        import time
+        worker = get_current_worker()
+        try:
+            for attempt in range(400):
+                if worker.is_cancelled or generation != self.generation or not self.is_mounted:
+                    return
+                data = self.request('/api/folder-size', path=path, refresh='1' if refresh and attempt == 0 else '0')
+                if data.get('state') not in ('ready', 'loading', 'error'):
+                    return
+                self.app.call_from_thread(self.show_totals, data, generation)
+                if data['state'] != 'loading':
+                    return
+                time.sleep(.5)
+            if not worker.is_cancelled and self.is_mounted:
+                self.app.call_from_thread(self.show_totals, {'state': 'error'}, generation)
+        except Exception:
+            if not worker.is_cancelled and self.is_mounted:
+                self.app.call_from_thread(self.show_totals, {'state': 'error'}, generation)
+
+    def show_totals(self, data, generation):
+        if generation != self.generation or (data.get('root', self.root), data.get('path', self.folder)) != (self.root, self.folder):
+            return
+        self.totals = data
+        self.render_files()
 
     def update_info(self, rel, info, generation):
         if generation != self.generation:

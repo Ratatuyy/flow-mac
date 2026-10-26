@@ -213,6 +213,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not info or info.get('IsDir'):
                     raise FlowError('Видео не найдено')
                 self.reply(200, self.server.prepared.status(path, info))
+            elif parsed.path == "/api/folder-size":
+                rel = safe_relative(q.get("path", [""])[0])
+                root = config()["watch_root"]
+                result = self.server.folder_totals.get(join(root, rel) if rel else root,
+                                                       refresh=q.get("refresh") == ["1"])
+                self.reply(200, {"root": root, "path": rel, **result})
             elif parsed.path == "/api/list":
                 rel = safe_relative(q.get("path", [""])[0])
                 root = config()["watch_root"]
@@ -618,6 +624,8 @@ class WatchServer(ThreadingHTTPServer):
         from .watch_cache import WatchCache
         self.prepared = WatchCache()
         self.info_slot = threading.BoundedSemaphore(1)
+        from .folder_totals import FolderTotals
+        self.folder_totals = FolderTotals()
         self.active_streams = set()
         self.original_slots = threading.BoundedSemaphore(2)
         self.last_expire = 0
@@ -628,6 +636,8 @@ class WatchServer(ThreadingHTTPServer):
             self.last_expire = time.monotonic()
 
     def server_close(self):
+        if hasattr(self, 'folder_totals'):
+            self.folder_totals.close()
         if hasattr(self, 'browser'):
             self.browser.close()
         if hasattr(self, 'player_sync'):

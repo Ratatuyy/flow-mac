@@ -133,7 +133,7 @@ async def test_ui_defaults_and_selective_local_retention(tmp_path, monkeypatch):
     app = FlowApp()
     async with app.run_test(size=(100, 40)) as pilot:
         await pilot.pause(.2)
-        assert app.query_one('#variants-enabled', Checkbox).value
+        assert not app.query('#variants-enabled')
         assert app.query_one('#variant-dest-original', Checkbox).value
         assert app.query_one('#variant-dest-high', Checkbox).value
         assert app.query_one('#variant-dest-fhd', Checkbox).value

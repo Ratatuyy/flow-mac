@@ -24,7 +24,6 @@ from textual.widgets import (
     Label,
     ListItem,
     ListView,
-    Markdown,
     Select,
     Static,
     Switch,
@@ -48,6 +47,23 @@ from .queue_stats import display_group, group_totals, work_elapsed, transfer_eta
 from .capacity import capacity_snapshot, capacity_label
 from . import encoding_status as encoding
 from .watch_view import WatchBrowser
+from .help_view import HelpView
+
+
+class FormScroll(VerticalScroll):
+    """One terminal line per wheel event, with no queued scrolling animation."""
+
+    def on_mouse_scroll_down(self, event):
+        if not event.ctrl and not event.shift:
+            event.prevent_default()
+            event.stop()
+            self.scroll_to(y=self.scroll_y + 1, animate=False, immediate=True)
+
+    def on_mouse_scroll_up(self, event):
+        if not event.ctrl and not event.shift:
+            event.prevent_default()
+            event.stop()
+            self.scroll_to(y=self.scroll_y - 1, animate=False, immediate=True)
 
 
 def destination_label(path):
@@ -694,7 +710,7 @@ class FlowApp(App):
         yield Static("", id="health")
         with TabbedContent(initial="new", id="tabs"):
             with TabPane("Добавить", id="new"):
-                with VerticalScroll(id="new-form"):
+                with FormScroll(id="new-form"):
                     yield Static("1. Что скачать или передать", classes="section")
                     with Horizontal(id="source-type-row"):
                         yield Select(
@@ -714,16 +730,15 @@ class FlowApp(App):
                     with Horizontal(classes="row", id="destination-row"):
                         yield Static(destination_label(cfg["destination"]), id="destination-summary")
                         yield Button("Изменить папку…", id="browse")
-                    with Collapsible(title="Недавние папки и точный путь", id="location-options", collapsed=True):
+                    with Collapsible(title="Недавние папки", id="location-options", collapsed=True):
                         yield Input(
-                            cfg["destination"], placeholder="Путь папки или подключение rclone", id="destination"
+                            cfg["destination"], id="destination", classes="hidden"
                         )
                         yield Select(
                             [(x, x) for x in dict.fromkeys(cfg["favorites"] + cfg["recent"])],
                             prompt="Избранные и недавние папки",
                             id="favorite",
                         )
-                    yield Checkbox("Создать отдельную папку для фильма и всех его версий", value=cfg["movie_folders"], id="movie-folders")
                     yield Static("", id="download-summary", classes="muted")
                     with Collapsible(title="Качество и способ скачивания", id="download-options", collapsed=True):
                         with Horizontal(classes="row"):
@@ -786,23 +801,30 @@ class FlowApp(App):
                             yield Input(
                                 placeholder="Имя файла без расширения для одного видео (необязательно)", id="filename"
                             )
-                    with Collapsible(title="Версии для просмотра и хранение", id="viewing-options", collapsed=True):
-                        yield Checkbox("Подготовить версии видео", value=True, id="variants-enabled")
-                        yield Static("В назначение — папка, выбранная выше. На Mac — отдельная папка ниже. Каждая версия готовится и отправляется по очереди; исходник хранится до завершения всех версий.", classes="muted")
-                        with Horizontal(classes="buttons"):
-                            yield Button("Три основные", id="variants-default")
-                            yield Button("Все версии", id="variants-all")
-                            yield Button("Только Full HD", id="variants-fhd")
+                    with Collapsible(title="Версии для просмотра и хранения", id="viewing-options", collapsed=True):
+                        yield Static("Сжатые копии легче смотреть при медленном интернете. Оригинал не изменяется.", id="variants-intro", classes="muted")
+                        with Horizontal(id="variant-headings"):
+                            yield Static("Версия", classes="variant-label")
+                            yield Static("В выбранную папку", id="variant-dest-heading", classes="variant-target")
+                            yield Static("Ещё на Mac", classes="variant-target")
                         from .variants import PROFILES, DEFAULT_PROFILES
-                        for key, (label, *_rest) in PROFILES.items():
-                            with Horizontal(classes="row variant-row"):
-                                yield Static(label, classes="variant-label")
-                                yield Checkbox("В назначение", value=key in DEFAULT_PROFILES, id="variant-dest-" + key)
-                                yield Checkbox("На Mac", id="variant-local-" + key)
-                        with Horizontal(classes="row"):
-                            yield Input(str(Path.home() / "Movies" / "Flow"), placeholder="Папка для сохраняемых локальных версий", id="variants-local-dir")
-                            yield Button("Папка на Mac…", id="variants-folder")
-                        yield Static("Сжатые версии: HEVC/MP4, до двух звуковых дорожек (русская и английская), AAC стерео. HDR сохраняется при совместимом исходнике; Dolby Vision и полный набор дорожек остаются в оригинале. 2K здесь означает 2560×1440. Без увеличения исходного разрешения. Подготовка требует времени и свободного места. Для обычных файлов без видео настройки не применяются.", classes="muted")
+                        labels = {"original": "Оригинал", "high": "Сжатое · до 4K", "qhd": "2K · 1440p",
+                                  "fhd": "Full HD · 1080p", "small": "Экономное · 720p"}
+                        for key in PROFILES:
+                            with Horizontal(classes="variant-row"):
+                                yield Static(labels[key], classes="variant-label")
+                                yield Checkbox("", value=key in DEFAULT_PROFILES, id="variant-dest-" + key,
+                                               tooltip=labels[key] + " → выбранная папка")
+                                yield Checkbox("", id="variant-local-" + key,
+                                               tooltip=labels[key] + " → сохранить дополнительно на Mac")
+                        with Horizontal(classes="row", id="variants-local-folder"):
+                            yield Input(str(Path.home() / "Movies" / "Flow"), placeholder="Папка для копий на Mac", id="variants-local-dir")
+                            yield Button("Выбрать папку…", id="variants-folder")
+                        yield Checkbox("Создать отдельную папку для фильма и всех его версий", value=cfg["movie_folders"], id="movie-folders")
+                        with Collapsible(title="Формат, звук и качество", collapsed=True):
+                            yield Static("Сжатые копии: MP4/HEVC, до двух звуковых дорожек (русская и английская), AAC стерео. Совместимый HDR сохраняется; Dolby Vision и все исходные дорожки остаются в оригинале. 2K — 2560×1440; разрешение не увеличивается. Версии создаются последовательно и требуют времени и места. Для обычных файлов без видео эти настройки не применяются.", classes="muted")
+                    yield Static("", id="version-plan", classes="muted")
+                    yield Button("Выбрать версии…", id="edit-versions", classes="text-action")
                     with Vertical(id="upload-options"):
                         yield Checkbox(
                             "Переместить: удалить оригинал только после проверки копии", id="delete-original"
@@ -942,8 +964,7 @@ class FlowApp(App):
                     )
                 yield Button("Сохранить настройки", id="save-settings", variant="primary")
             with TabPane("Помощь", id="help"):
-                with VerticalScroll():
-                    yield Markdown(Path(__file__).with_name("help.md").read_text())
+                yield HelpView(id="help-view")
         yield Footer()
 
     def on_mount(self):
@@ -978,6 +999,7 @@ class FlowApp(App):
 
     def action_help(self):
         self.query_one("#tabs", TabbedContent).active = "help"
+        self.query_one(HelpView).show_page("basic")
 
     def action_add(self):
         # Preserve confirmation for destructive upload mode, including keyboard invocation.
@@ -1072,19 +1094,64 @@ class FlowApp(App):
                 if not self.query_one("#delete-original", Checkbox).value
                 else "Перемещение: оригиналы удалятся после проверки результата."
             )
-        if self.query("#variants-enabled") and self.query_one("#variants-enabled", Checkbox).value:
-            labels = {"original": "оригинал", "high": "сжатое до 4K", "qhd": "1440p", "fhd": "Full HD", "small": "720p"}
-            selected = [label for key, label in labels.items() if any(
-                self.query_one("#variant-" + place + "-" + key, Checkbox).value for place in ("dest", "local"))]
-            text += "\nВерсии видео: " + (", ".join(selected) if selected else "ничего не выбрано")
-        if self.query_one("#movie-folders", Checkbox).value:
-            text += "\nGoogle Drive: оригинал и версии — в отдельной папке фильма; серии остаются в папке сезона."
         self.query_one("#download-summary", Static).update(Text(text))
+        self.refresh_version_plan()
+
+    def version_plan(self):
+        from .variants import PROFILES
+        if self.query_one("#audio-only", Checkbox).value or self.query_one("#mode", Select).value == "stream":
+            return None
+        plan = {key: [target for target, widget in (("destination", "dest"), ("local", "local"))
+                      if self.query_one("#variant-" + widget + "-" + key, Checkbox).value]
+                for key in PROFILES}
+        return plan if any(plan.values()) else None
+
+    def refresh_version_plan(self):
+        if not self.query("#version-plan"):
+            return
+        available = not self.query_one("#audio-only", Checkbox).value and self.query_one("#mode", Select).value != "stream"
+        for box in self.query(".variant-row Checkbox"):
+            box.disabled = not available
+        local = available and any(self.query_one("#variant-local-" + key, Checkbox).value for key in ("original", "high", "qhd", "fhd", "small"))
+        self.query_one("#variants-local-folder").display = local
+        dest = self.query_one("#destination", Input).value
+        cloud = remote(dest)
+        target_label = ("На Google Drive" if dest.split(":", 1)[0] in ("gdrive", "gdrive-flow") else "В облако") if cloud else "В выбранную папку"
+        self.query_one("#variant-dest-heading", Static).update(target_label)
+        labels = {"original": "оригинал", "high": "сжатое до 4K", "qhd": "сжатое 2K", "fhd": "сжатое Full HD", "small": "сжатое 720p"}
+        plan = self.version_plan()
+        lines = []
+        if plan:
+            main = [labels[key] for key, targets in plan.items() if "destination" in targets]
+            kept = [labels[key] for key, targets in plan.items() if "local" in targets]
+            if main:
+                lines.append(target_label + ": " + ", ".join(main) + ".")
+            if kept:
+                lines.append("На Mac: " + ", ".join(kept) + " → " + self.query_one("#variants-local-dir", Input).value)
+            if any(key != "original" and targets for key, targets in plan.items()):
+                lines.append("Сжатые версии будут созданы после скачивания исходного видео.")
+            if cloud and not kept:
+                lines.append("Копии версий на Mac не выбраны.")
+        else:
+            lines.append("Без дополнительного сжатия: исходный файл → выбранная папка.")
+            if available:
+                lines.append("Для удобного просмотра можно выбрать сжатые версии и место их хранения.")
+            else:
+                lines.append("Версии недоступны для аудио и потокового режима; выбранные отметки сохранены.")
+        if cloud and self.query_one("#movie-folders", Checkbox).value:
+            lines.append("В отдельную папку фильма; серии — в папку сезона.")
+        self.query_one("#version-plan", Static).update(Text("\n".join(lines)))
 
     @on(Checkbox.Changed)
     def variant_selection_changed(self, event):
-        if (event.checkbox.id or "").startswith(("variant-", "variants-")) and self.is_mounted:
-            self.refresh_download_summary()
+        if (event.checkbox.id or "").startswith("variant-") or event.checkbox.id == "movie-folders":
+            if self.is_mounted:
+                self.refresh_version_plan()
+
+    @on(Input.Changed, "#variants-local-dir")
+    def local_version_folder_changed(self):
+        if self.is_mounted:
+            self.refresh_version_plan()
 
     @on(Select.Changed, "#source-kind")
     def source_kind_changed(self, event):
@@ -1103,16 +1170,12 @@ class FlowApp(App):
 
     @on(Select.Changed, "#quality, #container, #mode, #audio-format")
     def option_changed(self, event):
-        if event.select.id == "mode" and event.value == "stream":
-            self.query_one("#variants-enabled", Checkbox).value = False
         self.refresh_download_summary()
         if self.results and event.select.id in ("quality", "audio-format"):
             self.start_sizes()
 
     @on(Checkbox.Changed, "#audio-only")
     def audio_size_changed(self):
-        if self.query_one("#audio-only", Checkbox).value:
-            self.query_one("#variants-enabled", Checkbox).value = False
         self.refresh_download_summary()
         if self.results:
             self.start_sizes()
@@ -1389,13 +1452,11 @@ class FlowApp(App):
                 self.push_screen(
                     DestinationPicker(self.query_one("#destination", Input).value), self.destination_chosen
                 )
-            elif action in ("variants-default", "variants-all", "variants-fhd"):
-                from .variants import PROFILES, DEFAULT_PROFILES
-                chosen = DEFAULT_PROFILES if action == "variants-default" else PROFILES if action == "variants-all" else ("fhd",)
-                self.query_one("#variants-enabled", Checkbox).value = True
-                for key in PROFILES:
-                    self.query_one("#variant-dest-" + key, Checkbox).value = key in chosen
-                    self.query_one("#variant-local-" + key, Checkbox).value = False
+            elif action == "edit-versions":
+                panel = self.query_one("#viewing-options", Collapsible)
+                panel.collapsed = False
+                panel.scroll_visible(animate=False, top=True)
+                self.query_one("#variant-dest-original", Checkbox).focus(scroll_visible=False)
             elif action == "variants-folder":
                 self.choose_variants_folder()
             elif action == "native-file":
@@ -2109,14 +2170,13 @@ class FlowApp(App):
                 "movie_folders": self.query_one("#movie-folders", Checkbox).value,
                 "volume": planned_volume(dest),
             }
-            if self.query_one("#variants-enabled", Checkbox).value:
-                from .variants import PROFILES, selection
+            opts["split_variants"] = False
+            opts["video_variants"] = None
+            plan = self.version_plan()
+            if plan:
+                from .variants import selection
                 opts["split_variants"] = True
-                opts["video_variants"] = {
-                    key: [target for target, widget in (("destination", "dest"), ("local", "local"))
-                          if self.query_one("#variant-" + widget + "-" + key, Checkbox).value]
-                    for key in PROFILES
-                }
+                opts["video_variants"] = plan
                 opts["variants_local_dir"] = self.query_one("#variants-local-dir", Input).value
                 if any("local" in v for v in opts["video_variants"].values()):
                     opts["variants_local_volume"] = planned_volume(opts["variants_local_dir"])

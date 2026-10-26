@@ -247,6 +247,9 @@ async def test_watch_updates_keep_scroll_cursor_search_and_folder_totals(monkeyp
     entries = [{'Name': f'Episode {i:02}.mp4', 'Path': f'Episode {i:02}.mp4',
                 'Size': 1000000000, 'IsDir': False, 'Info': {'duration': 1200}} for i in range(30)]
     def request(self, route, **kw):
+        if route == '/api/folder-size':
+            return {'root': 'cloud:', 'path': 'Show/Season 1', 'state': 'ready',
+                    'bytes': 30000000000, 'count': 30, 'unknown': 0}
         return {'root': 'cloud:', 'path': 'Show/Season 1', 'entries': entries,
                 'positions': {}}
     monkeypatch.setattr(WatchBrowser, 'request', request)
@@ -279,7 +282,7 @@ async def test_watch_updates_keep_scroll_cursor_search_and_folder_totals(monkeyp
         assert view.query_one('#watch-search', Input).value == 'Episode 02'
         assert table.row_count == 1
         assert 'Показано 1 из 30' in str(view.query_one('#watch-status', Static).content)
-        assert '1.0 ГБ' in str(view.query_one('#watch-status', Static).content)
+        assert '30.0 ГБ' in str(view.query_one('#watch-status', Static).content)
         save_config({'watch_table_background': False})
         view.refresh_positions()
         await pilot.pause(.2)

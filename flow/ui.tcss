@@ -15,7 +15,7 @@ TabPane { padding: 1 2; }
 #source-type-row { height: 3; margin-bottom: 0; }
 #source-kind { width: 22; margin-right: 1; margin-bottom: 0; }
 #source-hint { margin: 0 0 1 0; }
-#source-actions { height: 3; margin-bottom: 0; }
+#source-actions { height: 3; margin-top: 1; margin-bottom: 0; }
 #native-file, #native-source-folder { width: auto; min-width: 12; margin: 0 1 0 0; }
 #new-form { height: 1fr; min-height: 3; }
 #primary-actions { height: 3; margin: 0; background: $surface; }
@@ -83,10 +83,26 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 #detail-stats { height: auto; padding: 1 0; border-top: solid $primary-muted; }
 #details-dialog #close { height: 3; }
 
-/* Video viewing versions share the established form layout. */
-.variant-row .variant-label { width: 2fr; height: auto; padding-top: 1; }
-.variant-row Checkbox { width: 1fr; }
-.narrow .variant-row .variant-label { width: 100%; padding-top: 0; }
+/* Keep quality and both destinations aligned, including compact terminals. */
+#variant-headings { height: auto; min-height: 2; color: $text-muted; }
+#variant-headings .variant-label, .variant-row .variant-label { width: 1fr; height: auto; }
+.variant-target, .variant-row Checkbox { width: 18; }
+#variant-headings .variant-target { height: auto; text-align: center; }
+.variant-row { height: 2; min-height: 2; margin: 0; }
+.variant-row Checkbox { height: 1; min-height: 1; border: none; padding: 0; margin: 0; content-align: center middle; }
+.narrow .variant-target, .narrow .variant-row Checkbox { width: 15; }
+#variants-intro { margin: 0 0 1 0; }
+#variants-local-folder { display: none; margin: 1 0; }
+#movie-folders { margin-top: 1; }
+#version-plan { margin: 0; }
+.text-action { width: auto; min-width: 0; height: 1; min-height: 1; border: none; padding: 0; background: transparent; color: $primary; text-style: none; margin: 0 2 0 0; }
+.text-action:hover, .text-action:focus { background: transparent; text-style: underline; }
+#edit-versions { margin: 0 0 1 0; }
+#help-view { height: 1fr; }
+#help-nav, #help-levels { height: auto; min-height: 1; margin-bottom: 1; }
+.narrow #help-levels { layout: vertical; height: 3; }
+#help-home, #help-levels { display: none; }
+#help-scroll { height: 1fr; }
 
 /* Embedded cloud browser: file names with metadata below, no extra columns. */
 #watch-pane { height: 1fr; }
