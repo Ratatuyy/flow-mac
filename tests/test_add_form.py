@@ -98,6 +98,9 @@ async def test_source_gap_and_precise_wheel_scroll(monkeypatch):
         await pilot.pause(.1)
         assert form.scroll_y == before + 1
         assert form.scroll_target_y == form.scroll_y
+        from textual.geometry import Region
+        form.scroll_to_region(Region(0, 30, 10, 1), immediate=True)
+        assert form.scroll_y == before + 1  # A pending automatic reveal cannot override the wheel.
         await pilot.pause(.3)
         assert form.scroll_y == before + 1
 

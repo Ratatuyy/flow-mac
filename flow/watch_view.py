@@ -6,49 +6,100 @@ import webbrowser
 import httpx
 from rich.text import Text
 from textual import on, work
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Static, ProgressBar
 
 from .config import config, pretty_bytes
 from .safety import FlowError, join
 from .watch_catalog import file_label
+from .playback_view import PlaybackGraph, presentation
 
 
 class WatchActions(ModalScreen):
     BINDINGS = [('escape', 'dismiss', 'Закрыть')]
 
-    def __init__(self, browser, entry):
+    def __init__(self, browser, entry, *, monitoring=False):
         super().__init__()
         self.browser, self.entry = browser, entry
+        self.monitoring = monitoring
 
     def compose(self):
         rel = self.entry['rel']
-        with VerticalScroll(id='dialog'):
-            yield Static(Text(self.entry['Name'], style='bold'))
-            yield Static(Text(file_label(self.entry, self.entry.get('Info'),
+        with Vertical(id='dialog'):
+            with VerticalScroll(id='watch-actions-body'):
+                yield Static(Text(self.entry['Name'], style='bold'))
+                yield Static(Text(file_label(self.entry, self.entry.get('Info'),
                                         self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
-            yield Static('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.', classes='muted')
-            with Horizontal(classes='buttons'):
-                yield Button('В IINA', id='play-iina')
-                yield Button('В браузере', id='play-web')
-            with Horizontal(classes='buttons'):
-                yield Button('Подготовить без остановок', id='prepare-video')
-            with Horizontal(classes='buttons'):
-                yield Button('Скачать на ноутбук…', id='download-video')
+                yield Static('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.', id='watch-resume-hint', classes='muted')
+                with Horizontal(classes='buttons'):
+                    yield Button('В IINA', id='play-iina')
+                    yield Button('В браузере', id='play-web')
+                with Horizontal(classes='buttons', id='watch-file-actions'):
+                    yield Button('Подготовить без остановок', id='prepare-video')
+                    yield Button('Скачать…', id='download-video', tooltip='Выбрать папку и сохранить файл')
+                with Vertical(id='watch-playback'):
+                    yield Static('Подключаем статистику IINA…', id='playback-status')
+                    yield Static('Получение видео', id='playback-rate')
+                    yield PlaybackGraph(id='playback-graph')
+                    with Grid(id='playback-facts'):
+                        yield Static('', id='playback-left')
+                        yield Static('', id='playback-right')
+                    yield Static('', id='playback-detail', classes='muted')
+                    yield Static('', id='playback-note', classes='muted')
+                    yield Static('Запас и данные IINA приблизительные. Чтение из облака усреднено за последние ≈3 с; ноль при полном буфере — нормальная пауза подгрузки. Закрытие окна не останавливает фильм.', classes='muted')
             yield Button('Закрыть', id='watch-dismiss')
+
+    def on_mount(self):
+        self.show_monitor(self.monitoring)
+        self.set_interval(1, self.refresh_playback)
+
+    def show_monitor(self, active=True):
+        was_active = self.monitoring and self.query_one('#watch-playback').display
+        self.monitoring = active
+        self.query_one('#dialog').set_class(active, 'monitoring')
+        self.query_one('#watch-playback').display = active
+        if active:
+            self.refresh_playback()
+            if not was_active and self.app.size.height < 35:
+                self.call_after_refresh(self.query_one('#watch-playback').scroll_visible, animate=False, top=True)
+
+    @work(thread=True, group='playback-statistics', exclusive=True)
+    def refresh_playback(self):
+        if not self.monitoring or not self.is_mounted or self.app.screen is not self:
+            return
+        try:
+            data = self.browser.request('/api/playback-status', path=self.entry['rel'])
+            self.app.call_from_thread(self.show_playback, data)
+        except Exception:
+            if self.is_mounted:
+                self.app.call_from_thread(self.query_one('#playback-status', Static).update,
+                    'Статистика пока недоступна. Само воспроизведение работает независимо от этого окна.')
+
+    def show_playback(self, data):
+        if not self.is_mounted:
+            return
+        view = presentation(data, self.entry)
+        for key, widget in (('state', 'status'), ('heading', 'rate'), ('left', 'left'),
+                            ('right', 'right'), ('detail', 'detail'), ('note', 'note')):
+            self.query_one('#playback-' + widget, Static).update(Text(view[key]))
+        self.query_one('#playback-graph', PlaybackGraph).show(data, view['local'])
 
     @on(Button.Pressed)
     def pressed(self, event):
         event.stop()
         action = event.button.id
+        if action == 'play-iina':
+            self.show_monitor()
+            self.browser.open_video(self.entry['rel'], monitor=False)
+            return
         self.dismiss()
         if action == 'prepare-video':
             self.browser.app.push_screen(WatchPreparation(self.browser, self.entry))
         elif action == 'download-video':
             self.browser.download_video(self.entry)
-        elif action in ('play-iina', 'play-web'):
-            self.browser.open_video(self.entry['rel'], web=action == 'play-web')
+        elif action == 'play-web':
+            self.browser.open_video(self.entry['rel'], web=True)
 
 
 class WatchDownload(ModalScreen):
@@ -62,7 +113,7 @@ class WatchDownload(ModalScreen):
     def compose(self):
         from .cloud_download import download_name
         with VerticalScroll(id='dialog'):
-            yield Static('Скачать на ноутбук', classes='section')
+            yield Static('Скачать файл', classes='section')
             yield Static(Text(self.entry['Name'], style='bold'))
             yield Static(Text(file_label(self.entry, self.entry.get('Info'))))
             yield Static(Text(str(Path(self.folder) / download_name(self.entry['Name']))))
@@ -453,10 +504,12 @@ class WatchBrowser(Vertical):
             self.app.call_from_thread(self.app.notify, str(error), severity='error')
 
     @work(thread=True)
-    def open_video(self, rel, web=False, from_start=False):
+    def open_video(self, rel, web=False, from_start=False, monitor=True):
         if not self.app.call_from_thread(self.begin_open, web):
             return
         try:
+            if not web and monitor:
+                self.app.call_from_thread(self.show_player_monitor, rel)
             from .watch import address, start, token
             start(open_browser=False)
             if web:
@@ -471,6 +524,16 @@ class WatchBrowser(Vertical):
             self.app.call_from_thread(self.app.notify, str(error), severity='error')
         finally:
             self.app.call_from_thread(self.end_open)
+
+    def show_player_monitor(self, rel):
+        screen = self.app.screen
+        if isinstance(screen, WatchActions) and screen.entry['rel'] == rel:
+            if not screen.monitoring:
+                screen.show_monitor()
+            return
+        entry = next((e for e in self.entries if e['rel'] == rel), None)
+        if entry:
+            self.app.push_screen(WatchActions(self, entry, monitoring=True))
 
     def begin_open(self, web):
         if self.opening:

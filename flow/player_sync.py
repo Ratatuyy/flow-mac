@@ -48,6 +48,11 @@ class PlayerSync:
         self.serial = 0
         self.closed = threading.Event()
         self.thread = None
+        self.metrics_lock = threading.Lock()
+        self.metrics_target = None
+        self.metrics_until = 0
+        self.metrics = {}
+        self.metrics_key = None
         from .db import Database
         saved = Database().setting('watch_player_socket', 'iina.sock')
         self.socket_path = HOME / (saved if isinstance(saved, str) and re.fullmatch(r'iina(?:-[a-f0-9]{16})?\.sock', saved) else 'iina.sock')
@@ -94,9 +99,14 @@ class PlayerSync:
         root, rel, expected = self.current
         try:
             if self.request(['get_property', 'path']) != expected:
+                with self.metrics_lock:
+                    if self.metrics_target == (root, rel):
+                        self.metrics_key = (root, rel)
+                        self.metrics = {'sampled': time.monotonic(), 'state': 'inactive'}
                 return  # Never attribute unrelated files opened in IINA to this movie.
             pos = self.request(['get_property', 'time-pos'])
         except FlowError:
+            self.sample_metrics(root, rel, None, None)
             return  # Properties are unavailable while IINA initially buffers/loads.
         try:
             duration = self.request(['get_property', 'duration'])
@@ -108,6 +118,69 @@ class PlayerSync:
             if duration and math.isfinite(duration):
                 from .db import Database
                 Database().set_setting('watch-duration:' + root + '/' + rel, duration)
+        self.sample_metrics(root, rel, pos, duration)
+
+    def playback_snapshot(self, root, rel):
+        """HTTP/UI reads cached values only; it never waits for the IPC lock."""
+        now = time.monotonic()
+        with self.metrics_lock:
+            self.metrics_target, self.metrics_until = (root, rel), now + 5
+            if self.metrics_key != (root, rel):
+                return {'state': 'waiting', 'fresh': False}
+            result = dict(self.metrics)
+            result['fresh'] = now - result.get('sampled', 0) < 4
+            return result
+
+    def sample_metrics(self, root, rel, position, duration):
+        from .playback_stats import number
+        key = (root, rel)
+        now = time.monotonic()
+        with self.metrics_lock:
+            if self.metrics_target != key or now > self.metrics_until:
+                return
+            previous = dict(self.metrics) if self.metrics_key == key else {}
+        # Optional local properties are queried only while the monitor is visible.
+        # Missing properties do not disconnect the player or affect playback.
+        def get(name):
+            try:
+                return self.request(['get_property', name])
+            except FlowError:
+                return None
+        cache = get('demuxer-cache-state')
+        cache = cache if isinstance(cache, dict) else {}
+        video = get('video-params')
+        video = video if isinstance(video, dict) else {}
+        paused, buffering = get('pause'), get('paused-for-cache')
+        inactive = get('idle-active') if number(position) is None else False
+        reserve = number(cache.get('cache-duration'))
+        known_reserves = [v for v in (number(previous.get('reserve_peak')), reserve) if v is not None]
+        peak = max(known_reserves) if known_reserves else None
+        stalls = previous.get('stalls') or 0
+        if buffering is True and previous.get('buffering') is False and previous.get('has_played'):
+            stalls += 1
+        current_position, old_position = number(position), number(previous.get('position'))
+        advanced = current_position is not None and old_position is not None and current_position > old_position + .05
+        has_played = previous.get('has_played', False) or (advanced and buffering is False and paused is False)
+        remaining_cached = False
+        if cache.get('eof-cached') and current_position is not None and number(duration) is not None:
+            ranges = cache.get('seekable-ranges', [])
+            for region in ranges if isinstance(ranges, list) else []:
+                if not isinstance(region, dict):
+                    continue
+                start, end = number(region.get('start')), number(region.get('end'))
+                if start is not None and end is not None and start <= current_position + .1 and end >= duration - 1:
+                    remaining_cached = True
+                    break
+        value = {'sampled': now, 'state': 'inactive' if inactive else 'playing' if number(position) is not None else 'loading',
+                 'position': number(position), 'duration': number(duration), 'reserve': reserve,
+                 'reserve_peak': peak, 'buffer_bytes': number(cache.get('fw-bytes')),
+                 'input_speed': number(cache.get('raw-input-rate')), 'idle': cache.get('idle'),
+                 'eof': cache.get('eof-cached'), 'paused': paused, 'buffering': buffering,
+                 'remaining_cached': remaining_cached,
+                 'has_played': has_played, 'stalls': stalls if buffering is not None else None,
+                 'width': number(video.get('w')), 'height': number(video.get('h'))}
+        with self.metrics_lock:
+            self.metrics_key, self.metrics = key, value
 
     def poll(self):
         while not self.closed.wait(1):

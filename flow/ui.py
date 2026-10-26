@@ -12,6 +12,7 @@ from textual import on, work
 from textual.app import App
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.geometry import Offset
 from textual.screen import ModalScreen
 from textual.theme import Theme
 from textual.widgets import (
@@ -57,18 +58,32 @@ class FormScroll(VerticalScroll):
         # Expansion/focus can schedule an automatic animated scroll after a wheel
         # event. Keep those movements immediate as well, so no old motion resumes.
         kwargs["animate"] = False
+        kwargs["immediate"] = True
         super().scroll_to(x, y, **kwargs)
+
+    def scroll_to_region(self, region, **kwargs):
+        # A deferred reveal from an expanded section must not undo a wheel event.
+        explicit = kwargs.get('top') or kwargs.get('center') or kwargs.get('force')
+        if time.monotonic() < getattr(self, '_manual_until', 0) and not explicit:
+            return Offset()
+        kwargs['animate'] = False
+        return super().scroll_to_region(region, **kwargs)
+
+    def on_key(self):
+        self._manual_until = 0  # Keyboard focus/navigation may reveal its target.
 
     def on_mouse_scroll_down(self, event):
         if not event.ctrl and not event.shift:
             event.prevent_default()
             event.stop()
+            self._manual_until = time.monotonic() + .5
             self.scroll_to(y=self.scroll_y + 1, animate=False, immediate=True)
 
     def on_mouse_scroll_up(self, event):
         if not event.ctrl and not event.shift:
             event.prevent_default()
             event.stop()
+            self._manual_until = time.monotonic() + .5
             self.scroll_to(y=self.scroll_y - 1, animate=False, immediate=True)
 
 

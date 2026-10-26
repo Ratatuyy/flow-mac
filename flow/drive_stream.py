@@ -17,6 +17,7 @@ class DriveRanges:
         self.url = API + '/drive/v3/files/' + quote(info['ID'], safe='')
         self.size = info['Size']
         self.refresh_lock = threading.Lock()
+        self.on_bytes = None
 
     def close(self):
         self.drive.close()
@@ -69,6 +70,11 @@ class DriveRanges:
                             if offset + len(block) > request_end + 1:
                                 raise FlowError('Google Drive вернул лишние байты диапазона.')
                             offset += len(block)
+                            if self.on_bytes is not None:
+                                try:
+                                    self.on_bytes(len(block))
+                                except Exception:
+                                    pass  # Optional visual counters must never break media delivery.
                             yield block
                             deadline = time.monotonic() + 90  # Consumer backpressure is not a network outage.
                             if offset - retry_offset >= 4 * 1024**2:

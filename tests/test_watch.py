@@ -282,6 +282,9 @@ def test_native_drive_http_range_stream_uses_exact_bytes_and_closes_client(monke
                                   headers={'Range': 'bytes=123-2000000'})
             assert response.status_code == 206 and response.content == payload[123:2000001]
             assert sorted(calls) == sorted(['bytes=123-1048698', 'bytes=1048699-2000000'])
+            stats = server.playback.snapshot('cloud:own.mp4')
+            assert stats['received'] == len(response.content)
+            assert stats['delivered'] == len(response.content)
     finally:
         server.shutdown();server.server_close()
     assert closed
@@ -330,5 +333,8 @@ def test_verified_prepared_ranges_need_no_cloud_even_after_metadata_expiry(tmp_p
             assert response.status_code == 200 and int(response.headers['Content-Length']) == len(payload)
             response = client.get(base + '/media', params=params, headers={'Range': 'bytes=99999-'})
             assert response.status_code == 416
+            stats = server.playback.snapshot(path)
+            assert stats['source'] == 'local' and stats['received'] == 0
+            assert stats['delivered'] == 334 + 17 + len(payload)
     finally:
         server.shutdown();server.server_close()

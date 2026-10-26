@@ -127,6 +127,22 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 
 WatchActions #dialog, WatchPreparation #dialog, WatchDownload #dialog { padding: 1 2; }
 WatchActions .buttons, WatchPreparation .buttons, WatchDownload .buttons { height: 3; min-height: 3; margin: 0; }
+WatchActions #dialog { width: 80; }
+#watch-actions-body { height: auto; max-height: 65vh; }
+WatchActions #dialog.monitoring { width: 112; height: 92%; max-height: 95%; }
+WatchActions #dialog.monitoring #watch-actions-body { height: 1fr; max-height: 100%; }
+.monitoring #watch-resume-hint { display: none; }
+#watch-playback { display: none; height: auto; margin-top: 1; }
+#watch-playback Static { height: auto; max-height: 100; overflow-y: hidden; }
+#playback-status { margin-bottom: 1; color: $foreground; }
+#playback-rate { color: $primary; height: auto; }
+#watch-playback PlaybackGraph { height: 6; min-height: 4; margin: 1 0; }
+#playback-facts { height: auto; grid-size: 2; grid-columns: 1fr 1fr; grid-rows: auto; grid-gutter: 1 2; }
+.narrow #playback-facts { grid-size: 1; grid-columns: 1fr; grid-rows: auto; }
+#playback-detail, #playback-note { margin: 1 0 0 0; }
+WatchActions #watch-dismiss { margin: 1 0 0 0; height: 3; min-height: 3; width: auto; }
+WatchActions #play-iina, WatchActions #play-web { width: 1fr; }
+WatchActions #prepare-video, WatchActions #download-video { width: auto; min-width: 0; padding: 0 1; }
 WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 
 /* A one-line overflow control, with no empty button rectangle. */

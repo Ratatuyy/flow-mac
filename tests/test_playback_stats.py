@@ -1,0 +1,169 @@
+import threading
+
+from flow.playback_stats import PlaybackStats
+from flow.playback_view import presentation
+from flow.player_sync import PlayerSync
+from flow.safety import FlowError
+
+
+def test_actual_bytes_window_zero_when_idle_and_bounded_history():
+    now = [0.0]
+    stats = PlaybackStats(lambda: now[0])
+    stats.source('cloud:own', 'cloud', 10000)
+    for second in range(1, 6):
+        now[0] = second
+        stats.received('cloud:own', 1000)
+        value = stats.snapshot('cloud:own')
+        assert value['speed'] == 1000
+    assert value['received'] == 5000 and value['peak'] == 1000
+    for second in range(6, 12):
+        now[0] = second
+        value = stats.snapshot('cloud:own')
+    assert value['speed'] == 0  # Empty network activity is real; no fake nonzero floor.
+    assert value['received'] == 5000
+    assert value['peak'] == 1000
+    now[0] = 30
+    assert len(stats.snapshot('cloud:own')['samples']) == 1  # No line over an unobserved gap.
+    for n in range(12):
+        stats.source(str(n), 'local', 100)
+    assert len(stats.files) == 8
+    stats.source('current', 'cloud', 100)
+    for n in range(12):
+        stats.snapshot('current')
+        stats.source('probe-' + str(n), 'cloud', 100)
+    assert 'current' in stats.files and len(stats.files) == 8
+
+
+def test_concurrent_counters_local_delivery_and_no_disk_or_network():
+    stats = PlaybackStats()
+    stats.source('own', 'local', 500)
+    def count():
+        for _ in range(1000):
+            stats.received('own', 64)
+            stats.delivered('own', 32)
+    threads = [threading.Thread(target=count) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(2)
+        assert not thread.is_alive()
+    value = stats.snapshot('own')
+    assert value['received'] == 8 * 1000 * 64 and value['delivered'] == 8 * 1000 * 32
+    assert len(stats.files['own']['points']) <= 24
+    stats.clock = lambda: (_ for _ in ()).throw(RuntimeError('Observer failed'))
+    stats.received('own', 1)
+    stats.delivered('own', 1)
+    stats.source('own', 'cloud', 1)
+
+
+def manager_with_properties():
+    manager = PlayerSync()
+    manager.sock = object()
+    manager.current = ('cloud:', 'own.mp4', 'owned-url')
+    values = {'path': 'owned-url', 'time-pos': 120, 'duration': 600,
+              'demuxer-cache-state': {'cache-duration': 90, 'fw-bytes': 1000000,
+                                      'raw-input-rate': 5000000, 'idle': False, 'eof-cached': False},
+              'video-params': {'w': 3840, 'h': 2160}, 'pause': False, 'paused-for-cache': False}
+    calls = []
+    def request(command):
+        calls.append(command)
+        return values[command[-1]]
+    manager.request = request
+    return manager, values, calls
+
+
+def test_player_sampling_is_opt_in_read_only_and_snapshot_never_polls():
+    manager, props, calls = manager_with_properties()
+    manager.sample()
+    assert calls == [['get_property', name] for name in ('path', 'time-pos', 'duration')]
+    calls.clear()
+    assert manager.playback_snapshot('cloud:', 'own.mp4')['state'] == 'waiting'
+    assert not calls  # The HTTP path never performs IPC or opens media.
+    manager.sample()
+    assert all(command[0] == 'get_property' for command in calls)
+    calls.clear()
+    value = manager.playback_snapshot('cloud:', 'own.mp4')
+    assert value['reserve'] == 90 and value['input_speed'] == 5000000
+    assert value['width'] == 3840 and value['fresh'] and value['stalls'] == 0
+    assert not calls
+    props['time-pos'] = 121
+    manager.sample()
+    props['paused-for-cache'] = True
+    manager.sample()
+    assert manager.playback_snapshot('cloud:', 'own.mp4')['stalls'] == 1
+    manager.sample()
+    assert manager.playback_snapshot('cloud:', 'own.mp4')['stalls'] == 1
+    props['paused-for-cache'] = False
+    manager.sample()
+    props['demuxer-cache-state']['cache-duration'] = 12
+    manager.sample()
+    assert manager.playback_snapshot('cloud:', 'own.mp4')['reserve_peak'] == 90
+    props['demuxer-cache-state'].update({'eof-cached': True, 'seekable-ranges': [{'start': 590, 'end': 600}]})
+    manager.sample()
+    assert not manager.playback_snapshot('cloud:', 'own.mp4')['remaining_cached']
+    props['demuxer-cache-state']['seekable-ranges'] = [{'start': 100, 'end': 600}]
+    manager.sample()
+    assert manager.playback_snapshot('cloud:', 'own.mp4')['remaining_cached']
+    assert manager.playback_snapshot('cloud:', 'different.mp4')['state'] == 'waiting'
+    manager.metrics_until = 0
+    calls.clear()
+    manager.sample()
+    assert calls == [['get_property', name] for name in ('path', 'time-pos', 'duration')]
+
+
+def test_missing_optional_properties_preserve_connection_and_unknowns():
+    manager, props, calls = manager_with_properties()
+    manager.playback_snapshot('cloud:', 'own.mp4')
+    original = manager.request
+    def request(command):
+        if command[-1] in ('path', 'time-pos', 'duration'):
+            return original(command)
+        raise FlowError('property unavailable')
+    manager.request = request
+    manager.sample()
+    value = manager.playback_snapshot('cloud:', 'own.mp4')
+    assert manager.sock is not None and value['reserve'] is None and value['input_speed'] is None
+    assert value['buffering'] is None
+
+
+def test_playback_facts_distinguish_cached_file_estimates_and_full_buffer():
+    entry = {'Name': 'Own 4K.mp4', 'Size': 6000000000, 'Info': {'duration': 600, 'width': 3840, 'height': 2160}}
+    player = {'state': 'playing', 'fresh': True, 'reserve': 120, 'reserve_peak': 150,
+              'buffer_bytes': 100000000, 'input_speed': 0, 'idle': True, 'position': 10}
+    data = {'player': player, 'transfer': {'source': 'cloud', 'speed': 0, 'peak': 5000000}}
+    view = presentation(data, entry)
+    assert 'Запас набран' in view['state'] and 'медленнее' not in view['state']
+    assert '3840×2160' in view['detail'] and '10.0 МБ/с' in view['note']
+    assert 'не гарантированный минимум' in view['note']
+    data['transfer']['source'] = 'local'
+    view = presentation(data, entry)
+    assert 'на Mac' in view['state'] and 'Mac' in view['heading']
+    assert 'не требуется' in view['right'] and 'подготовлено заранее' in view['right']
+    player['fresh'] = False
+    view = presentation(data, entry)
+    assert 'Нет свежего' in view['state'] and 'Запас вперёд: —' in view['left']
+
+
+def test_status_api_uses_only_cached_local_values_and_is_authenticated(monkeypatch):
+    import httpx
+    from flow.watch import WatchServer, token
+    from flow.config import save_config
+    save_config({'watch_root': 'cloud:Library'})
+    def unexpected(*args, **kwargs):
+        raise AssertionError('Telemetry must not stat, probe or read Drive')
+    monkeypatch.setattr('flow.watch.stat_file', unexpected)
+    monkeypatch.setattr('flow.watch.listing', unexpected)
+    server = WatchServer(('127.0.0.1', 0))
+    server.player_sync.request = unexpected
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{server.server_port}/api/playback-status'
+    try:
+        assert httpx.get(base, trust_env=False).status_code == 403
+        response = httpx.get(base, params={'token': token(), 'path': 'own.mp4'}, trust_env=False)
+        assert response.status_code == 200
+        assert response.json()['player']['state'] == 'waiting'
+        assert response.json()['transfer']['received'] == 0
+        assert httpx.get(base, params={'token': token(), 'path': '../outside'}, trust_env=False).status_code == 502
+    finally:
+        server.shutdown()
+        server.server_close()

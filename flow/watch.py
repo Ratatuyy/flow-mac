@@ -204,6 +204,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {'info': info})
             elif parsed.path == "/health":
                 self.reply(200, {"app": "flow-watch", "version": __version__})
+            elif parsed.path == '/api/playback-status':
+                rel = safe_relative(q.get('path', [''])[0])
+                if not rel:
+                    raise FlowError('Выберите видео')
+                root = config()['watch_root']
+                # Cached local values only: no stat/probe/Drive request on this path.
+                self.reply(200, {'player': self.server.player_sync.playback_snapshot(root, rel),
+                                 'transfer': self.server.playback.snapshot(join(root, rel))})
             elif parsed.path == '/api/prepare-status':
                 rel = safe_relative(q.get('path', [''])[0])
                 if not rel:
@@ -484,6 +492,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         prepared = getattr(self.server, 'prepared', None)
         local = prepared.ready(path, info) if prepared else None
+        playback = getattr(self.server, 'playback', None)
+        if playback:
+            playback.source(path, 'local' if local else 'cloud', size)
         if local:
             from .watch_cache import identity
             prepared.pinned = identity(path, info)
@@ -496,10 +507,16 @@ class Handler(BaseHTTPRequestHandler):
                     if not block:
                         raise FlowError('Подготовленная копия повреждена. Повторите подготовку.')
                     self.wfile.write(block)
+                    if playback:
+                        playback.delivered(path, len(block))
                     remaining -= len(block)
             return
         from .drive_stream import drive_ranges
         source = drive_ranges(path, info)
+        if source and playback:
+            source.on_bytes = lambda amount: playback.received(path, amount)
+        elif playback:
+            playback.source(path, 'relay', size)
         if source or count >= 8 * 1024**2:
             from .streaming import ParallelCloudStream
 
@@ -550,6 +567,10 @@ class Handler(BaseHTTPRequestHandler):
                         STREAM_ERRORS.put(path, None)
                         headers()
                     self.wfile.write(block)
+                    if playback:
+                        if not source:
+                            playback.received(path, len(block))
+                        playback.delivered(path, len(block))
             finally:
                 stream.close()
                 active.discard(reader)
@@ -603,6 +624,9 @@ class Handler(BaseHTTPRequestHandler):
                         STREAM_ERRORS.put(path, None)
                         headers()
                     self.wfile.write(block)
+                    if playback:
+                        playback.received(path, len(block))
+                        playback.delivered(path, len(block))
             finally:
                 from .process import terminate
 
@@ -623,6 +647,8 @@ class WatchServer(ThreadingHTTPServer):
         self.player_sync = PlayerSync()
         from .watch_cache import WatchCache
         self.prepared = WatchCache()
+        from .playback_stats import PlaybackStats
+        self.playback = PlaybackStats()
         self.info_slot = threading.BoundedSemaphore(1)
         from .folder_totals import FolderTotals
         self.folder_totals = FolderTotals()

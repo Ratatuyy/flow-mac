@@ -35,6 +35,21 @@ def test_drive_ranges_exact_offset_retries_and_never_returns_partial(monkeypatch
         source.close()
 
 
+def test_visual_counter_is_exact_and_its_failure_does_not_break_playback(monkeypatch):
+    payload = b'x' * 150000
+    source = reader(monkeypatch, lambda request: httpx.Response(206,
+        headers={'Content-Range': f'bytes 0-{len(payload)-1}/{len(payload)}'}, content=payload), size=len(payload))
+    counts = []
+    source.on_bytes = counts.append
+    try:
+        assert source.read(0, len(payload), threading.Event()) == payload
+        assert sum(counts) == len(payload)
+        source.on_bytes = lambda amount: (_ for _ in ()).throw(RuntimeError('Optional statistics failed'))
+        assert source.read(0, len(payload), threading.Event()) == payload
+    finally:
+        source.close()
+
+
 @pytest.mark.parametrize('status,header', [(200, None), (206, 'bytes 0-9/100'), (206, 'bytes 10-19/101')])
 def test_wrong_range_is_rejected_before_reading_response_body(monkeypatch, status, header):
     class Unreadable(httpx.SyncByteStream):
