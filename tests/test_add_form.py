@@ -87,8 +87,10 @@ async def test_source_gap_and_precise_wheel_scroll(monkeypatch):
         assert app.query_one('#source-actions').region.y == app.query_one('#source-type-row').region.bottom + 1
         form = app.query_one('#new-form')
         app.query_one('#viewing-options', Collapsible).collapsed = False
-        form.scroll_to(y=8, animate=False, immediate=True)
         await pilot.pause()
+        # Even framework-requested animated movement must stop immediately.
+        form.scroll_to(y=8, animate=True, duration=2, immediate=True)
+        assert form.scroll_y == 8
         before = form.scroll_y
         event = events.MouseScrollDown(form, x=10, y=10, delta_x=0, delta_y=0,
                                        button=0, shift=False, meta=False, ctrl=False)

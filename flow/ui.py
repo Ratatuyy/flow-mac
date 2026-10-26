@@ -53,6 +53,12 @@ from .help_view import HelpView
 class FormScroll(VerticalScroll):
     """One terminal line per wheel event, with no queued scrolling animation."""
 
+    def scroll_to(self, x=None, y=None, **kwargs):
+        # Expansion/focus can schedule an automatic animated scroll after a wheel
+        # event. Keep those movements immediate as well, so no old motion resumes.
+        kwargs["animate"] = False
+        super().scroll_to(x, y, **kwargs)
+
     def on_mouse_scroll_down(self, event):
         if not event.ctrl and not event.shift:
             event.prevent_default()
