@@ -109,7 +109,7 @@ def valid_uri(uri):
 
 
 class Drive:
-    def __init__(self, dest, settings):
+    def __init__(self, dest, settings, *, http2=False):
         self.remote = dest.split(":", 1)[0] + ":"
         self.settings = settings
         token = json.loads(settings["token"])
@@ -117,7 +117,7 @@ class Drive:
         # Bind saved sessions to the account without persisting its credentials.
         self.account = hashlib.sha256((token.get("refresh_token", "") + settings.get("client_id", "")
                                       + settings.get("root_folder_id", "")).encode()).hexdigest()
-        self.client = httpx.Client(trust_env=False, follow_redirects=False,
+        self.client = httpx.Client(trust_env=False, follow_redirects=False, http2=http2,
                                    timeout=httpx.Timeout(60, connect=15, write=30, pool=15))
 
     def close(self):
@@ -180,7 +180,9 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
 
     key = session_key(path, dest, expected)
     size = path.stat().st_size
-    drive = Drive(dest, settings)
+    # Negotiate HTTP/2 for resumable uploads; HTTPX keeps HTTP/1.1 available.
+    # Range readers use the default HTTP/1.1 pool and their own connection policy.
+    drive = Drive(dest, settings, http2=True)
     meter = _UploadSpeed()
 
     def emit(done, **event):

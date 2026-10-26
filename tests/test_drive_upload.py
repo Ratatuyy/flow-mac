@@ -63,7 +63,8 @@ def server(monkeypatch):
     class SyntheticDrive(real_drive):
         refreshes = 0
 
-        def __init__(self, *args):
+        def __init__(self, *args, http2=False):
+            assert http2, 'Only the resumable uploader opts into HTTP/2'
             self.remote = "gdrive:"
             self.account = "owned-account"
             self.token = "owned-token"
@@ -82,6 +83,31 @@ def payload(tmp_path, size=600000):
     p = tmp_path / "owned.bin"
     p.write_bytes(bytes(range(251)) * (size // 251) + b"x" * (size % 251))
     return p, hashes(p)
+
+
+def test_upload_transport_is_opt_in_and_does_not_change_range_reader(monkeypatch):
+    from flow.drive_stream import DriveRanges
+    clients = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.http2 = kwargs['http2']
+            clients.append(self)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(module.httpx, 'Client', Client)
+    settings = {'token': json.dumps({'access_token': 'owned-token'})}
+    read = DriveRanges('gdrive:owned', {'ID': 'owned-id', 'Size': 100}, settings)
+    send = module.Drive('gdrive:owned', settings, http2=True)
+    try:
+        assert not read.drive.client.http2
+        assert send.client.http2 and len(clients) == 2
+        assert read.drive.client is not send.client
+    finally:
+        read.close()
+        send.close()
 
 
 def test_resume_uses_server_position_in_new_client_and_private_durable_state(tmp_path, server):

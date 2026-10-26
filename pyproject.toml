@@ -7,7 +7,7 @@ name = "flow-mac"
 version = "1.10.0"
 description = "Надёжные загрузки и облачная медиатека для macOS"
 requires-python = ">=3.11"
-dependencies = ["textual>=6,<7", "httpx>=0.28,<0.29"]
+dependencies = ["textual>=6,<7", "httpx[http2]>=0.28,<0.29"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.9"]
