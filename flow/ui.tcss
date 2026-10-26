@@ -94,6 +94,7 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 #variants-intro { margin: 0 0 1 0; }
 #variants-local-folder { display: none; margin: 1 0; }
 #movie-folders { margin-top: 1; }
+#variants-format-options { margin-top: 1; }
 #version-plan { margin: 0; }
 .text-action { width: auto; min-width: 0; height: 1; min-height: 1; border: none; padding: 0; background: transparent; color: $primary; text-style: none; margin: 0 2 0 0; }
 .text-action:hover, .text-action:focus { background: transparent; text-style: underline; }

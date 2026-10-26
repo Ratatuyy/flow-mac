@@ -10,6 +10,9 @@ from .drive_upload import API, Drive, remote_config
 from .safety import FlowError
 
 WINDOW = 64 * 1024**2
+SLOW_AFTER = 4
+SLOW_RATE = 256 * 1024
+SLOW_RESTARTS = 2
 
 class DriveRanges:
     def __init__(self, path, info, settings):
@@ -32,6 +35,7 @@ class DriveRanges:
         offset = start
         retry_offset = start
         attempt = 0
+        slow_restarts = 0
         deadline = time.monotonic() + 90
         while offset <= end and attempt < 8:
             if stop.is_set():
@@ -44,7 +48,10 @@ class DriveRanges:
             try:
                 with self.drive.client.stream('GET', self.url, params={'alt': 'media'},
                         headers={'Authorization': 'Bearer ' + used_token, 'Range': f'bytes={offset}-{request_end}',
-                                 'Accept-Encoding': 'identity'}, timeout=min(15, remaining)) as response:
+                                 # A reused Drive media connection can become much slower
+                                 # than a new one. Retire it after this bounded range;
+                                 # metadata and resumable uploads keep their own pools.
+                                 'Connection': 'close', 'Accept-Encoding': 'identity'}, timeout=min(15, remaining)) as response:
                     if response.status_code == 401:
                         with self.refresh_lock:
                             if self.drive.token == used_token:
@@ -64,12 +71,23 @@ class DriveRanges:
                         expected = f'bytes {offset}-{request_end}/{self.size}'
                         if response.status_code != 206 or response.headers.get('Content-Range') != expected:
                             raise FlowError('Google Drive вернул неверный диапазон файла; просмотр остановлен.')
+                        read_at = time.monotonic()
+                        read_time, read_bytes = 0, 0
+                        reconnect = False
                         for block in response.iter_bytes(64 * 1024):
+                            read_time += max(0, time.monotonic() - read_at)
+                            read_bytes += len(block)
                             if stop.is_set():
                                 raise FlowError('Просмотр завершён')
                             if offset + len(block) > request_end + 1:
                                 raise FlowError('Google Drive вернул лишние байты диапазона.')
                             offset += len(block)
+                            # One trickling range holds back every later range in
+                            # source order. Try a new connection at its exact next
+                            # byte, but never loop forever on a genuinely slow link.
+                            reconnect = (slow_restarts < SLOW_RESTARTS and read_time >= SLOW_AFTER
+                                         and read_bytes / read_time < SLOW_RATE
+                                         and request_end + 1 - offset >= 256 * 1024)
                             if self.on_bytes is not None:
                                 try:
                                     self.on_bytes(len(block))
@@ -80,10 +98,18 @@ class DriveRanges:
                             if offset - retry_offset >= 4 * 1024**2:
                                 attempt = 0
                                 retry_offset = offset
+                            if reconnect:
+                                slow_restarts += 1
+                                break
+                            # Time spent yielding to a slow consumer is not cloud
+                            # read time and must not trigger a reconnect.
+                            read_at = time.monotonic()
                         if offset == end + 1:
                             return
                         if offset == request_end + 1:
                             continue
+                        if reconnect:
+                            continue  # Context exit closes this response before resuming.
             except httpx.HTTPError:
                 pass  # Keep verified partial bytes; never expose URLs or Authorization.
             attempt += 1

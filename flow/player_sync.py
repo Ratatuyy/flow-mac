@@ -13,9 +13,9 @@ from .config import HOME
 from .safety import FlowError
 
 PLAYBACK_OPTIONS = {
-    'resume-playback': 'no', 'cache': 'yes', 'cache-secs': '300',
-    'demuxer-max-bytes': str(512 * 1024**2), 'demuxer-readahead-secs': '300',
-    'cache-pause-initial': 'yes', 'cache-pause-wait': '60', 'network-timeout': '120',
+    'resume-playback': 'no', 'cache': 'yes', 'cache-secs': '600',
+    'demuxer-max-bytes': str(1024**3), 'demuxer-readahead-secs': '600',
+    'cache-pause-initial': 'yes', 'cache-pause-wait': '120', 'network-timeout': '120',
 }
 
 def iina_cli():

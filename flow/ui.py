@@ -842,7 +842,7 @@ class FlowApp(App):
                             yield Input(str(Path.home() / "Movies" / "Flow"), placeholder="Папка для копий на Mac", id="variants-local-dir")
                             yield Button("Выбрать папку…", id="variants-folder")
                         yield Checkbox("Создать отдельную папку для фильма и всех его версий", value=cfg["movie_folders"], id="movie-folders")
-                        with Collapsible(title="Формат, звук и качество", collapsed=True):
+                        with Collapsible(title="Формат, звук и качество", collapsed=True, id="variants-format-options"):
                             yield Static("Сжатые копии: MP4/HEVC, до двух звуковых дорожек (русская и английская), AAC стерео. Совместимый HDR сохраняется; Dolby Vision и все исходные дорожки остаются в оригинале. 2K — 2560×1440; разрешение не увеличивается. Версии создаются последовательно и требуют времени и места. Для обычных файлов без видео эти настройки не применяются.", classes="muted")
                     yield Static("", id="version-plan", classes="muted")
                     yield Button("Выбрать версии…", id="edit-versions", classes="text-action")

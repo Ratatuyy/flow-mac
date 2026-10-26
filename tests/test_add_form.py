@@ -27,6 +27,7 @@ async def test_compact_versions_preserve_plan_and_conditional_local_folder(monke
         app.query_one('#viewing-options', Collapsible).collapsed = False
         app.query_one('#variant-local-qhd', Checkbox).value = True
         await pilot.pause()
+        assert app.query_one('#variants-format-options').region.y > app.query_one('#movie-folders').region.bottom
         assert app.query_one('#variants-local-folder').display
         assert app.query_one('#variant-local-qhd').region.x == app.query_one('#variant-local-high').region.x
         assert app.query_one('#variant-local-qhd').region.x > app.query_one('#variant-dest-qhd').region.x

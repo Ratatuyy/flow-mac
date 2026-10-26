@@ -210,3 +210,97 @@ def test_large_stream_uses_bounded_continuous_windows(monkeypatch):
         assert calls == ['bytes=0-9', 'bytes=10-19', 'bytes=20-24']
     finally:
         source.close()
+
+
+def test_media_ranges_retire_connections_without_changing_bytes(monkeypatch):
+    """A real HTTP/1.1 pool must not pin subsequent ranges to a slow connection."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    payload = bytes(range(251)) * 1000
+    peers = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            peers.append(self.client_address)
+            start, end = map(int, self.headers['Range'].removeprefix('bytes=').split('-'))
+            self.send_response(206)
+            self.send_header('Content-Range', f'bytes {start}-{end}/{len(payload)}')
+            self.send_header('Content-Length', str(end - start + 1))
+            self.end_headers()
+            self.wfile.write(payload[start:end + 1])
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    source = reader(monkeypatch, lambda r: None, len(payload))
+    source.drive.client.close()
+    source.drive.client = httpx.Client(trust_env=False)
+    source.url = f'http://127.0.0.1:{server.server_port}/owned'
+    try:
+        stop = threading.Event()
+        assert source.read(0, 125500, stop) + source.read(125500, 125500, stop) == payload
+        assert len(peers) == 2 and peers[0] != peers[1]
+    finally:
+        source.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize('always_slow', [False, True])
+def test_slow_range_resumes_exact_bytes_with_bounded_reconnects(monkeypatch, always_slow):
+    from types import SimpleNamespace
+    now = [0.0]
+    monkeypatch.setattr(d, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    payload = bytes(range(256)) * 4096
+    calls, counts = [], []
+
+    class Body(httpx.SyncByteStream):
+        def __init__(self, start, slow):
+            self.start, self.slow = start, slow
+
+        def __iter__(self):
+            for i in range(self.start, len(payload), 65536):
+                now[0] += 5 if self.slow else .01
+                yield payload[i:i + 65536]
+
+    def handler(request):
+        start = int(request.headers['Range'].split('=')[1].split('-')[0])
+        calls.append(start)
+        return httpx.Response(206, headers={'Content-Range': f'bytes {start}-{len(payload)-1}/{len(payload)}'},
+                              stream=Body(start, always_slow or len(calls) == 1))
+
+    source = reader(monkeypatch, handler, len(payload))
+    source.on_bytes = counts.append
+    try:
+        assert source.read(0, len(payload), threading.Event()) == payload
+        assert calls == ([0, 65536, 131072] if always_slow else [0, 65536])
+        assert sum(counts) == len(payload)  # No discarded or duplicated partial bytes.
+    finally:
+        source.close()
+
+
+def test_consumer_backpressure_never_counts_as_a_slow_cloud_read(monkeypatch):
+    from types import SimpleNamespace
+    now = [0.0]
+    monkeypatch.setattr(d, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    payload = b'x' * 1024**2
+    calls = []
+
+    def handler(request):
+        calls.append(request.headers['Range'])
+        return httpx.Response(206, headers={'Content-Range': f'bytes 0-{len(payload)-1}/{len(payload)}'}, content=payload)
+
+    source = reader(monkeypatch, handler, len(payload))
+    blocks = []
+    try:
+        for block in source.iter_range(0, len(payload), threading.Event()):
+            blocks.append(block)
+            now[0] += 100  # Paused player / slow disk, with no cloud wait.
+        assert b''.join(blocks) == payload and len(calls) == 1
+    finally:
+        source.close()
