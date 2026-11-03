@@ -622,6 +622,10 @@ def maintain_seeding(db):
 
 def perform(job):
     db = Database()
+    if job["kind"] == "torrent":
+        from .safety import P2P_BLOCKED
+        db.update(job["id"], state="paused", control="", speed=0, error=P2P_BLOCKED)
+        return
     try:
         with active_transfer():
             Executor(job).execute()
@@ -707,6 +711,10 @@ def worker():
     signal.signal(signal.SIGINT, stop)
     with Lock(HOME / "worker.lock"):
         for j in db.jobs():
+            if j["kind"] == "torrent" and j["state"] not in ("done", "cancelled", "paused"):
+                from .safety import P2P_BLOCKED
+                db.update(j["id"], state="paused", control="", speed=0, error=P2P_BLOCKED)
+                continue
             clean_torrent = (
                 j["kind"] == "torrent" and remote(j["dest"]) and j["options"].get("torrent_policy") == "cleanup"
             )

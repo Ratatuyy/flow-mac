@@ -39,6 +39,9 @@ def current_location(path):
 
 def classify(source: str) -> str:
     source = source.strip()
+    from .safety import is_torrent_source, reject_p2p
+    if is_torrent_source(source):
+        reject_p2p()
     if source.startswith("magnet:?"):
         return "torrent"
     p = Path(source).expanduser()

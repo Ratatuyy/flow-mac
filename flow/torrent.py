@@ -14,6 +14,8 @@ class Transmission:
         self.session = ""
 
     def call(self, method, args=None):
+        from .safety import reject_p2p
+        reject_p2p()
         for _ in range(2):
             try:
                 r = httpx.post(
@@ -37,6 +39,8 @@ class Transmission:
         raise FlowError("Transmission отклонил идентификатор сеанса")
 
     def ensure(self):
+        from .safety import reject_p2p
+        reject_p2p()
         try:
             session = self.call("session-get")
         except FlowError:
