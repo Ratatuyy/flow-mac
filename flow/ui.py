@@ -1999,7 +1999,15 @@ class FlowApp(App):
                 self.app.call_from_thread(
                     self.analysis_step, marker, f"Получаем сведения об источнике {index}/{len(sources)}…"
                 )
-                if self.upload_mode and Path(source).expanduser().exists():
+                local_source = Path(source).expanduser()
+                if local_source.suffix.lower() == ".torrent" and local_source.is_file():
+                    from .torrent_preview import preview
+
+                    info = preview(local_source)
+                    result = {"kind": "torrent", "items": [{
+                        "webpage_url": source, "title": info["name"], "torrent_info": info,
+                    }]}
+                elif self.upload_mode and local_source.exists():
                     p = Path(source).expanduser().absolute()
                     result = {"kind": "upload", "items": [upload_item(p)]}
                 else:
@@ -2008,9 +2016,12 @@ class FlowApp(App):
                 if result["kind"] == "torrent":
                     from .torrent import inspect
 
-                    tid, info = inspect(source, cancel=cancel.is_set)
-                    result["items"][0].update(torrent_id=tid, title=info.get("name", "Торрент"), torrent_info=info)
-                    text = f"Торрент · {len(info.get('files', []))} файлов · {pretty_bytes(info.get('totalSize', 0))}. Перед запуском выберите нужные файлы."
+                    item = result["items"][0]
+                    info = item.get("torrent_info")
+                    if info is None:
+                        tid, info = inspect(source, cancel=cancel.is_set)
+                        item.update(torrent_id=tid, title=info.get("name", "Торрент"), torrent_info=info)
+                    text = f"Торрент · {len(info.get('files', []))} файлов · {pretty_bytes(info.get('totalSize', 0))}."
                     if cancel.is_set():
                         return
                     self.app.call_from_thread(self.query_one("#torrent-preview", Static).update, Text(text))
@@ -2072,6 +2083,7 @@ class FlowApp(App):
         from .ui_torrent import TorrentPicker
 
         item = row["item"]
+        preview_only = item["torrent_info"].get("preview_only", False)
 
         def selected(choice):
             if choice is None:
@@ -2088,12 +2100,15 @@ class FlowApp(App):
             }
             row["selected"] = bool(choice["indices"])
             self.fill_analysis()
-            self.query_one("#enqueue", Button).label = "Начать загрузку торрента"
+            self.query_one("#enqueue", Button).label = (
+                "Начать загрузку" if preview_only else "Начать загрузку торрента"
+            )
             self.query_one("#analysis-status", Static).update(
                 f"Выбрано файлов торрента: {len(choice['indices'])}. Назначение: "
                 + destination_label(self.analysis_destination)
+                + (". Загрузка заблокирована до настройки прямого маршрута." if preview_only else "")
             )
-            if launch:
+            if launch and not preview_only:
                 self.enqueue_confirmed()
 
         self.push_screen(
@@ -2168,6 +2183,10 @@ class FlowApp(App):
             )
             return
         try:
+            if any(row["kind"] == "torrent" for row in selected):
+                from .safety import reject_p2p
+
+                reject_p2p()
             dest = destination(self.query_one("#destination", Input).value)
             folder_options = self.folder_options()
             if any(r.get("dest") and r.get("folder_key") != folder_key(r["item"], folder_options)

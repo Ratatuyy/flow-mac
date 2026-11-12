@@ -14,7 +14,10 @@ class FlowError(Exception):
     pass
 
 
-P2P_BLOCKED = "BitTorrent временно отключён для безопасности. Торрент-загрузки и раздача недоступны."
+P2P_BLOCKED = (
+    "BitTorrent временно отключён: для загрузки и получения метаданных magnet нужен "
+    "проверенный прямой маршрут без VPN."
+)
 
 
 def reject_p2p():
