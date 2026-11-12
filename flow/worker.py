@@ -485,7 +485,6 @@ class Executor:
             self.state("downloading")
             self.writing_stage = remote(self.job["dest"]) and info["percentDone"] < 1
             if info["percentDone"] < 1:
-                tr.call("torrent-set", {"ids": [tid], "downloadLimited": False})
                 self.guard()
                 tr.start(tid)
             while True:

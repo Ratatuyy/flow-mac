@@ -277,7 +277,8 @@ def test_stopped_engine_is_not_restarted(transmission, tmp_path, monkeypatch, us
 
 
 @pytest.mark.parametrize("limits_match", [True, False])
-def test_start_requires_confirmed_upload_limits(monkeypatch, limits_match):
+@pytest.mark.parametrize("metadata_only", [False, True])
+def test_start_requires_confirmed_speed_settings(monkeypatch, limits_match, metadata_only):
     from flow.torrent import Transmission
 
     calls = []
@@ -295,11 +296,14 @@ def test_start_requires_confirmed_upload_limits(monkeypatch, limits_match):
     tr = Transmission()
     monkeypatch.setattr(tr, "call", call)
     if limits_match:
-        tr.start("fixture")
+        tr.start("fixture", metadata_only=metadata_only)
         assert calls[-1] == "torrent-start"
         assert applied["torrent-set"]["uploadLimit"] == applied["session-set"]["speed-limit-up"] == 1
         assert applied["torrent-set"]["seedRatioLimit"] == 0
+        assert applied["session-set"]["speed-limit-down-enabled"] is False
+        assert applied["torrent-set"]["downloadLimited"] is metadata_only
+        assert applied["torrent-set"].get("downloadLimit") == (16 if metadata_only else None)
     else:
         with pytest.raises(FlowError, match="не подтвердил"):
-            tr.start("fixture")
+            tr.start("fixture", metadata_only=metadata_only)
         assert "torrent-start" not in calls

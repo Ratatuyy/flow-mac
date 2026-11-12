@@ -126,15 +126,24 @@ class Transmission:
             "torrent-set", {"ids": [tid], "files-wanted": sorted(chosen), "files-unwanted": sorted(all_ids - chosen)}
         )
 
-    def start(self, tid):
+    def start(self, tid, *, metadata_only=False):
         session_limits = {
+            "speed-limit-down-enabled": False,
             "speed-limit-up": 1,
             "speed-limit-up-enabled": True,
             "alt-speed-enabled": False,
             "alt-speed-time-enabled": False,
             "start-added-torrents": False,
         }
-        torrent_limits = {"uploadLimit": 1, "uploadLimited": True, "seedRatioMode": 1, "seedRatioLimit": 0}
+        torrent_limits = {
+            "downloadLimited": metadata_only,
+            "uploadLimit": 1,
+            "uploadLimited": True,
+            "seedRatioMode": 1,
+            "seedRatioLimit": 0,
+        }
+        if metadata_only:
+            torrent_limits["downloadLimit"] = 16
         self.call("session-set", session_limits)
         self.call("torrent-set", {"ids": [tid], **torrent_limits})
         session = self.call("session-get", {"fields": list(session_limits)})
@@ -142,7 +151,7 @@ class Transmission:
         if (any(session.get(key) != value for key, value in session_limits.items())
                 or len(torrents) != 1
                 or any(torrents[0].get(key) != value for key, value in torrent_limits.items())):
-            raise FlowError("Transmission не подтвердил ограничения отдачи. Торрент не запущен.")
+            raise FlowError("Transmission не подтвердил настройки скорости. Торрент не запущен.")
         self.call("torrent-start", {"ids": [tid]})
 
     def pause(self, tid):
@@ -165,8 +174,7 @@ def inspect(source, *, cancel=None):
     if info.get("metadataPercentComplete", 0) < 1:
         # Magnets require contacting peers; bound incidental payload while discovering metadata.
         if owned_preview:
-            tr.call("torrent-set", {"ids": [tid], "downloadLimited": True, "downloadLimit": 16})
-            tr.start(tid)
+            tr.start(tid, metadata_only=True)
         try:
             for _ in range(120):
                 if cancel and cancel():
