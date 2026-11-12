@@ -331,22 +331,7 @@ class Executor:
         elif kind == "upload":
             self.local_upload()
         elif kind == "torrent":
-            if self.torrent():
-                meta = {**self.db.get(self.job["id"])["meta"], "torrent_download_complete": True}
-                if self.options.get("video_variants"):
-                    meta.update(variants_complete=True, variants_size_approximate=False, variant_sources_ready=True)
-                self.db.update(
-                    self.job["id"], state="seeding", progress=1, speed=0, eta=0, control="", error="", meta=meta
-                )
-                if self.options.get("notifications", True):
-                    notify(
-                        "Flow · торрент сохранён",
-                        "Файлы готовы. Раздача продолжается отдельно от очереди.",
-                        key=self.job["id"],
-                    )
-                from .variant_jobs import finish_cleanup
-                finish_cleanup(self.db, self.job)
-                return
+            self.torrent()
         elif kind == "direct" and self.options.get("mode") == "stream" and remote(dest):
             name = self.options.get("name") or meta.get("title") or "download"
             final = self.movie_target(join(dest, safe_relative(name)), meta)
@@ -479,7 +464,6 @@ class Executor:
                 previous.rmdir()
             except OSError:
                 pass
-        seeding = False
         try:
             info = tr.info(tid)
             if info.get("metadataPercentComplete", 0) < 1:
@@ -499,25 +483,25 @@ class Executor:
             elif shutil.disk_usage(directory).free < expected + self.cfg["min_free_gib"] * GIB:
                 raise WaitSpace("Торрент не помещается с учётом резерва; выберите другой накопитель")
             self.state("downloading")
-            self.writing_stage = remote(self.job["dest"])
-            tr.call("torrent-set", {"ids": [tid], "downloadLimited": False})
-            tr.start(tid)
-            restarts = 0
+            self.writing_stage = remote(self.job["dest"]) and info["percentDone"] < 1
+            if info["percentDone"] < 1:
+                tr.call("torrent-set", {"ids": [tid], "downloadLimited": False})
+                self.guard()
+                tr.start(tid)
             while True:
                 self.guard()
                 info = tr.info(tid)
                 if info.get("errorString"):
                     raise FlowError(info["errorString"])
                 if info.get("status") == 0 and info["percentDone"] < 1:
-                    # A daemon restart can restore a late paused resume state.
-                    # Never leave the queue saying "downloading" indefinitely.
+                    # Honor an explicit pause even if it arrived during the RPC.
                     self.guard()
-                    if restarts >= 3:
-                        raise FlowError("Transmission повторно останавливает торрент. Данные сохранены; повторите запуск.")
-                    tr.start(tid)
-                    restarts += 1
-                    time.sleep(1)
-                    continue
+                    raise FlowError("Transmission остановил торрент. Данные сохранены; запустите вручную.")
+                if info["percentDone"] >= 1:
+                    tr.pause(tid)
+                    info = tr.info(tid)
+                    if info["status"] != 0:
+                        raise FlowError("Transmission не подтвердил остановку. Файлы сохранены.")
                 current = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
                 total = sum(f["length"] for f in current)
                 done = total if info["percentDone"] >= 1 else sum(f.get("bytesCompleted", 0) for f in current)
@@ -528,9 +512,12 @@ class Executor:
                     break
                 time.sleep(1)
             self.writing_stage = False
-            meta = {**self.db.get(self.job["id"])["meta"], "torrent_downloaded_bytes": total_size}
+            meta = {
+                **self.db.get(self.job["id"])["meta"],
+                "torrent_downloaded_bytes": total_size,
+                "torrent_uploaded_bytes": info.get("uploadedEver", 0),
+            }
             self.db.update(self.job["id"], meta=meta)
-            tr.pause(tid)
             if remote(self.job["dest"]):
                 self.writing_stage = False
                 self.torrent_transfer_total = total_size
@@ -546,19 +533,12 @@ class Executor:
             delivered = self.db.get(self.job["id"])["meta"]
             fallback = self.job["dest"] if remote(self.job["dest"]) else str(directory)
             self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else fallback))
-            if self.options.get("torrent_policy", "seed") == "seed":
-                tr.start(tid)
-                seeding = True
-                return True
             tr.call("torrent-remove", {"ids": [tid], "delete-local-data": False})
-            return False
         finally:
-            if not seeding:
-                # Error/interrupt must pause; a successful seed is left to maintenance.
-                try:
-                    tr.pause(tid)
-                except FlowError:
-                    pass
+            try:
+                tr.pause(tid)
+            except FlowError:
+                pass
 
     def completed_notice(self):
         if not self.options.get("notifications", True):
@@ -571,53 +551,6 @@ class Executor:
                 notify("Flow · подборка готова", f"Завершено файлов: {len(siblings)}", key=group)
         elif not pending:
             notify("Flow · очередь готова", "Все задания успешно завершены", key="queue", cooldown=10)
-
-
-def maintain_seeding(db):
-    """Seeding does not occupy a download worker or hold a serial queue."""
-    jobs = [j for j in db.jobs() if j["state"] == "seeding"]
-    if not jobs:
-        return
-    from .torrent import Transmission
-
-    tr = Transmission()
-    try:
-        tr.ensure()
-        result = tr.call(
-            "torrent-get",
-            {
-                "ids": [j["meta"].get("torrent_id") for j in jobs],
-                "fields": ["hashString", "status", "isFinished", "rateUpload", "errorString"],
-            },
-        )
-        torrents = {t["hashString"]: t for t in result.get("torrents", [])}
-        for job in jobs:
-            tid = job["meta"].get("torrent_id")
-            if job["control"] in ("pause", "cancel"):
-                tr.pause(tid)
-                db.update(
-                    job["id"],
-                    state="paused" if job["control"] == "pause" else "cancelled",
-                    control="",
-                    speed=0,
-                    meta={**job["meta"], "torrent_download_complete": True},
-                )
-                continue
-            info = torrents.get(tid)
-            if not info:
-                db.update(
-                    job["id"],
-                    state="error",
-                    error="Раздача отсутствует в службе Flow. Сохранённые файлы не удалены.",
-                    speed=0,
-                )
-            elif info.get("status") == 0 or info.get("isFinished"):
-                db.update(job["id"], state="done", progress=1, finished=time.time(), speed=0, error="")
-            else:
-                db.update(job["id"], speed=info.get("rateUpload", 0), error=info.get("errorString", ""))
-    except FlowError:
-        for job in jobs:
-            db.update(job["id"], error="Служба раздачи временно недоступна. Готовые файлы сохранены.", speed=0)
 
 
 def perform(job):
@@ -696,6 +629,8 @@ def perform(job):
 
 
 def worker():
+    from .torrent_supervisor import worker_owns_daemon
+
     STOP.clear()
     db = Database()
     log = logging.getLogger()
@@ -709,7 +644,7 @@ def worker():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    with Lock(HOME / "worker.lock"):
+    with Lock(HOME / "worker.lock"), worker_owns_daemon():
         for j in db.jobs():
             if j["kind"] == "torrent" and j["state"] not in ("done", "cancelled", "paused"):
                 from .safety import P2P_BLOCKED
@@ -733,11 +668,7 @@ def worker():
                 finish_cleanup(db, j)
         with QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futures = {}
-            last_seed_check = 0
             while not STOP.is_set():
-                if time.monotonic() - last_seed_check >= 5:
-                    maintain_seeding(db)
-                    last_seed_check = time.monotonic()
                 futures = {f: job for f, job in futures.items() if not f.done()}
                 cfg = config()
                 sizes.poll()

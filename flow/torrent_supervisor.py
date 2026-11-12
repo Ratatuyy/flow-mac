@@ -1,0 +1,82 @@
+"""Stop the foreground torrent daemon when its worker's pipe closes."""
+
+from __future__ import annotations
+
+import os
+import select
+import subprocess
+import sys
+from contextlib import contextmanager
+from threading import Lock
+
+from .config import HOME
+from .safety import FlowError, Lock as FileLock, reject_p2p
+
+
+_lock = Lock()
+_owner_active = False
+_supervisor: subprocess.Popen | None = None
+
+
+@contextmanager
+def worker_owns_daemon():
+    global _owner_active, _supervisor
+    with _lock:
+        _owner_active = True
+    try:
+        yield
+    finally:
+        with _lock:
+            _owner_active = False
+            supervisor, _supervisor = _supervisor, None
+            if supervisor is not None:
+                supervisor.stdin.close()
+        if supervisor is not None:
+            supervisor.wait(timeout=8)
+
+
+def start_daemon(args, log_path):
+    global _supervisor
+    reject_p2p()
+    with _lock:
+        if not _owner_active:
+            raise FlowError("Сначала запустите торрент через очередь Flow.")
+        if _supervisor is not None and _supervisor.poll() is None:
+            return
+        if _supervisor is not None:
+            _supervisor.stdin.close()
+        with log_path.open("ab") as log:
+            _supervisor = subprocess.Popen(
+                [sys.executable, "-m", "flow.torrent_supervisor", *args],
+                stdin=subprocess.PIPE,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+
+def supervise(args, owner_fd):
+    """The daemon never inherits the pipe. Worker exit closes its write end in the kernel."""
+    if select.select([owner_fd], [], [], 0)[0]:
+        return
+    child = subprocess.Popen(args, stdin=subprocess.DEVNULL)
+    try:
+        while child.poll() is None:
+            if select.select([owner_fd], [], [], 0.2)[0]:
+                # The worker sends no data. Readability means closure or a broken lease.
+                os.read(owner_fd, 1)
+                break
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+if __name__ == "__main__":
+    reject_p2p()
+    with FileLock(HOME / "torrent-supervisor.lock", "Предыдущий торрент-демон ещё останавливается."):
+        supervise(sys.argv[1:], sys.stdin.fileno())

@@ -33,6 +33,7 @@ def install_service(name, enabled=None):
         args = [
             tool("transmission-daemon"),
             "--foreground",
+            "--paused",
             "--config-dir",
             str(HOME / "transmission"),
             "--port",
@@ -44,15 +45,18 @@ def install_service(name, enabled=None):
             "127.0.0.1",
             "--no-portmap",
         ]
-    else:
-        args = [sys.executable, "-m", "flow", "worker" if name == "worker" else "watch-server"]
+        from .torrent_supervisor import start_daemon
+
+        start_daemon(args, HOME / "logs" / "torrent.log")
+        return
+    args = [sys.executable, "-m", "flow", "worker" if name == "worker" else "watch-server"]
     p = service_file(name)
     p.parent.mkdir(exist_ok=True)
     data = {
         "Label": LABELS[name],
         "ProgramArguments": args,
         "RunAtLoad": enabled,
-        "KeepAlive": ({"SuccessfulExit": False} if name != "torrent" else True) if enabled else False,
+        "KeepAlive": {"SuccessfulExit": False} if enabled else False,
         "WorkingDirectory": str(HOME),
         "EnvironmentVariables": {"PATH": os.environ.get("PATH", "")},
         "StandardOutPath": str(HOME / "logs" / (name + ".log")),

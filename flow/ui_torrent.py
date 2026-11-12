@@ -26,7 +26,9 @@ class TorrentPicker(ModalScreen[dict | None]):
         self.preview_only = info.get("preview_only", False)
         self.selected = set(range(len(self.files))) if selected is None else set(selected)
         self.cloud = remote(destination)
-        self.policy = policy or ("cleanup" if self.cloud else "seed")
+        self.policy = policy if self.cloud and policy in ("cleanup", "keep") else (
+            "cleanup" if self.cloud and policy is None else "keep"
+        )
         self.launch = launch
 
     def compose(self):
@@ -34,7 +36,7 @@ class TorrentPicker(ModalScreen[dict | None]):
             yield Static("Файлы торрента · " + self.info.get("name", "Торрент"), classes="section")
             yield Static(Text("Сохранить в: " + self.destination), classes="muted")
             yield Static(
-                "Локальный просмотр. Загрузка заблокирована до настройки прямого маршрута."
+                "Локальный просмотр. Загрузка заблокирована до проверки разрешённого маршрута."
                 if self.preview_only else "Enter или пробел — выбрать файл. Можно скачать только нужные файлы.",
                 classes="muted",
             )
@@ -46,12 +48,10 @@ class TorrentPicker(ModalScreen[dict | None]):
             choices = (
                 [
                     ("Передать в Drive и очистить временную копию", "cleanup"),
-                    ("Передать, оставить копию на Mac и раздавать", "seed"),
                     ("Передать, оставить копию на Mac без раздачи", "keep"),
                 ]
                 if self.cloud
                 else [
-                    ("После скачивания продолжать раздачу", "seed"),
                     ("После скачивания остановить раздачу", "keep"),
                 ]
             )
@@ -108,8 +108,7 @@ class TorrentPicker(ModalScreen[dict | None]):
             return
         value = self.query_one("#tp-policy", Select).value
         message = {
-            "cleanup": "Торрент сначала скачивается на Mac целиком в пределах выбранных файлов. После проверки Drive раздача остановится, временные данные Flow будут удалены.",
-            "seed": "Загрузка завершится, а раздача продолжится отдельно и не задержит очередь. Локальные данные сохранятся для раздачи.",
+            "cleanup": "По завершении скачивания торрент остановится. После проверки копии на Drive временные данные Flow будут удалены.",
             "keep": "Раздача остановится. Локальные данные сохранятся; автоматического удаления нет.",
         }[value]
         self.query_one("#tp-policy-help", Static).update(message)

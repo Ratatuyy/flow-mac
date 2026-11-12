@@ -89,16 +89,6 @@ class Transmission:
             return (tid, False) if return_created else tid
         if selected is not None:
             self.select(tid, selected)
-        self.call(
-            "torrent-set",
-            {
-                "ids": [tid],
-                "seedRatioMode": 1,
-                "seedRatioLimit": float(config()["torrent_seed_ratio"]),
-                "seedIdleMode": 1,
-                "seedIdleLimit": int(config()["torrent_seed_minutes"]),
-            },
-        )
         return (tid, True) if return_created else tid
 
     def info(self, tid):
@@ -116,6 +106,7 @@ class Transmission:
                     "percentDone",
                     "rateDownload",
                     "rateUpload",
+                    "uploadedEver",
                     "eta",
                     "status",
                     "errorString",
@@ -140,6 +131,22 @@ class Transmission:
         )
 
     def start(self, tid):
+        session_limits = {
+            "speed-limit-up": 1,
+            "speed-limit-up-enabled": True,
+            "alt-speed-enabled": False,
+            "alt-speed-time-enabled": False,
+            "start-added-torrents": False,
+        }
+        torrent_limits = {"uploadLimit": 1, "uploadLimited": True, "seedRatioMode": 1, "seedRatioLimit": 0}
+        self.call("session-set", session_limits)
+        self.call("torrent-set", {"ids": [tid], **torrent_limits})
+        session = self.call("session-get", {"fields": list(session_limits)})
+        torrents = self.call("torrent-get", {"ids": [tid], "fields": list(torrent_limits)}).get("torrents", [])
+        if (any(session.get(key) != value for key, value in session_limits.items())
+                or len(torrents) != 1
+                or any(torrents[0].get(key) != value for key, value in torrent_limits.items())):
+            raise FlowError("Transmission не подтвердил ограничения отдачи. Торрент не запущен.")
         self.call("torrent-start", {"ids": [tid]})
 
     def pause(self, tid):

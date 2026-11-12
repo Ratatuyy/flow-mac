@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 from flow.config import HOME, config
 from flow.db import Database
-from flow.safety import FlowError
-from flow.worker import perform, maintain_seeding
+from flow.safety import FlowError, Interrupted
+from flow.worker import Executor, perform
 
 
 class FakeTransmission:
@@ -14,6 +14,7 @@ class FakeTransmission:
         self.selected = [0, 1]
         self.calls = []
         self.started = False
+        self.running = False
         self.files = [
             {"name": "series/one.mp4", "length": 3, "bytesCompleted": 0},
             {"name": "series/two.mp4", "length": 3, "bytesCompleted": 0},
@@ -31,16 +32,19 @@ class FakeTransmission:
             "metadataPercentComplete": 1,
             "percentDone": 1 if self.started else 0,
             "rateDownload": 0,
+            "status": 4 if self.running else 0,
             "eta": 0,
             "errorString": "",
         }
 
     def pause(self, tid):
         self.calls.append("pause")
+        self.running = False
 
     def start(self, tid):
         self.calls.append("start")
         self.started = True
+        self.running = True
         for i in self.selected:
             p = self.directory / self.files[i]["name"]
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -113,21 +117,39 @@ def test_failed_cloud_torrent_keeps_payload_and_pauses(transmission, monkeypatch
     assert "torrent-remove" not in transmission.calls
 
 
-def test_seeding_does_not_hold_next_download(transmission, tmp_path):
-    db, jid = add(tmp_path, "seed")
-    second = db.add("direct", "http://example.test/a", "next", str(tmp_path), config())
-    perform(db.claim_next())
-    assert db.get(jid)["state"] == "seeding"
-    assert db.claim_next()["id"] == second
-    maintain_seeding(db)
-    assert db.get(jid)["speed"] == 123
-    db.control(jid, "pause")
-    maintain_seeding(db)
-    assert db.get(jid)["state"] == "paused"
+def legacy_executor(dest):
+    db = Database()
+    jid = db.add(
+        "direct", "https://example.test/fixture.mp4", "own series", str(dest),
+        {**config(), "torrent_files": [1], "torrent_policy": "seed"},
+        {"torrent_id": "fixture"},
+    )
+    with db.connect() as c:
+        c.execute("UPDATE jobs SET kind='torrent' WHERE id=?", (jid,))
+    return Executor(db.get(jid))
+
+
+def test_legacy_seed_policy_stops_after_download(transmission, tmp_path):
+    executor = legacy_executor(tmp_path)
+    executor.torrent()
     assert (tmp_path / "series/two.mp4").read_bytes() == b"own"
-    db.update(second, state="done")
-    third = db.add("direct", "http://example.test/third", "third", str(tmp_path), config())
-    assert db.claim_next()["id"] == third
+    assert transmission.calls.count("start") == 1
+    assert not transmission.running
+    assert transmission.calls.index("pause", transmission.calls.index("start")) < transmission.calls.index("torrent-remove")
+
+
+def test_drive_transfer_only_after_transmission_stops(transmission, monkeypatch):
+    executor = legacy_executor("gdrive:owned")
+    sent = []
+
+    def deliver(path, target, meta):
+        assert not transmission.running
+        sent.append((path.read_bytes(), target))
+
+    monkeypatch.setattr(executor, "deliver", deliver)
+    executor.torrent()
+    assert sent == [(b"own", "gdrive:owned/series/two.mp4")]
+    assert transmission.calls.count("start") == 1
 
 
 def test_existing_destination_file_is_not_overwritten(transmission, tmp_path):
@@ -233,34 +255,51 @@ def test_multifile_upload_progress_is_cumulative(transmission, monkeypatch):
     assert db.get(jid)["bytes_done"] == db.get(jid)["bytes_total"] == 6
 
 
-@pytest.mark.parametrize("scenario", ["recover", "user_pause", "keeps_stopping"])
-def test_stopped_engine_recovers_without_overriding_user_pause(transmission, tmp_path, monkeypatch, scenario):
-    starts = []
-    start, info = transmission.start, transmission.info
-    db, jid = add(tmp_path, "keep")
+@pytest.mark.parametrize("user_pause", [False, True])
+def test_stopped_engine_is_not_restarted(transmission, tmp_path, monkeypatch, user_pause):
+    executor = legacy_executor(tmp_path)
+    jid = executor.job["id"]
+    info = transmission.info
 
-    def counted_start(tid):
-        starts.append(tid)
-        start(tid)
-
-    def late_paused_info(tid):
+    def paused_info(tid):
         value = info(tid)
-        if starts and (len(starts) == 1 or scenario == "keeps_stopping"):
+        if transmission.started:
             value.update(status=0, percentDone=0)
-            if scenario == "user_pause":
-                db.control(jid, "pause")
+            if user_pause:
+                executor.db.control(jid, "pause")
         return value
 
-    monkeypatch.setattr(transmission, "start", counted_start)
-    monkeypatch.setattr(transmission, "info", late_paused_info)
-    monkeypatch.setattr("flow.worker.time.sleep", lambda seconds: None)
-    perform(db.claim())
-    result = db.get(jid)
-    if scenario == "recover":
-        assert len(starts) == 2 and result["state"] == "done"
-    elif scenario == "user_pause":
-        assert len(starts) == 1 and result["state"] == "paused"
-    else:
-        assert len(starts) == 4 and result["state"] == "error"
-        assert "Данные сохранены" in result["error"]
+    monkeypatch.setattr(transmission, "info", paused_info)
+    with pytest.raises(Interrupted if user_pause else FlowError):
+        executor.torrent()
+    assert transmission.calls.count("start") == 1
     assert (tmp_path / "series/two.mp4").read_bytes() == b"own"
+
+
+@pytest.mark.parametrize("limits_match", [True, False])
+def test_start_requires_confirmed_upload_limits(monkeypatch, limits_match):
+    from flow.torrent import Transmission
+
+    calls = []
+    applied = {}
+
+    def call(method, args):
+        calls.append(method)
+        if method in ("session-set", "torrent-set"):
+            applied[method] = args
+        if method == "session-get":
+            return applied["session-set"]
+        if method == "torrent-get":
+            return {"torrents": [{**applied["torrent-set"], "uploadLimited": limits_match}]}
+
+    tr = Transmission()
+    monkeypatch.setattr(tr, "call", call)
+    if limits_match:
+        tr.start("fixture")
+        assert calls[-1] == "torrent-start"
+        assert applied["torrent-set"]["uploadLimit"] == applied["session-set"]["speed-limit-up"] == 1
+        assert applied["torrent-set"]["seedRatioLimit"] == 0
+    else:
+        with pytest.raises(FlowError, match="не подтвердил"):
+            tr.start("fixture")
+        assert "torrent-start" not in calls

@@ -109,7 +109,6 @@ def test_worker_dispatches_two_safe_jobs_and_frees_paused_slot(monkeypatch, tmp_
     entered = {jid: threading.Event() for jid in ids}
     release = threading.Event()
     monkeypatch.setattr(module.signal, "signal", lambda *args: None)
-    monkeypatch.setattr(module, "maintain_seeding", lambda db: None)
     monkeypatch.setattr(module, "QueueSizes", lambda *args: nullcontext(type("Sizes", (), {"poll": lambda self: None})()))
 
     def perform(job):

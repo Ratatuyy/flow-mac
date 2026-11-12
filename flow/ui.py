@@ -651,8 +651,6 @@ SETTING_LABELS = {
     "auto_cleanup": "Удалять проверенные временные файлы Flow",
     "playlist_folders": "Предлагать отдельную папку плейлиста",
     "series_folders": "Автоматически распределять серии по сезонам",
-    "torrent_seed_ratio": "Целевая доля раздачи торрентов",
-    "torrent_seed_minutes": "Остановить раздачу после простоя, минут",
 }
 
 
@@ -940,8 +938,6 @@ class FlowApp(App):
                             "movie_folders",
                             "cookie_file",
                             "temp_dir",
-                            "torrent_seed_ratio",
-                            "torrent_seed_minutes",
                         ),
                     }
                     choices = {
@@ -2106,7 +2102,7 @@ class FlowApp(App):
             self.query_one("#analysis-status", Static).update(
                 f"Выбрано файлов торрента: {len(choice['indices'])}. Назначение: "
                 + destination_label(self.analysis_destination)
-                + (". Загрузка заблокирована до настройки прямого маршрута." if preview_only else "")
+                + (". Загрузка заблокирована до проверки разрешённого маршрута." if preview_only else "")
             )
             if launch and not preview_only:
                 self.enqueue_confirmed()
