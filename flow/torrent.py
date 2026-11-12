@@ -14,8 +14,6 @@ class Transmission:
         self.session = ""
 
     def call(self, method, args=None):
-        from .safety import reject_p2p
-        reject_p2p()
         for _ in range(2):
             try:
                 r = httpx.post(
@@ -26,7 +24,7 @@ class Transmission:
                     trust_env=False,
                 )
             except httpx.HTTPError:
-                raise FlowError("Transmission Flow недоступен. Запустите службу в настройках.") from None
+                raise FlowError("Transmission Flow недоступен.") from None
             if r.status_code == 409:
                 self.session = r.headers.get("X-Transmission-Session-Id", "")
                 continue
@@ -39,14 +37,12 @@ class Transmission:
         raise FlowError("Transmission отклонил идентификатор сеанса")
 
     def ensure(self):
-        from .safety import reject_p2p
-        reject_p2p()
         try:
             session = self.call("session-get")
         except FlowError:
-            from .services import install_service
+            from .torrent_supervisor import request_daemon
 
-            install_service("torrent")
+            request_daemon()
             for _ in range(30):
                 time.sleep(0.3)
                 try:

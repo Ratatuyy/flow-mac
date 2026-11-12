@@ -3,19 +3,50 @@
 from __future__ import annotations
 
 import os
+import logging
 import select
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from threading import Lock
 
 from .config import HOME
-from .safety import FlowError, Lock as FileLock, reject_p2p
+from .safety import FlowError, Lock as FileLock
 
 
 _lock = Lock()
 _owner_active = False
 _supervisor: subprocess.Popen | None = None
+_REQUEST = "torrent_daemon_request"
+
+
+def request_daemon():
+    """Start locally from the worker, or hand off a UI request through its private queue."""
+    from .db import Database
+    from .services import ensure_worker, install_service
+
+    if _owner_active:
+        install_service("torrent")
+        return
+    ensure_worker()
+    Database().set_setting(_REQUEST, time.time())
+
+
+def poll_daemon_request(db):
+    requested = db.setting(_REQUEST, 0)
+    if not requested:
+        return
+    with db.connect() as c:
+        c.execute("DELETE FROM settings WHERE key=? AND value=?", (_REQUEST, str(requested)))
+    if not 0 <= time.time() - requested <= 15:
+        return
+    from .services import install_service
+
+    try:
+        install_service("torrent")
+    except (FlowError, OSError) as error:
+        logging.warning("Не удалось запустить торрент-клиент: %s", error)
 
 
 @contextmanager
@@ -37,7 +68,6 @@ def worker_owns_daemon():
 
 def start_daemon(args, log_path):
     global _supervisor
-    reject_p2p()
     with _lock:
         if not _owner_active:
             raise FlowError("Сначала запустите торрент через очередь Flow.")
@@ -77,6 +107,5 @@ def supervise(args, owner_fd):
 
 
 if __name__ == "__main__":
-    reject_p2p()
     with FileLock(HOME / "torrent-supervisor.lock", "Предыдущий торрент-демон ещё останавливается."):
         supervise(sys.argv[1:], sys.stdin.fileno())

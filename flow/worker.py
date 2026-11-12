@@ -499,7 +499,15 @@ class Executor:
                     raise FlowError("Transmission остановил торрент. Данные сохранены; запустите вручную.")
                 if info["percentDone"] >= 1:
                     tr.pause(tid)
-                    info = tr.info(tid)
+                    stop_deadline = time.monotonic() + 5
+                    while True:
+                        info = tr.info(tid)
+                        if info["status"] == 0:
+                            break
+                        if time.monotonic() >= stop_deadline:
+                            break
+                        self.guard()
+                        time.sleep(0.1)
                     if info["status"] != 0:
                         raise FlowError("Transmission не подтвердил остановку. Файлы сохранены.")
                 current = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
@@ -555,10 +563,6 @@ class Executor:
 
 def perform(job):
     db = Database()
-    if job["kind"] == "torrent":
-        from .safety import P2P_BLOCKED
-        db.update(job["id"], state="paused", control="", speed=0, error=P2P_BLOCKED)
-        return
     try:
         with active_transfer():
             Executor(job).execute()
@@ -569,7 +573,7 @@ def perform(job):
                 "cancelled"
                 if current["control"] == "cancel"
                 else "paused"
-                if current["control"] == "pause"
+                if current["control"] == "pause" or job["kind"] == "torrent"
                 else "queued"
             )
             db.update(job["id"], state=state, control="", speed=0, eta=0)
@@ -629,7 +633,7 @@ def perform(job):
 
 
 def worker():
-    from .torrent_supervisor import worker_owns_daemon
+    from .torrent_supervisor import poll_daemon_request, worker_owns_daemon
 
     STOP.clear()
     db = Database()
@@ -646,9 +650,9 @@ def worker():
     signal.signal(signal.SIGINT, stop)
     with Lock(HOME / "worker.lock"), worker_owns_daemon():
         for j in db.jobs():
-            if j["kind"] == "torrent" and j["state"] not in ("done", "cancelled", "paused"):
-                from .safety import P2P_BLOCKED
-                db.update(j["id"], state="paused", control="", speed=0, error=P2P_BLOCKED)
+            if j["kind"] == "torrent" and j["state"] in (*ACTIVE, "waiting_network", "waiting_disk", "waiting_space"):
+                db.update(j["id"], state="paused", control="", run_requested=0, speed=0, eta=0,
+                          error="Торрент приостановлен после перезапуска Flow")
                 continue
             clean_torrent = (
                 j["kind"] == "torrent" and remote(j["dest"]) and j["options"].get("torrent_policy") == "cleanup"
@@ -669,6 +673,7 @@ def worker():
         with QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futures = {}
             while not STOP.is_set():
+                poll_daemon_request(db)
                 futures = {f: job for f, job in futures.items() if not f.done()}
                 cfg = config()
                 sizes.poll()

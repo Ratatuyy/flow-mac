@@ -14,20 +14,6 @@ class FlowError(Exception):
     pass
 
 
-P2P_BLOCKED = (
-    "BitTorrent временно отключён: для загрузки и получения метаданных magnet нужен "
-    "проверенный и разрешённый сетевой маршрут."
-)
-
-
-def reject_p2p():
-    raise FlowError(P2P_BLOCKED)
-
-
-def is_torrent_source(source):
-    return str(source).strip().lower().startswith("magnet:") or urlsplit(str(source).strip()).path.lower().endswith(".torrent")
-
-
 class WaitDisk(FlowError):
     pass
 

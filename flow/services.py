@@ -23,9 +23,6 @@ def service_file(name):
 
 
 def install_service(name, enabled=None):
-    if name == "torrent":
-        from .safety import reject_p2p
-        reject_p2p()
     if enabled is None:
         enabled = config().get("autostart", True) if name == "worker" else False
     init_paths()

@@ -23,7 +23,6 @@ class TorrentPicker(ModalScreen[dict | None]):
         self.info = info
         self.destination = destination
         self.files = info.get("files", [])
-        self.preview_only = info.get("preview_only", False)
         self.selected = set(range(len(self.files))) if selected is None else set(selected)
         self.cloud = remote(destination)
         self.policy = policy if self.cloud and policy in ("cleanup", "keep") else (
@@ -35,11 +34,7 @@ class TorrentPicker(ModalScreen[dict | None]):
         with VerticalScroll(id="large-dialog"):
             yield Static("Файлы торрента · " + self.info.get("name", "Торрент"), classes="section")
             yield Static(Text("Сохранить в: " + self.destination), classes="muted")
-            yield Static(
-                "Локальный просмотр. Загрузка заблокирована до проверки разрешённого маршрута."
-                if self.preview_only else "Enter или пробел — выбрать файл. Можно скачать только нужные файлы.",
-                classes="muted",
-            )
+            yield Static("Enter или пробел — выбрать файл. Можно скачать только нужные файлы.", classes="muted")
             with Horizontal(classes="buttons"):
                 yield Button("Выбрать всё", id="tp-all")
                 yield Button("Снять выбор", id="tp-none")
@@ -55,12 +50,11 @@ class TorrentPicker(ModalScreen[dict | None]):
                     ("После скачивания остановить раздачу", "keep"),
                 ]
             )
-            if not self.preview_only:
-                yield Static("После загрузки", classes="section")
-                yield Select(choices, value=self.policy, allow_blank=False, id="tp-policy")
-                yield Static("", id="tp-policy-help", classes="muted")
+            yield Static("После загрузки", classes="section")
+            yield Select(choices, value=self.policy, allow_blank=False, id="tp-policy")
+            yield Static("", id="tp-policy-help", classes="muted")
             with Horizontal(classes="buttons"):
-                label = "Начать загрузку" if self.launch and not self.preview_only else "Готово"
+                label = "Начать загрузку" if self.launch else "Готово"
                 yield Button(label, id="tp-accept", variant="primary")
                 yield Button("Отмена", id="tp-cancel")
 
@@ -80,7 +74,7 @@ class TorrentPicker(ModalScreen[dict | None]):
         total = sum(f["length"] for i, f in enumerate(self.files) if i in self.selected)
         cfg = config()
         warning = ""
-        if self.cloud and not self.preview_only:
+        if self.cloud:
             if total > float(cfg["temp_limit_gib"]) * GIB:
                 warning = f" Превышен лимит временной области {cfg['temp_limit_gib'] * 1024**3 / 10**9:g} ГБ: выберите часть файлов или измените лимит в настройках."
             elif total + float(cfg["min_free_gib"]) * GIB > shutil.disk_usage(self.disk_path(cfg["temp_dir"])).free:
@@ -135,7 +129,7 @@ class TorrentPicker(ModalScreen[dict | None]):
             self.selected.clear()
             self.refresh_files()
         elif action == "tp-accept":
-            policy = "keep" if self.preview_only else self.query_one("#tp-policy", Select).value
+            policy = self.query_one("#tp-policy", Select).value
             self.dismiss({"indices": sorted(self.selected), "policy": policy})
         elif action == "tp-cancel":
             self.dismiss(None)

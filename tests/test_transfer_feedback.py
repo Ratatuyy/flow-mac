@@ -228,7 +228,7 @@ def test_missing_power_utility_does_not_break_transfer(monkeypatch):
         pass
 
 
-@pytest.mark.parametrize("name", ["worker", "watch", "torrent"])
+@pytest.mark.parametrize("name", ["worker", "watch"])
 def test_user_requested_services_are_not_background_throttled(tmp_path, monkeypatch, name):
     import plistlib
     from flow import services

@@ -1,12 +1,11 @@
-# Temporary BitTorrent shutdown
+# BitTorrent в Flow
 
-Flow temporarily rejects BitTorrent sources and jobs, does not resume existing
-BitTorrent jobs, and refuses to start or control its Transmission service. Other
-transfer types remain available. Existing jobs and downloaded files are preserved.
-These safeguards are deliberate and cannot be disabled in the interface or config.
+Flow снова принимает локальные файлы .torrent и magnet-ссылки. При обновлении
+незавершённые старые торрент-задания ставятся на паузу. Новые задания запускаются
+через очередь. Flow использует действующий сетевой маршрут Mac.
 
-On this Mac the `com.flow.manager.transmission` launchd service is also disabled
-and stopped. Re-enabling P2P requires an explicit future code change and review of
-network/provider rules, followed by an explicit launchd enable; no automatic
-expiration or VPN rerouting is provided. Never enable it merely to bypass a
-provider restriction. Torrents can upload pieces even before download finishes.
+Transmission принадлежит рабочему процессу Flow, запускается с приостановленными
+заданиями и останавливается при завершении рабочего процесса. Прежняя отдельная
+служба launchd может оставаться отключённой. Перед загрузкой Flow устанавливает
+лимит отдачи 1 кБ/с. По завершении Flow проверяет остановку задания до передачи
+на Drive. Некоторая отдача во время скачивания возможна.

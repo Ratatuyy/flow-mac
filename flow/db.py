@@ -74,6 +74,9 @@ class Database:
                     c.execute("ALTER TABLE jobs ADD COLUMN run_requested INTEGER NOT NULL DEFAULT 0")
                 from .history import install_history
                 install_history(c)
+                if c.execute("INSERT OR IGNORE INTO settings VALUES ('torrent_downloads_restored', 'true')").rowcount:
+                    c.execute("""UPDATE jobs SET state='paused', control='', run_requested=0, speed=0, eta=0
+                                 WHERE kind='torrent' AND state NOT IN ('done','cancelled','paused','error')""")
                 c.execute("PRAGMA user_version=5")
             self._schemas.add(self.path)
         self.path.chmod(0o600)
@@ -104,9 +107,6 @@ class Database:
             c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(value, ensure_ascii=False)))
 
     def add(self, kind, source, title, dest, options, meta=None, group_id=None):
-        from .safety import is_torrent_source, reject_p2p
-        if kind == "torrent" or is_torrent_source(source):
-            reject_p2p()
         jid = uuid.uuid4().hex
         with self.connect() as c:
             c.execute(
@@ -222,7 +222,7 @@ class Database:
             c.execute("BEGIN IMMEDIATE")
             rows = ordered(c.execute("SELECT * FROM jobs").fetchall())
             by_id = {r["id"]: r for r in rows}
-            r = next((r for r in rows if r["kind"] != "torrent" and r["state"] in ("queued", "waiting_network", "waiting_disk", "waiting_space")
+            r = next((r for r in rows if r["state"] in ("queued", "waiting_network", "waiting_disk", "waiting_space")
                       and r["next_try"] <= time.time() and not r["control"] and dependency_ready(r, by_id)), None)
             if r:
                 c.execute("UPDATE jobs SET state='analyzing', attempts=attempts+1 WHERE id=?", (r["id"],))
@@ -261,7 +261,7 @@ class Database:
             from .variant_jobs import ordered, dependency_ready
             all_rows = ordered(c.execute("SELECT * FROM jobs").fetchall())
             by_id = {r["id"]: r for r in all_rows}
-            rows = [r for r in all_rows if r["kind"] != "torrent" and r["state"] not in ('done', 'cancelled', 'seeding')]
+            rows = [r for r in all_rows if r["state"] not in ('done', 'cancelled', 'seeding')]
             active = [r for r in rows if r["state"] in ACTIVE]
             if len(active) >= parallelism:
                 return None
@@ -293,9 +293,6 @@ class Database:
             job = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
             if not job:
                 raise ValueError("Задание не найдено")
-            if job["kind"] == "torrent" and action in ("resume", "queue"):
-                from .safety import reject_p2p
-                reject_p2p()
             values = {}
             if action == "resume":
                 if job["state"] in (*ACTIVE, "done", "cancelled"):
