@@ -147,7 +147,7 @@ async def test_destination_picker_works_without_clouds(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("folder_source", [False, True])
 async def test_add_from_google_drive_uses_native_destination_and_normal_queue(monkeypatch, tmp_path, folder_source):
-    from textual.widgets import Button, ListView, Select
+    from textual.widgets import Button, Checkbox, ListView, Select
     from flow.config import save_config
     from flow.db import Database
 
@@ -163,7 +163,11 @@ async def test_add_from_google_drive_uses_native_destination_and_normal_queue(mo
         app.query_one("#source-kind", Select).value = "cloud"
         await pilot.pause()
         assert not app.query_one("#sources").display
-        assert not app.query_one("#viewing-options").display
+        assert app.query_one("#viewing-options").display
+        assert app.query_one("#native-file").display and app.query_one("#native-source-folder").display
+        assert app.query_one("#variant-dest-original", Checkbox).value
+        assert not app.query_one("#variant-dest-fhd", Checkbox).value
+        app.query_one("#variant-dest-fhd", Checkbox).value = True
         app.query_one("#cloud-source-picker", Button).press()
         await pilot.pause(.25)
         app.screen.query_one("#directories", ListView).focus()
@@ -178,12 +182,50 @@ async def test_add_from_google_drive_uses_native_destination_and_normal_queue(mo
         assert app.cloud_source is not None
         app.query_one("#browse", Button).press()
         await pilot.pause(.2)
+        assert isinstance(app.screen, DestinationPicker)
+        assert not app.screen.query("#destination-cloud")
+        app.screen.query_one("#destination-external", Button).press()
+        await pilot.pause(.2)
         assert app.cloud_destination == str(tmp_path)
         app.query_one("#enqueue", Button).press()
         await pilot.pause(.3)
-        job, = Database().jobs()
+        job, version = Database().jobs()
+        assert version["options"]["variant_profile"] == "fhd"
         assert job["source"] == ("cloud:Collection" if folder_source else "cloud:Collection/Video.mp4")
         assert job["kind"] == "cloud" and job["dest"] == str(tmp_path)
         assert job["bytes_total"] == 123
         assert ("cloud_contents" in job["meta"]) == folder_source
         assert app.query_one("#tabs", TabbedContent).active == "queue"
+
+
+async def test_cloud_source_finder_uses_verified_remote_and_falls_back(tmp_path, monkeypatch):
+    from textual.widgets import Button, Select
+    from flow.cloud_picker import CloudSourcePicker
+    from flow.config import save_config
+    from flow.safety import FlowError
+
+    save_config({"watch_root": "cloud:Watch"})
+    picked = tmp_path / "Video.mp4"
+    picked.touch()
+    entry = {"Name": picked.name, "IsDir": False, "Size": 123}
+    monkeypatch.setattr("flow.drive_folders.finder_root", lambda remote: tmp_path)
+    monkeypatch.setattr("flow.ui.choose_file", lambda *, initial: str(picked))
+    monkeypatch.setattr("flow.drive_folders.verified_choice",
+                        lambda remote, root, path, *, directory: ("cloud:Video.mp4", entry))
+    monkeypatch.setattr("flow.cloud_picker.listing", lambda path: [entry])
+    app = FlowApp()
+    async with app.run_test(size=(100, 34)) as pilot:
+        app.query_one("#source-kind", Select).value = "cloud"
+        await pilot.pause()
+        app.query_one("#native-file", Button).press()
+        await pilot.pause(.25)
+        assert app.cloud_source == ("cloud:Video.mp4", entry)
+
+        def missing(remote):
+            raise FlowError("Finder недоступен в тесте")
+
+        monkeypatch.setattr("flow.drive_folders.finder_root", missing)
+        app.query_one("#native-source-folder", Button).press()
+        await pilot.pause(.25)
+        assert isinstance(app.screen, CloudSourcePicker)
+        assert app.screen.entries == [entry]

@@ -50,11 +50,15 @@ def choose_folder(initial: str, *, source=False) -> str | None:
     return str(folder)
 
 
-def choose_file(*, torrent=False) -> str | None:
+def choose_file(*, torrent=False, initial=None) -> str | None:
     prompt = "Выберите .torrent-файл для загрузки" if torrent else "Выберите файл для передачи через Flow"
     script = """on run argv
 activate
 try
+if (count of argv) > 1 then
+    set startFolder to POSIX file (item 2 of argv) as alias
+    return POSIX path of (choose file with prompt (item 1 of argv) default location startFolder)
+end if
 return POSIX path of (choose file with prompt (item 1 of argv))
 on error messageText number errorNumber
 if errorNumber is -128 then return ""

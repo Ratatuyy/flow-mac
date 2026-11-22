@@ -138,7 +138,10 @@ def run_version(executor):
     for entry in entries:
         executor.guard()
         path = Path(entry['path'])
-        require_volume(str(path))
+        if parent['kind'] == 'cloud' and not path.is_relative_to(executor.root):
+            require_volume(str(path), parent['options'].get('volume'))
+        else:
+            require_volume(str(path))
         if not path.is_file() or fingerprint(path) != entry['snapshot']:
             raise FlowError('Локальный исходник отсутствует или изменился. Подготовленные версии сохранены.')
         executor.deliver(path, entry['dest'], entry['meta'])

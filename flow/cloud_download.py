@@ -11,6 +11,7 @@ from pathlib import Path
 from .config import GIB, HOME
 from .safety import FlowError, Lock, filename, join, remote, require_volume, safe_relative, volume_identity
 from .storage import listing, publish_local, stat_file, transfer
+from .variants import VIDEO_SUFFIXES, selection
 from .watch_cache import WatchCache, identity
 
 
@@ -57,7 +58,7 @@ def folder_contents(source):
     return sorted(entries.values(), key=lambda row: (not row['directory'], row['path']))
 
 
-def enqueue(db, source, info, folder, *, contents=None):
+def enqueue(db, source, info, folder, *, contents=None, variants=None):
     if not remote(source) or remote(folder):
         raise FlowError('Выберите источник на Google Диске и папку на Mac или внешнем накопителе')
     volume = volume_identity(folder)
@@ -71,6 +72,15 @@ def enqueue(db, source, info, folder, *, contents=None):
     options = {'name': name, 'volume': volume, 'expected_bytes': size, 'mode': 'safe',
                'video_variants': None, 'split_variants': False, 'delete_original': False,
                'auto_cleanup': True, 'movie_folders': False, 'audio_only': False}
+    candidate = variants or {}
+    contains_video = Path(name).suffix.lower() in VIDEO_SUFFIXES if contents is None else any(
+        not item['directory'] and Path(item['path']).suffix.lower() in VIDEO_SUFFIXES for item in contents
+    )
+    if contains_video and (plan := selection(candidate)):
+        options.update({key: candidate[key] for key in ('variants_local_dir', 'variants_local_volume', 'movie_folders')
+                        if key in candidate})
+        options.update({'video_variants': plan,
+                        'split_variants': any(profile != 'original' for profile in plan)})
     meta = {'title': name, 'extractor_key': 'GoogleDrive', 'cloud_identity': cloud_identity(info),
             '_size': {'bytes': size, 'approximate': False}}
     if contents is not None:
@@ -103,11 +113,19 @@ def download(ex):
     contents = meta.get('cloud_contents')
     name = ex.options.get('name') or job['title']
     target = folder / (filename(name) if contents is not None else download_name(name))
+    plan = selection(ex.options)
     if contents is None:
         info = checked_file(source, meta.get('cloud_identity', {}))
-        hashes = download_file(ex, source, info, target, 0, info['Size'])
-        ex.db.record(meta, str(target), info['Size'], hashes)
         total = info['Size']
+        if plan and ex.options.get('movie_folders') and any(profile != 'original' for profile in plan):
+            from .movie_folders import movie_name
+
+            name = movie_name(target.name)
+            if name.casefold() != folder.name.casefold():
+                target = folder / name / target.name
+                make_directory(target.parent, folder, ex.guard)
+                meta = {**meta, 'cloud_relative_parent': name}
+        output = complete_file(ex, source, info, target, 0, total, meta, plan)
     else:
         total = sum(item['identity']['Size'] for item in contents if not item['directory'])
         make_directory(target, folder, ex.guard)
@@ -119,13 +137,42 @@ def download(ex):
                 continue
             remote_file = join(source, item['source'])
             info = checked_file(remote_file, item['identity'])
-            hashes = download_file(ex, remote_file, info, path, offset, total)
+            item_meta = {'title': path.name, 'extractor_key': 'GoogleDrive',
+                         'cloud_relative_parent': path.parent.relative_to(folder).as_posix()}
+            complete_file(ex, remote_file, info, path, offset, total, item_meta, plan)
             offset += info['Size']
             ex.progress(offset / max(1, total), downloaded=offset, total=total)
-            ex.db.record({'title': path.name, 'extractor_key': 'GoogleDrive'},
-                         str(path), info['Size'], hashes)
+        output = str(target)
     ex.guard()
-    ex.db.update(job['id'], output=str(target), bytes_done=total, bytes_total=total, bytes_approx=0)
+    ex.db.update(job['id'], output=output, bytes_done=total, bytes_total=total, bytes_approx=0)
+
+
+def complete_file(ex, source, info, target, offset, total, meta, plan):
+    if not plan or target.suffix.lower() not in VIDEO_SUFFIXES:
+        hashes = download_file(ex, source, info, target, offset, total)
+        ex.db.record(meta, str(target), info['Size'], hashes)
+        return str(target)
+    original = plan.get('original', [])
+    path = target
+    temporary = 'destination' not in original
+    if temporary:
+        relative = target.relative_to(Path(ex.job['dest']))
+        path = ex.stage / 'cloud-source' / relative
+        make_directory(path.parent, ex.stage, ex.guard)
+    ex.writing_stage = temporary
+    try:
+        hashes = download_file(ex, source, info, path, offset, total)
+    finally:
+        ex.writing_stage = False
+    if not temporary:
+        ex.db.record(meta, str(target), info['Size'], hashes)
+    if original == ['destination']:
+        from .variant_jobs import register_source
+
+        register_source(ex, path, str(target), meta)
+        return str(target)
+    ex.deliver(path, str(target), meta)
+    return str(target) if not temporary else ex.db.get(ex.job['id'])['meta'].get('variant_primary_output', '')
 
 
 def checked_file(source, original):
@@ -135,6 +182,10 @@ def checked_file(source, original):
     if any(original.get(key) is not None and original[key] != info.get(key) for key in ('Size', 'ID', 'ModTime')):
         raise FlowError('Облачный файл изменился после добавления. Добавьте его заново; частичная копия сохранена.')
     return info
+
+
+def download_volume(ex, target):
+    return None if ex.writing_stage and target.is_relative_to(ex.stage) else ex.options.get('volume')
 
 
 def download_file(ex, source, info, target, offset, total):
@@ -147,7 +198,7 @@ def download_file(ex, source, info, target, offset, total):
     locks = HOME / 'download-locks'
     locks.mkdir(mode=0o700, exist_ok=True)
     with Lock(locks / (key + '.lock'), 'Этот файл уже скачивается в выбранную папку.'):
-        require_volume(str(target), ex.options.get('volume'))
+        require_volume(str(target), download_volume(ex, target))
         if target.is_symlink():
             raise FlowError('В назначении находится символическая ссылка; выберите другую папку')
         if target.exists():
@@ -158,7 +209,7 @@ def download_file(ex, source, info, target, offset, total):
             with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.flow-empty-', delete=False) as file:
                 partial = Path(file.name)
             try:
-                publish_local(partial, target, ex.guard, ex.options.get('volume'))
+                publish_local(partial, target, ex.guard, download_volume(ex, target))
             finally:
                 partial.unlink(missing_ok=True)
             return {'md5': expected}
@@ -174,7 +225,7 @@ def download_file(ex, source, info, target, offset, total):
                 ex.progress(done / total, speed, (total - done) / speed if speed else 0,
                             downloaded=done, total=total)
 
-            return transfer(cached, str(target), ex.guard, progress, identity=ex.options.get('volume'),
+            return transfer(cached, str(target), ex.guard, progress, identity=download_volume(ex, target),
                             on_verify=lambda: ex.state('verifying'))
         return receive(ex, source, info, target, offset, total)
 
@@ -218,7 +269,7 @@ def receive(ex, source, info, target, offset, total):
         state = manager.saved(identity(source, info))
         ex.state('verifying', bytes_done=offset + info['Size'], bytes_total=total,
                              progress=(offset + info['Size']) / total)
-        publish_local(part, target, ex.guard, ex.options.get('volume'))
+        publish_local(part, target, ex.guard, download_volume(ex, target))
         # Only this job's verified partial directory; never the shared playback cache.
         shutil.rmtree(root / identity(source, info))
         try:

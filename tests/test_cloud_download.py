@@ -178,3 +178,48 @@ def test_folder_download_preserves_tree_with_shared_progress_and_no_overwrite(fi
     perform(f.db.claim())
     assert f.db.get(job_id)['state'] == 'error'
     assert (target / 'Movie.mp4').read_bytes() == b'keep me'
+
+
+@pytest.mark.parametrize('keep_original', [False, True])
+def test_cloud_folder_versions_reuse_verified_source_and_keep_subfolders(fixture, monkeypatch, tmp_path, keep_original):
+    from test_variants import source_info
+
+    f = fixture
+    root = 'cloud:Movies/Collection'
+    items = [{**f.info, 'Path': 'Extras/Movie.mp4', 'Name': 'Movie.mp4'}]
+    monkeypatch.setattr(d, 'listing', lambda path, recursive: items)
+    monkeypatch.setattr(d, 'stat_file', lambda path: {'IsDir': True} if path == root else f.info)
+    monkeypatch.setattr('flow.variants.probe', lambda path: source_info())
+    monkeypatch.setattr('flow.variant_jobs.probe', lambda path: source_info())
+
+    def encode(path, folder, info, profile, *args):
+        assert path.read_bytes() == f.data
+        folder.mkdir(parents=True, exist_ok=True)
+        output = folder / 'encoded.mp4'
+        output.write_bytes(b'encoded video')
+        return output
+
+    monkeypatch.setattr('flow.variants.encode', encode)
+    plan = {'fhd': ['destination', 'local']}
+    if keep_original:
+        plan['original'] = ['destination']
+    jid, _ = d.enqueue(f.db, root, {'Name': 'Collection', 'IsDir': True}, str(f.folder),
+                       contents=d.folder_contents(root),
+                       variants={'video_variants': plan, 'variants_local_dir': str(tmp_path / 'copies')})
+    perform(f.db.claim_next())
+    parent = f.db.get(jid)
+    assert parent['state'] == 'done', parent['error']
+    destination = f.folder / 'Collection' / 'Extras'
+    assert (destination / 'Movie.mp4').exists() == keep_original
+    stage = parent['meta']['variant_sources'][0]['path']
+    child = f.db.claim_next()
+    assert child['kind'] == 'variant'
+    perform(child)
+    result = f.db.get(child['id'])
+    assert result['state'] == 'done', result['error']
+    assert any(p.read_bytes() == b'encoded video' for p in destination.glob('*.mp4'))
+    assert next((tmp_path / 'copies' / 'Collection' / 'Extras').glob('*.mp4')).read_bytes() == b'encoded video'
+    assert f.reads.count(0) == 1
+    assert f.db.get(jid)['meta']['variant_cleanup_done']
+    from pathlib import Path
+    assert Path(stage).exists() == keep_original

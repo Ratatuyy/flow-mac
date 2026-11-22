@@ -370,9 +370,9 @@ class Details(ModalScreen):
 class DestinationPicker(ModalScreen[tuple[str, str]]):
     BINDINGS = [Binding("escape", "cancel", "Отмена")]
 
-    def __init__(self, current):
+    def __init__(self, current, *, local_only=False):
         super().__init__()
-        self.current = current
+        self.current, self.local_only = current, local_only
 
     def compose(self):
         with VerticalScroll(id="destination-dialog"):
@@ -380,15 +380,17 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
             yield Button("На MacBook…", id="destination-local", variant="primary")
             yield Button("На SD / внешний накопитель…", id="destination-external")
             yield Static("Откроется окно macOS: выберите папку и нажмите «Выбрать».", classes="muted")
-            yield Static("В облако", classes="section")
-            yield Select([], prompt="Загружаем список облаков…", id="destination-cloud")
-            yield Button("Google Drive в Finder…", id="destination-drive-finder", disabled=True)
-            yield Button("Выбрать папку в облаке…", id="destination-cloud-open", disabled=True)
-            yield Static("", id="destination-cloud-status", classes="muted")
+            if not self.local_only:
+                yield Static("В облако", classes="section")
+                yield Select([], prompt="Загружаем список облаков…", id="destination-cloud")
+                yield Button("Google Drive в Finder…", id="destination-drive-finder", disabled=True)
+                yield Button("Выбрать папку в облаке…", id="destination-cloud-open", disabled=True)
+                yield Static("", id="destination-cloud-status", classes="muted")
             yield Button("Отмена", id="destination-cancel")
 
     def on_mount(self):
-        self.load_clouds()
+        if not self.local_only:
+            self.load_clouds()
 
     @work(thread=True, exclusive=True)
     def load_clouds(self):
@@ -423,7 +425,7 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
         event.stop()
         action = event.button.id
         if action == "destination-local":
-            start = self.current if not remote(self.current) else str(Path.home() / "Downloads")
+            start = self.current if self.current and not remote(self.current) else str(Path.home() / "Downloads")
             self.dismiss(("local", start))
         elif action == "destination-external":
             self.dismiss(("local", "/Volumes"))
@@ -676,6 +678,8 @@ class FlowApp(App):
         self.cloud_source = None
         self.cloud_destination = ''
         self.cloud_adding = False
+        self.cloud_profiles = {"variant-dest-original": True}
+        self.other_profiles = None
         self.results = []
         self.analysis_destination = None
         self.analysis_source = None
@@ -746,7 +750,7 @@ class FlowApp(App):
                     with Horizontal(id="source-actions", classes="row"):
                         yield Button("Файл…", id="native-file")
                         yield Button("Папка…", id="native-source-folder")
-                        yield Button("Выбрать на Google Диске…", id="cloud-source-picker")
+                        yield Button("Из списка…", id="cloud-source-picker", tooltip="Открыть список файлов Google Диска в Flow")
                     yield Static(
                         "Вставьте ссылку. Можно несколько — по одной на строку.", id="source-hint", classes="muted"
                     )
@@ -1073,22 +1077,18 @@ class FlowApp(App):
         self.upload_mode = kind == "upload"
         cloud = kind == "cloud"
         self.query_one("#source-actions").display = kind in ("upload", "torrent", "cloud")
-        self.query_one("#native-file").display = not cloud
         self.query_one("#sources").display = not cloud
         self.query_one("#cloud-source-picker").display = cloud
         self.query_one("#cloud-source-name").set_class(not cloud, "hidden")
         self.query_one("#cloud-source-name", Static).update(
             Text(self.cloud_source[1]["Name"] if self.cloud_source else "Источник не выбран"))
-        self.query_one("#location-options").display = not cloud
-        for widget in ("viewing-options", "version-plan", "edit-versions"):
-            self.query_one("#" + widget).display = not cloud
         dest = self.cloud_destination if cloud else self.query_one("#destination", Input).value
         label = "Выберите папку на Mac или накопителе" if cloud and not dest else destination_label(dest)
         self.query_one("#destination-summary", Static).update(Text(label))
         if cloud:
             self.query_one("#analysis-status", Static).update("Google Диск → локальная папка")
             self.query_one("#enqueue", Button).disabled = self.cloud_adding
-        self.query_one("#native-source-folder").display = kind == "upload"
+        self.query_one("#native-source-folder").display = kind in ("upload", "cloud")
         self.query_one("#native-file", Button).label = ".torrent-файл…" if kind == "torrent" else "Файл…"
         self.query_one("#upload-options").display = kind == "upload"
         self.query_one("#download-options").display = kind == "link"
@@ -1098,7 +1098,7 @@ class FlowApp(App):
                 "link": "Вставьте ссылку. Можно несколько — по одной на строку.",
                 "torrent": "Вставьте magnet-ссылку или выберите .torrent-файл.",
                 "upload": "Выберите файл или папку. Можно также вставить полный путь.",
-                "cloud": "Можно скачать отдельный файл или целую папку.",
+                "cloud": "Выберите файл или папку на Google Диске.",
             }.get(kind, "")
         )
         self.refresh_download_summary()
@@ -1107,7 +1107,7 @@ class FlowApp(App):
                 "link": "Начать загрузку",
                 "upload": "Передать файлы",
                 "torrent": "Выбрать файлы торрента",
-                "cloud": "Скачать с Google Диска",
+                "cloud": "Начать загрузку",
             }.get(kind, "Начать загрузку")
 
     def refresh_download_summary(self):
@@ -1130,7 +1130,7 @@ class FlowApp(App):
         elif kind == "torrent":
             text = "Перед запуском покажем файлы, общий размер и правила раздачи."
         elif kind == "cloud":
-            text = "Копия в исходном качестве. Файлы на Google Диске сохранятся."
+            text = "Оригиналы на Google Диске сохранятся."
         else:
             text = (
                 "Копирование: оригиналы останутся на месте."
@@ -1142,22 +1142,41 @@ class FlowApp(App):
 
     def version_plan(self):
         from .variants import PROFILES
-        if self.query_one("#audio-only", Checkbox).value or self.query_one("#mode", Select).value == "stream":
+        if not self.versions_available():
             return None
         plan = {key: [target for target, widget in (("destination", "dest"), ("local", "local"))
                       if self.query_one("#variant-" + widget + "-" + key, Checkbox).value]
                 for key in PROFILES}
         return plan if any(plan.values()) else None
 
+    def versions_available(self):
+        return self.query_one("#source-kind", Select).value == "cloud" or (
+            not self.query_one("#audio-only", Checkbox).value and self.query_one("#mode", Select).value != "stream"
+        )
+
+    def variant_options(self):
+        plan = self.version_plan()
+        if not plan:
+            return {"split_variants": False, "video_variants": None}
+        from .variants import selection
+
+        directory = self.query_one("#variants-local-dir", Input).value
+        opts = {"split_variants": True, "video_variants": plan, "variants_local_dir": directory}
+        if any("local" in targets for targets in plan.values()):
+            opts["variants_local_volume"] = planned_volume(directory)
+        selection(opts)
+        return opts
+
     def refresh_version_plan(self):
         if not self.query("#version-plan"):
             return
-        available = not self.query_one("#audio-only", Checkbox).value and self.query_one("#mode", Select).value != "stream"
+        available = self.versions_available()
         for box in self.query(".variant-row Checkbox"):
             box.disabled = not available
         local = available and any(self.query_one("#variant-local-" + key, Checkbox).value for key in ("original", "high", "qhd", "fhd", "small"))
         self.query_one("#variants-local-folder").display = local
-        dest = self.query_one("#destination", Input).value
+        from_cloud = self.query_one("#source-kind", Select).value == "cloud"
+        dest = self.cloud_destination if from_cloud else self.query_one("#destination", Input).value
         cloud = remote(dest)
         target_label = ("На Google Drive" if dest.split(":", 1)[0] in ("gdrive", "gdrive-flow") else "В облако") if cloud else "В выбранную папку"
         self.query_one("#variant-dest-heading", Static).update(target_label)
@@ -1183,6 +1202,10 @@ class FlowApp(App):
                 lines.append("Версии недоступны для аудио и потокового режима; выбранные отметки сохранены.")
         if cloud and self.query_one("#movie-folders", Checkbox).value:
             lines.append("В отдельную папку фильма; серии — в папку сезона.")
+        elif from_cloud and self.query_one("#movie-folders", Checkbox).value and any(
+            key != "original" and targets for key, targets in (plan or {}).items()
+        ):
+            lines.append("Отдельный фильм и его версии — в одной папке.")
         self.query_one("#version-plan", Static).update(Text("\n".join(lines)))
 
     @on(Checkbox.Changed)
@@ -1199,6 +1222,20 @@ class FlowApp(App):
     @on(Select.Changed, "#source-kind")
     def source_kind_changed(self, event):
         if event.value != Select.BLANK:
+            boxes = list(self.query(".variant-row Checkbox"))
+            if event.value == "cloud" and self.other_profiles is None:
+                self.other_profiles = {box.id: box.value for box in boxes}
+                for box in boxes:
+                    box.value = self.cloud_profiles.get(box.id, False)
+                current = self.query_one("#destination", Input).value
+                if not self.cloud_destination and current and not remote(current):
+                    self.cloud_destination = current
+            elif event.value != "cloud" and self.other_profiles is not None:
+                self.cloud_profiles = {box.id: box.value for box in boxes}
+                for box in boxes:
+                    box.value = self.other_profiles[box.id]
+                self.other_profiles = None
+            self.refresh_recent_destinations(event.value == "cloud")
             self.size_cancel.set()
             self.size_marker = None
             if self.preparing:
@@ -1496,7 +1533,9 @@ class FlowApp(App):
             if action == "cloud-source-picker":
                 self.pick_cloud_source()
             elif action == "browse" and self.query_one("#source-kind", Select).value == "cloud":
-                self.choose_cloud_destination()
+                recent = Database().setting("watch_download_folder", str(Path.home() / "Downloads"))
+                self.push_screen(DestinationPicker(self.cloud_destination or recent, local_only=True),
+                                 self.cloud_destination_choice)
             elif action in ("browse", "storage-browse"):
                 self.push_screen(
                     DestinationPicker(self.query_one("#destination", Input).value), self.destination_chosen
@@ -1508,6 +1547,8 @@ class FlowApp(App):
                 self.query_one("#variant-dest-original", Checkbox).focus(scroll_visible=False)
             elif action == "variants-folder":
                 self.choose_variants_folder()
+            elif action in ("native-file", "native-source-folder") and self.query_one("#source-kind", Select).value == "cloud":
+                self.native_cloud_source(action == "native-source-folder")
             elif action == "native-file":
                 self.native_file()
             elif action == "native-source-folder":
@@ -1593,15 +1634,45 @@ class FlowApp(App):
         root = config()["watch_root"].split(":", 1)[0] + ":"
         self.push_screen(CloudSourcePicker(root), self.cloud_source_chosen)
 
+    @work(thread=True, exclusive=True, group="cloud-source")
+    def native_cloud_source(self, directory):
+        from .drive_folders import finder_root, verified_choice
+
+        remote_root = config()["watch_root"].split(":", 1)[0] + ":"
+        try:
+            root = finder_root(remote_root)
+            selected = choose_folder(str(root), source=True) if directory else choose_file(initial=root)
+            if selected:
+                choice = verified_choice(remote_root, root, selected, directory=directory)
+                self.app.call_from_thread(self.cloud_source_chosen, choice)
+        except (FlowError, OSError, TimeoutError) as error:
+            self.app.call_from_thread(self.cloud_source_fallback, str(error))
+
+    def cloud_source_fallback(self, error):
+        if self.query_one("#source-kind", Select).value == "cloud":
+            self.notify(error, severity="warning", timeout=8)
+            self.pick_cloud_source()
+
+    def refresh_recent_destinations(self, local_only):
+        cfg = config()
+        choices = list(dict.fromkeys(cfg["favorites"] + cfg["recent"]))
+        if local_only:
+            choices = [path for path in choices if not remote(path)]
+        self.query_one("#favorite", Select).set_options([(path, path) for path in choices])
+
+    def cloud_destination_choice(self, choice):
+        if choice:
+            self.choose_cloud_destination(choice[1])
+
     def cloud_source_chosen(self, choice):
         if choice:
             self.cloud_source = choice
             self.refresh_source_ui()
 
     @work(thread=True, exclusive=True, group="cloud-destination")
-    def choose_cloud_destination(self):
+    def choose_cloud_destination(self, start=None):
         try:
-            initial = self.cloud_destination or Database().setting("watch_download_folder", str(Path.home() / "Downloads"))
+            initial = start or self.cloud_destination or Database().setting("watch_download_folder", str(Path.home() / "Downloads"))
             folder = choose_folder(initial)
             if folder:
                 self.app.call_from_thread(self.cloud_destination_chosen, folder)
@@ -1613,13 +1684,13 @@ class FlowApp(App):
         self.refresh_source_ui()
 
     @work(thread=True, exclusive=True, group="cloud-enqueue")
-    def enqueue_cloud(self, source, info, folder):
+    def enqueue_cloud(self, source, info, folder, options):
         from .cloud_download import enqueue, folder_contents
 
         try:
             contents = folder_contents(source) if info["IsDir"] else None
             db = Database()
-            _, created = enqueue(db, source, info, folder, contents=contents)
+            _, created = enqueue(db, source, info, folder, contents=contents, variants=options)
             db.set_setting("watch_download_folder", folder)
         except Exception as error:
             self.app.call_from_thread(self.cloud_finished, None, str(error))
@@ -1728,7 +1799,10 @@ class FlowApp(App):
     @on(Select.Changed, "#favorite")
     def favorite_changed(self, event):
         if event.value != Select.BLANK:
-            self.query_one("#destination", Input).value = str(event.value)
+            if self.query_one("#source-kind", Select).value == "cloud":
+                self.cloud_destination_chosen(str(event.value))
+            else:
+                self.query_one("#destination", Input).value = str(event.value)
 
     @on(DataTable.RowSelected, "#analysis")
     def table_selected(self, event):
@@ -2045,10 +2119,12 @@ class FlowApp(App):
             elif not self.cloud_destination:
                 self.choose_cloud_destination()
             else:
+                options = {**self.variant_options(),
+                           "movie_folders": self.query_one("#movie-folders", Checkbox).value}
                 self.cloud_adding = True
                 self.query_one("#enqueue", Button).disabled = True
                 self.query_one("#analysis-status", Static).update("Готовим копирование с Google Диска…")
-                self.enqueue_cloud(*self.cloud_source, self.cloud_destination)
+                self.enqueue_cloud(*self.cloud_source, self.cloud_destination, options)
             return
         if self.preparing:
             return
@@ -2284,19 +2360,10 @@ class FlowApp(App):
                 "movie_folders": self.query_one("#movie-folders", Checkbox).value,
                 "volume": planned_volume(dest),
             }
-            opts["split_variants"] = False
-            opts["video_variants"] = None
-            plan = self.version_plan()
-            if plan:
-                from .variants import selection
-                opts["split_variants"] = True
-                opts["video_variants"] = plan
-                opts["variants_local_dir"] = self.query_one("#variants-local-dir", Input).value
-                if any("local" in v for v in opts["video_variants"].values()):
-                    opts["variants_local_volume"] = planned_volume(opts["variants_local_dir"])
-                selection(opts)
-                if opts["delete_original"] and "destination" not in opts["video_variants"].get("original", []):
-                    raise FlowError("Для перемещения с удалением исходника выберите оригинал в назначение. Иначе используйте копирование.")
+            opts.update(self.variant_options())
+            if (opts["video_variants"] and opts["delete_original"]
+                    and "destination" not in opts["video_variants"].get("original", [])):
+                raise FlowError("Для перемещения с удалением исходника выберите оригинал в назначение. Иначе используйте копирование.")
             for key in ("series", "season"):
                 if self.query_one("#" + key, Input).value:
                     opts[key] = self.query_one("#" + key, Input).value

@@ -9,12 +9,15 @@ from .storage import listing
 
 
 def item_id(path):
-    result = subprocess.run(
-        ["/usr/bin/xattr", "-p", "com.google.drivefs.item-id#S", str(path)],
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
+    try:
+        result = subprocess.run(
+            ["/usr/bin/xattr", "-p", "com.google.drivefs.item-id#S", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     return result.stdout.strip() if result.returncode == 0 else None
 
 
@@ -40,27 +43,30 @@ def finder_root(remote):
 
 
 def cloud_choice(remote, root, selected):
-    base, folder = Path(root).resolve(), Path(selected).resolve()
-    if not folder.is_dir() or not folder.is_relative_to(base):
-        raise FlowError("Выберите папку внутри открытого Google Drive. Локальное назначение не подставлено.")
-    relative = folder.relative_to(base).as_posix()
+    return verified_choice(remote, root, selected, directory=True)[0]
+
+
+def verified_choice(remote, root, selected, *, directory):
+    base, path = Path(root).resolve(), Path(selected).resolve()
+    if not path.is_relative_to(base) or not (path.is_dir() if directory else path.is_file()):
+        raise FlowError("Выберите файл или папку внутри открытого Google Drive.")
+    parts = path.relative_to(base).parts
     target = remote.split(":", 1)[0] + ":"
-    if relative != ".":
-        identity = item_id(folder)
-        actual = None
-        for component in folder.relative_to(base).parts:
-            matches = [
-                f
-                for f in listing(target)
-                if f.get("IsDir") and unicodedata.normalize("NFC", f["Name"]) == unicodedata.normalize("NFC", component)
-            ]
-            if len(matches) != 1:
-                raise FlowError("Имя папки Google Drive неоднозначно или ещё не синхронизировано.")
-            actual = matches[0]
-            target = join(target, actual["Name"])
-        if not identity or not actual or actual.get("ID") != identity:
-            raise FlowError(
-                "Папка ещё не подтверждена Google Drive или её имя неоднозначно. "
-                "Дождитесь синхронизации и повторите выбор либо используйте облачный список."
-            )
-    return target
+    if not parts:
+        return target, {"Name": base.name, "IsDir": True}
+    actual = None
+    for index, component in enumerate(parts):
+        required_dir = directory or index < len(parts) - 1
+        matches = [
+            item for item in listing(target)
+            if item.get("IsDir") == required_dir
+            and unicodedata.normalize("NFC", item["Name"]) == unicodedata.normalize("NFC", component)
+        ]
+        if len(matches) != 1:
+            raise FlowError("Имя на Google Диске неоднозначно или элемент ещё не синхронизирован.")
+        actual = matches[0]
+        target = join(target, actual["Name"])
+    identity = item_id(path)
+    if not identity or actual.get("ID") != identity:
+        raise FlowError("Не удалось подтвердить выбранный элемент Google Диска. Используйте облачный список.")
+    return target, actual

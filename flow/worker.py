@@ -206,11 +206,11 @@ class Executor:
             if "local" in plan[key]:
                 local = Path(self.options["variants_local_dir"]).expanduser()
                 require_volume(str(local), self.options.get("variants_local_volume"))
-                relative_parent = ""
+                relative_parent = safe_relative(meta.get("cloud_relative_parent", ""))
                 try:
                     if self.job["kind"] == "torrent":
                         relative_parent = path.relative_to(Path(self.job["meta"]["torrent_directory"])).parent
-                    elif self.job["kind"] == "variant":
+                    elif self.job["kind"] == "variant" and "cloud_relative_parent" not in meta:
                         from .variant_jobs import retained_parent
                         relative_parent = retained_parent(self.job, path, self.db)
                     elif self.job["kind"] == "upload" and Path(self.job["source"]).is_dir():
