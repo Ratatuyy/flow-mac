@@ -129,30 +129,19 @@ class WatchDownload(ModalScreen):
             self.dismiss()
             return
         from .db import Database
-        from .cloud_download import download_name
+        from .cloud_download import enqueue
         from .safety import require_volume
         from textual.widgets import TabbedContent
         try:
             require_volume(self.folder, self.volume)
             db = Database()
-            name = download_name(self.entry['Name'])
-            existing = next((j for j in db.jobs() if j['kind'] == 'cloud' and j['source'] == self.source
-                             and j['dest'] == self.folder and j['options'].get('name') == name
-                             and j['state'] not in ('done', 'cancelled', 'error')), None)
-            if not existing:
-                options = {'name': name, 'volume': self.volume, 'expected_bytes': self.entry.get('Size', 0),
-                           'video_variants': None, 'split_variants': False, 'delete_original': False,
-                           'auto_cleanup': True, 'movie_folders': False, 'audio_only': False, 'mode': 'safe'}
-                meta = {'title': name, 'extractor_key': 'GoogleDrive',
-                        '_size': {'bytes': self.entry.get('Size', 0), 'approximate': False},
-                        'cloud_identity': {k: self.entry[k] for k in ('Size', 'ID', 'ModTime') if k in self.entry}}
-                db.add('cloud', self.source, name, self.folder, options, meta)
+            _, created = enqueue(db, self.source, self.entry, self.folder)
             db.set_setting('watch_download_folder', self.folder)
             self.dismiss()
             self.app.start_worker()
             self.app.query_one('#tabs', TabbedContent).active = 'queue'
             self.app.refresh_queue()
-            self.app.notify('Файл уже в очереди' if existing else 'Скачивание добавлено в очередь')
+            self.app.notify('Скачивание добавлено в очередь' if created else 'Файл уже в очереди')
         except Exception as error:
             self.app.notify(str(error), severity='error')
 

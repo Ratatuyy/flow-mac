@@ -143,3 +143,38 @@ def test_temporary_cloud_failure_returns_to_normal_retry_queue(fixture, monkeypa
     jid=f.add();perform(f.db.claim())
     assert f.db.get(jid)['state']=='waiting_network'
     assert not (f.folder/'Own movie.mp4').exists()
+
+
+def test_folder_download_preserves_tree_with_shared_progress_and_no_overwrite(fixture, monkeypatch):
+    f = fixture
+    root = 'cloud:Movies/Example'
+    rows = [
+        {'Path': 'Extras', 'Name': 'Extras', 'IsDir': True, 'Size': -1},
+        {'Path': 'Empty', 'Name': 'Empty', 'IsDir': True, 'Size': -1},
+        {**f.info, 'Path': 'Movie.mp4', 'Name': 'Movie.mp4'},
+        {**f.info, 'Path': 'Extras/Trailer.mp4', 'Name': 'Trailer.mp4'},
+        {'Path': 'Empty/empty.txt', 'Name': 'empty.txt', 'IsDir': False, 'Size': 0},
+    ]
+    def stat(source):
+        if source == root:
+            return {'IsDir': True}
+        return next(row for row in rows if source == root + '/' + row['Path'])
+
+    monkeypatch.setattr(d, 'stat_file', stat)
+    monkeypatch.setattr(d, 'listing', lambda path, recursive: rows)
+    contents = d.folder_contents(root)
+    job_id, created = d.enqueue(f.db, root, {'Name': 'Example', 'IsDir': True}, str(f.folder), contents=contents)
+    assert created
+    perform(f.db.claim())
+    target = f.folder / 'Example'
+    job = f.db.get(job_id)
+    assert job['state'] == 'done', job['error']
+    assert job['output'] == str(target)
+    assert job['bytes_done'] == job['bytes_total'] == 2 * len(f.data)
+    assert (target / 'Extras/Trailer.mp4').read_bytes() == f.data
+    assert (target / 'Empty/empty.txt').stat().st_size == 0
+    (target / 'Movie.mp4').write_bytes(b'keep me')
+    job_id, _ = d.enqueue(f.db, root, {'Name': 'Example', 'IsDir': True}, str(f.folder), contents=contents)
+    perform(f.db.claim())
+    assert f.db.get(job_id)['state'] == 'error'
+    assert (target / 'Movie.mp4').read_bytes() == b'keep me'

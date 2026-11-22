@@ -673,6 +673,9 @@ class FlowApp(App):
         super().__init__()
         self.sources = sources or []
         self.upload_mode = upload
+        self.cloud_source = None
+        self.cloud_destination = ''
+        self.cloud_adding = False
         self.results = []
         self.analysis_destination = None
         self.analysis_source = None
@@ -733,15 +736,17 @@ class FlowApp(App):
                     yield Static("1. Что скачать или передать", classes="section")
                     with Horizontal(id="source-type-row"):
                         yield Select(
-                            [("Видео / ссылка", "link"), ("Торрент", "torrent"), ("Файл / папка", "upload")],
+                            [("Видео / ссылка", "link"), ("Торрент", "torrent"), ("Файл / папка", "upload"), ("Google Диск", "cloud")],
                             value="upload" if self.upload_mode else "link",
                             allow_blank=False,
                             id="source-kind",
                         )
                         yield TextArea("\n".join(self.sources), id="sources", show_line_numbers=False)
+                        yield Static("", id="cloud-source-name", classes="hidden")
                     with Horizontal(id="source-actions", classes="row"):
                         yield Button("Файл…", id="native-file")
                         yield Button("Папка…", id="native-source-folder")
+                        yield Button("Выбрать на Google Диске…", id="cloud-source-picker")
                     yield Static(
                         "Вставьте ссылку. Можно несколько — по одной на строку.", id="source-hint", classes="muted"
                     )
@@ -1012,7 +1017,8 @@ class FlowApp(App):
             self.query_one('#watch-browser', WatchBrowser).activate()
 
     def action_analyze(self):
-        self.analyze_sources()
+        if self.query_one("#source-kind", Select).value != "cloud":
+            self.analyze_sources()
 
     def action_help(self):
         self.query_one("#tabs", TabbedContent).active = "help"
@@ -1065,7 +1071,23 @@ class FlowApp(App):
             return
         kind = self.query_one("#source-kind", Select).value
         self.upload_mode = kind == "upload"
-        self.query_one("#source-actions").display = kind in ("upload", "torrent")
+        cloud = kind == "cloud"
+        self.query_one("#source-actions").display = kind in ("upload", "torrent", "cloud")
+        self.query_one("#native-file").display = not cloud
+        self.query_one("#sources").display = not cloud
+        self.query_one("#cloud-source-picker").display = cloud
+        self.query_one("#cloud-source-name").set_class(not cloud, "hidden")
+        self.query_one("#cloud-source-name", Static).update(
+            Text(self.cloud_source[1]["Name"] if self.cloud_source else "Источник не выбран"))
+        self.query_one("#location-options").display = not cloud
+        for widget in ("viewing-options", "version-plan", "edit-versions"):
+            self.query_one("#" + widget).display = not cloud
+        dest = self.cloud_destination if cloud else self.query_one("#destination", Input).value
+        label = "Выберите папку на Mac или накопителе" if cloud and not dest else destination_label(dest)
+        self.query_one("#destination-summary", Static).update(Text(label))
+        if cloud:
+            self.query_one("#analysis-status", Static).update("Google Диск → локальная папка")
+            self.query_one("#enqueue", Button).disabled = self.cloud_adding
         self.query_one("#native-source-folder").display = kind == "upload"
         self.query_one("#native-file", Button).label = ".torrent-файл…" if kind == "torrent" else "Файл…"
         self.query_one("#upload-options").display = kind == "upload"
@@ -1076,6 +1098,7 @@ class FlowApp(App):
                 "link": "Вставьте ссылку. Можно несколько — по одной на строку.",
                 "torrent": "Вставьте magnet-ссылку или выберите .torrent-файл.",
                 "upload": "Выберите файл или папку. Можно также вставить полный путь.",
+                "cloud": "Можно скачать отдельный файл или целую папку.",
             }.get(kind, "")
         )
         self.refresh_download_summary()
@@ -1084,6 +1107,7 @@ class FlowApp(App):
                 "link": "Начать загрузку",
                 "upload": "Передать файлы",
                 "torrent": "Выбрать файлы торрента",
+                "cloud": "Скачать с Google Диска",
             }.get(kind, "Начать загрузку")
 
     def refresh_download_summary(self):
@@ -1105,6 +1129,8 @@ class FlowApp(App):
             }.get(mode, "")
         elif kind == "torrent":
             text = "Перед запуском покажем файлы, общий размер и правила раздачи."
+        elif kind == "cloud":
+            text = "Копия в исходном качестве. Файлы на Google Диске сохранятся."
         else:
             text = (
                 "Копирование: оригиналы останутся на месте."
@@ -1179,6 +1205,8 @@ class FlowApp(App):
                 self.cancel_preparation("Способ загрузки изменён. Проверьте источник и папку.")
             self.results = []
             self.analysis_source = None
+            self.query_one("#analysis-status", Static).update("Источник → папка → загрузка.")
+            self.query_one("#enqueue", Button).disabled = False
             self.query_one("#analysis", DataTable).clear()
             self.query_one("#selection").display = False
             if event.value != "upload":
@@ -1465,7 +1493,11 @@ class FlowApp(App):
     async def button(self, event):
         action = event.button.id
         try:
-            if action in ("browse", "storage-browse"):
+            if action == "cloud-source-picker":
+                self.pick_cloud_source()
+            elif action == "browse" and self.query_one("#source-kind", Select).value == "cloud":
+                self.choose_cloud_destination()
+            elif action in ("browse", "storage-browse"):
                 self.push_screen(
                     DestinationPicker(self.query_one("#destination", Input).value), self.destination_chosen
                 )
@@ -1555,6 +1587,56 @@ class FlowApp(App):
             choices = list(dict.fromkeys(cfg["favorites"] + recent))
             self.query_one("#favorite", Select).set_options([(x, x) for x in choices])
 
+    def pick_cloud_source(self):
+        from .cloud_picker import CloudSourcePicker
+
+        root = config()["watch_root"].split(":", 1)[0] + ":"
+        self.push_screen(CloudSourcePicker(root), self.cloud_source_chosen)
+
+    def cloud_source_chosen(self, choice):
+        if choice:
+            self.cloud_source = choice
+            self.refresh_source_ui()
+
+    @work(thread=True, exclusive=True, group="cloud-destination")
+    def choose_cloud_destination(self):
+        try:
+            initial = self.cloud_destination or Database().setting("watch_download_folder", str(Path.home() / "Downloads"))
+            folder = choose_folder(initial)
+            if folder:
+                self.app.call_from_thread(self.cloud_destination_chosen, folder)
+        except Exception as error:
+            self.app.call_from_thread(self.notify, str(error), severity="error")
+
+    def cloud_destination_chosen(self, folder):
+        self.cloud_destination = folder
+        self.refresh_source_ui()
+
+    @work(thread=True, exclusive=True, group="cloud-enqueue")
+    def enqueue_cloud(self, source, info, folder):
+        from .cloud_download import enqueue, folder_contents
+
+        try:
+            contents = folder_contents(source) if info["IsDir"] else None
+            db = Database()
+            _, created = enqueue(db, source, info, folder, contents=contents)
+            db.set_setting("watch_download_folder", folder)
+        except Exception as error:
+            self.app.call_from_thread(self.cloud_finished, None, str(error))
+        else:
+            self.app.call_from_thread(self.cloud_finished, created, "")
+
+    def cloud_finished(self, created, error):
+        self.cloud_adding = False
+        self.refresh_source_ui()
+        if error:
+            self.notify(error, severity="error", timeout=10)
+            return
+        self.start_worker()
+        self.query_one("#tabs", TabbedContent).active = "queue"
+        self.refresh_queue()
+        self.notify("Скачивание добавлено в очередь" if created else "Источник уже в очереди")
+
     def destination_chosen(self, choice):
         if choice:
             kind, start = choice
@@ -1593,6 +1675,8 @@ class FlowApp(App):
     @on(Input.Changed, "#destination")
     def destination_changed(self, event):
         if event.value != self.query_one("#destination", Input).value:
+            return
+        if self.query_one("#source-kind", Select).value == "cloud":
             return
         self.query_one("#destination-summary", Static).update(Text(destination_label(event.value)))
         if event.value == self.analysis_destination and not (self.preparing and self.results):
@@ -1953,6 +2037,19 @@ class FlowApp(App):
         self.query_one("#analysis-status", Static).update(Text(message))
 
     def start_download(self):
+        if self.query_one("#source-kind", Select).value == "cloud":
+            if self.cloud_adding:
+                return
+            if not self.cloud_source:
+                self.pick_cloud_source()
+            elif not self.cloud_destination:
+                self.choose_cloud_destination()
+            else:
+                self.cloud_adding = True
+                self.query_one("#enqueue", Button).disabled = True
+                self.query_one("#analysis-status", Static).update("Готовим копирование с Google Диска…")
+                self.enqueue_cloud(*self.cloud_source, self.cloud_destination)
+            return
         if self.preparing:
             return
         if (

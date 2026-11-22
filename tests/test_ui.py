@@ -143,3 +143,47 @@ async def test_destination_picker_works_without_clouds(tmp_path, monkeypatch):
         await pilot.click("#destination-local")
         await pilot.pause(0.2)
         assert app.query_one("#destination", Input).value == str(tmp_path)
+
+
+@pytest.mark.parametrize("folder_source", [False, True])
+async def test_add_from_google_drive_uses_native_destination_and_normal_queue(monkeypatch, tmp_path, folder_source):
+    from textual.widgets import Button, ListView, Select
+    from flow.config import save_config
+    from flow.db import Database
+
+    save_config({"watch_root": "cloud:Watch"})
+    directory = {"Name": "Collection", "IsDir": True, "Size": -1}
+    video = {"Name": "Video.mp4", "Path": "Video.mp4", "IsDir": False, "Size": 123}
+    monkeypatch.setattr("flow.cloud_picker.listing", lambda path: [directory] if path == "cloud:" else [video])
+    monkeypatch.setattr("flow.cloud_download.stat_file", lambda path: directory)
+    monkeypatch.setattr("flow.cloud_download.listing", lambda path, recursive: [video])
+    monkeypatch.setattr("flow.ui.choose_folder", lambda initial: str(tmp_path))
+    app = FlowApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.query_one("#source-kind", Select).value = "cloud"
+        await pilot.pause()
+        assert not app.query_one("#sources").display
+        assert not app.query_one("#viewing-options").display
+        app.query_one("#cloud-source-picker", Button).press()
+        await pilot.pause(.25)
+        app.screen.query_one("#directories", ListView).focus()
+        await pilot.press("enter")
+        await pilot.pause(.25)
+        assert app.screen.path == "cloud:Collection"
+        if folder_source:
+            app.screen.query_one("#cloud-select-folder", Button).press()
+        else:
+            await pilot.press("enter")
+        await pilot.pause(.2)
+        assert app.cloud_source is not None
+        app.query_one("#browse", Button).press()
+        await pilot.pause(.2)
+        assert app.cloud_destination == str(tmp_path)
+        app.query_one("#enqueue", Button).press()
+        await pilot.pause(.3)
+        job, = Database().jobs()
+        assert job["source"] == ("cloud:Collection" if folder_source else "cloud:Collection/Video.mp4")
+        assert job["kind"] == "cloud" and job["dest"] == str(tmp_path)
+        assert job["bytes_total"] == 123
+        assert ("cloud_contents" in job["meta"]) == folder_source
+        assert app.query_one("#tabs", TabbedContent).active == "queue"
