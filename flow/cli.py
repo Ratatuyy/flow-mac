@@ -97,6 +97,7 @@ def enqueue(sources, args, upload=False):
                 opts["expected_bytes"] = item["_size"]["bytes"]
             if result["kind"] == "upload":
                 opts["source_volume"] = volume_identity(source)
+                opts["preserve_source_folder"] = not args.move
                 if args.move and synced(Path(source)):
                     raise FlowError("Удаление из синхронизируемой папки запрещено")
             ids.append(

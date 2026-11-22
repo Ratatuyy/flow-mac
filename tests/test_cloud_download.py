@@ -1,7 +1,9 @@
 import contextlib
 import hashlib
+import os
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -221,5 +223,38 @@ def test_cloud_folder_versions_reuse_verified_source_and_keep_subfolders(fixture
     assert next((tmp_path / 'copies' / 'Collection' / 'Extras').glob('*.mp4')).read_bytes() == b'encoded video'
     assert f.reads.count(0) == 1
     assert f.db.get(jid)['meta']['variant_cleanup_done']
-    from pathlib import Path
     assert Path(stage).exists() == keep_original
+
+
+def test_download_verifies_after_close_when_filesystem_finalizes_timestamp(fixture, monkeypatch):
+    opened = {}
+    open_fd, close_fd = os.open, os.close
+
+    def open_file(path, flags, *args, **kwargs):
+        fd = open_fd(path, flags, *args, **kwargs)
+        if Path(path).name == 'video' and flags & os.O_RDWR:
+            opened[fd] = Path(path)
+        return fd
+
+    def close_file(fd):
+        path = opened.pop(fd, None)
+        close_fd(fd)
+        if path:
+            at = path.stat()
+            os.utime(path, ns=(at.st_atime_ns, at.st_mtime_ns + 1_000_000_000))
+
+    monkeypatch.setattr(cache.os, 'open', open_file)
+    monkeypatch.setattr(cache.os, 'close', close_file)
+    f = fixture
+    jid = f.add()
+    thread = threading.Thread(target=perform, args=(f.db.claim(),))
+    thread.start()
+    try:
+        thread.join(8)
+        assert not thread.is_alive()
+        assert f.db.get(jid)['state'] == 'done'
+        assert (f.folder / 'Own movie.mp4').read_bytes() == f.data
+    finally:
+        if thread.is_alive():
+            f.db.control(jid, 'pause')
+            thread.join(5)

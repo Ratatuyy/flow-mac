@@ -256,7 +256,8 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
         meter = _UploadSpeed()  # Account for transmission only after session setup/probe.
         emit(offset, upload_resume_supported=True, upload_resumed_bytes=offset)
         stalled = 0
-        with path.open("rb") as source:
+        # Read ahead on mounted network storage while keeping small HTTP body blocks.
+        with path.open("rb", buffering=1024 * 1024) as source:
             while offset < size or size == 0:
                 guard()
                 length = min(CHUNK, size - offset)

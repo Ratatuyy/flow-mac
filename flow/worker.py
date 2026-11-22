@@ -4,6 +4,7 @@ import concurrent.futures
 import json
 import logging
 import logging.handlers
+import os
 import shutil
 import signal
 import threading
@@ -47,6 +48,8 @@ class Executor:
         self.stage.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.last_progress = 0
         self.writing_stage = False
+        self.source_volume = self.options.get("source_volume") if job["kind"] == "upload" else None
+        self.source_checked_at = 0
 
     def guard(self):
         current = self.db.get(self.job["id"])
@@ -56,6 +59,10 @@ class Executor:
         # already downloaded file to the cloud (including after a retry).
         if self.writing_stage:
             space_guard(self.root, float(self.cfg["min_free_gib"]), float(self.cfg["temp_limit_gib"]))
+        now = time.monotonic()
+        if self.source_volume and now - self.source_checked_at >= 1:
+            require_volume(self.job["source"], self.source_volume)
+            self.source_checked_at = now
         require_volume(self.job["dest"], self.options.get("volume"))
         if not remote(self.job["dest"]):
             p = Path(self.job["dest"])
@@ -94,8 +101,8 @@ class Executor:
             stats = data.get("stats")
             if not isinstance(stats, dict):
                 return
-            total = getattr(self, "torrent_transfer_total", 0) or stats.get("totalBytes") or getattr(self, "transfer_total", 0)
-            done = getattr(self, "torrent_transfer_offset", 0) + stats.get("bytes", 0)
+            total = getattr(self, "transfer_batch_total", 0) or stats.get("totalBytes") or getattr(self, "transfer_total", 0)
+            done = getattr(self, "transfer_batch_offset", 0) + stats.get("bytes", 0)
             self.progress(
                 done / total if total else 0,
                 stats.get("speed", 0),
@@ -109,8 +116,8 @@ class Executor:
     def publish(self, path, dest, meta, *, identity=None):
         self.guard()
         self.transfer_total = path.stat().st_size
-        total = getattr(self, "torrent_transfer_total", 0) or self.transfer_total
-        offset = getattr(self, "torrent_transfer_offset", 0)
+        total = getattr(self, "transfer_batch_total", 0) or self.transfer_total
+        offset = getattr(self, "transfer_batch_offset", 0)
         prior = self.db.get(self.job["id"])["meta"]
         confirmed = min(self.transfer_total, max(0, prior.get("upload_confirmed_bytes", 0))) if (
             prior.get("upload_resume_supported") and prior.get("upload_dest") == dest) else 0
@@ -268,14 +275,15 @@ class Executor:
                     hs = hashes(prepared)
                 else:
                     # A torrent's source-size aggregation does not apply to its smaller copies.
-                    total = getattr(self, "torrent_transfer_total", 0)
-                    offset = getattr(self, "torrent_transfer_offset", 0)
-                    self.torrent_transfer_total = self.torrent_transfer_offset = 0
+                    total = getattr(self, "transfer_batch_total", 0)
+                    offset = getattr(self, "transfer_batch_offset", 0)
+                    if key != "original":
+                        self.transfer_batch_total = self.transfer_batch_offset = 0
                     try:
                         hs = self.publish(prepared, target, {**meta, "id": str(meta.get("id", "")) + ("::flow-" + key if key != "original" else ""), "variant": key,
                                           "variant_of": dest, "video_version": PROFILES[key][0]}, identity=identity)
                     finally:
-                        self.torrent_transfer_total, self.torrent_transfer_offset = total, offset
+                        self.transfer_batch_total, self.transfer_batch_offset = total, offset
                 receipts[target] = {"source": source_stamp, "hashes": hs, "size": prepared.stat().st_size, "profile": key}
                 self.db.update_meta(self.job["id"], variant_receipts=receipts)
                 if key == "original":
@@ -396,20 +404,40 @@ class Executor:
                 raise FlowError("Источник и назначение совпадают; оригинал сохранён")
         if self.options.get("delete_original") and synced(source):
             raise FlowError("Удаление из синхронизируемой папки запрещено. Выберите копирование.")
-        paths = (
-            [source] if source.is_file() else sorted(p for p in source.rglob("*") if p.is_file() and not p.is_symlink())
-        )
+        is_file = source.is_file()
+        base = self.job["dest"]
+        preserve = not is_file and self.options.get("preserve_source_folder")
+        if preserve:
+            from .storage import mkdir
+
+            base = join(base, safe_relative(source.name))
+            if not remote(base) and Path(base).resolve().is_relative_to(source.resolve()):
+                raise FlowError("Источник и назначение совпадают; выберите другую папку")
+            mkdir(base)
+            paths = self.upload_tree(source, base, mkdir)
+        else:
+            paths = [source] if is_file else sorted(p for p in source.rglob("*") if p.is_file() and not p.is_symlink())
+        from .variant_jobs import split_family
+        from .variants import VIDEO_SUFFIXES
+        plan = self.options.get("video_variants") or {}
+        plain_copy = not plan or plan == {"original": ["destination"]}
+        sizes = [p.stat().st_size for p in paths] if preserve and plain_copy else []
+        self.transfer_batch_total, self.transfer_batch_offset = sum(sizes), 0
         for i, p in enumerate(paths):
             self.guard()
             require_volume(str(source), self.options.get("source_volume"))
             s = p.stat()
             snapshot = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
-            rel = p.name if source.is_file() else str(p.relative_to(source))
-            final = self.movie_target(join(self.job["dest"], safe_relative(rel)), {"title": p.name})
+            rel = p.name if is_file else str(p.relative_to(source))
+            final = join(base, safe_relative(rel))
+            if not preserve:
+                final = self.movie_target(final, {"title": p.name})
+            elif p.parent == source:
+                from .movie_folders import grouped_target
+
+                final = grouped_target(final, self.options, {"title": p.name})
             meta = {**self.job["meta"], "id": str(p), "title": p.name, "webpage_url": str(p)}
             hs = self.deliver(p, final, meta)
-            from .variant_jobs import split_family
-            from .variants import VIDEO_SUFFIXES
             deferred_move = split_family(self.options) and p.suffix.lower() in VIDEO_SUFFIXES
             if self.options.get("delete_original") and not deferred_move:
                 self.guard()
@@ -417,9 +445,29 @@ class Executor:
                     raise FlowError("Для удаления локального оригинала выберите отправку оригинала в назначение. Подготовленные версии сохранены.")
                 verify(p, final, hs)
                 remove_original(p, hs, snapshot)
-            self.progress((i + 1) / max(1, len(paths)))
+            if sizes:
+                self.transfer_batch_offset += sizes[i]
+            else:
+                self.progress((i + 1) / max(1, len(paths)))
         delivered = self.db.get(self.job["id"])["meta"]
-        self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else self.job["dest"]))
+        self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else base))
+
+    def upload_tree(self, source, dest, mkdir):
+        paths = []
+
+        def unavailable(error):
+            raise error
+
+        for directory, children, files in os.walk(source, onerror=unavailable):
+            self.guard()
+            folder = Path(directory)
+            children[:] = sorted(name for name in children if not (folder / name).is_symlink())
+            regular = [folder / name for name in sorted(files)
+                       if not (folder / name).is_symlink() and (folder / name).is_file()]
+            paths.extend(regular)
+            if folder != source and not children and not regular:
+                mkdir(join(dest, safe_relative(str(folder.relative_to(source)))))
+        return paths
 
     def torrent(self):
         from .torrent import Transmission
@@ -527,12 +575,12 @@ class Executor:
             self.db.update(self.job["id"], meta=meta)
             if remote(self.job["dest"]):
                 self.writing_stage = False
-                self.torrent_transfer_total = total_size
-                self.torrent_transfer_offset = 0
+                self.transfer_batch_total = total_size
+                self.transfer_batch_offset = 0
                 for f in wanted:
                     rel = safe_relative(f["name"])
                     self.deliver(directory / rel, self.movie_target(join(self.job["dest"], rel), {"title": rel}), {"id": tid + ":" + rel, "title": rel})
-                    self.torrent_transfer_offset += f["length"]
+                    self.transfer_batch_offset += f["length"]
             elif self.options.get("video_variants"):
                 for f in wanted:
                     rel = safe_relative(f["name"])

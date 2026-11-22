@@ -250,6 +250,8 @@ def receive(ex, source, info, target, offset, total):
                 raise FlowError(message)
             if status['state'] == 'ready':
                 break
+            if status['state'] in ('paused', 'none'):
+                raise FlowError('Не удалось подтвердить временный файл на накопителе. Полученные части сохранены.')
             if status['state'] == 'verifying':
                 if not verifying:
                     ex.state('verifying', bytes_done=offset + info['Size'], bytes_total=total,

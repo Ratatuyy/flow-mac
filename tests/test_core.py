@@ -143,3 +143,46 @@ def test_external_fallback_no_overwrite_and_interrupted_copy(tmp_path):
     assert partial.read_bytes() == b"own payload" and not target.exists()
     publish_exclusive_copy(partial, target, lambda: None)
     assert target.read_bytes() == b"own payload" and not partial.exists()
+
+
+def test_folder_copy_to_drive_keeps_root_empty_dirs_and_total_progress(tmp_path, monkeypatch):
+    import json
+    from flow import worker
+    from flow.config import config
+    from flow.db import Database
+    from flow.safety import hashes
+
+    source = tmp_path / 'Collection'
+    (source / 'Season').mkdir(parents=True)
+    (source / 'Empty').mkdir()
+    (source / 'Movie (2024).mkv').write_bytes(b'original film')
+    (source / 'Season' / 'Episode.txt').write_bytes(b'original episode')
+    (source / 'Alias').symlink_to(source / 'Season', target_is_directory=True)
+    dest = 'drive:Film'
+    opts = {**config(), 'preserve_source_folder': True, 'movie_folders': True}
+    db = Database()
+    jid = db.add('upload', str(source), source.name, dest, opts)
+    ex = worker.Executor(db.get(jid))
+    made, transfers = [], []
+    monkeypatch.setattr('flow.storage.mkdir', made.append)
+    monkeypatch.setattr('flow.variants.probe', lambda path: {})
+    monkeypatch.setattr('flow.watch_catalog.remember', lambda *args: None)
+
+    def transfer(path, target, guard, progress, *args, **kwargs):
+        guard()
+        size = path.stat().st_size
+        initial = db.get(jid)
+        transfers.append((target, path.read_bytes(), initial['bytes_done'], initial['bytes_total']))
+        progress(json.dumps({'stats': {'bytes': size, 'totalBytes': size, 'speed': 100}}))
+        return hashes(path)
+
+    monkeypatch.setattr(worker, 'transfer', transfer)
+    ex.local_upload()
+    assert made == ['drive:Film/Collection', 'drive:Film/Collection/Empty']
+    assert transfers == [
+        ('drive:Film/Collection/Movie (2024)/Movie (2024).mkv', b'original film', 0, 29),
+        ('drive:Film/Collection/Season/Episode.txt', b'original episode', 13, 29),
+    ]
+    assert db.get(jid)['output'] == 'drive:Film/Collection'
+    assert db.get(jid)['bytes_done'] == 29
+    assert (source / 'Movie (2024).mkv').read_bytes() == b'original film'

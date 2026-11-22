@@ -126,10 +126,15 @@ def space_guard(stage: Path, reserve: float, limit: float, expected=0) -> None:
         raise WaitSpace("Достигнут лимит временной рабочей области Flow")
 
 
-def hashes(path: Path) -> dict:
+def hashes(path: Path, *, guard=None) -> dict:
     result = {n: hashlib.new(n) for n in ("md5", "sha1", "sha256")}
     with path.open("rb") as f:
-        for block in iter(lambda: f.read(4 * 1024**2), b""):
+        while True:
+            if guard:
+                guard()
+            block = f.read(4 * 1024**2)
+            if not block:
+                break
             for h in result.values():
                 h.update(block)
     return {n: h.hexdigest() for n, h in result.items()}

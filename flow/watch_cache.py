@@ -228,6 +228,9 @@ class WatchCache:
                         future.cancel()
             if job['stop'].is_set():
                 raise FlowError('Подготовка приостановлена')
+            # SMB can finalize the write timestamp only when the write handle closes.
+            written, fd = fd, None
+            os.close(written)
             job['state'] = 'verifying'
             digest = hashlib.md5()
             with target.open('rb') as media:

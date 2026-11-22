@@ -180,7 +180,7 @@ def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None
 
 
 def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None):
-    expected = hashes(path)
+    expected = hashes(path, guard=guard)
     guard()
     existing = stat_file(dest)
     if existing:

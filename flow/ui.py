@@ -378,7 +378,7 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
         with VerticalScroll(id="destination-dialog"):
             yield Static("Куда сохранять?", classes="section")
             yield Button("На MacBook…", id="destination-local", variant="primary")
-            yield Button("На SD / внешний накопитель…", id="destination-external")
+            yield Button("На внешний / сетевой диск…", id="destination-external")
             yield Static("Откроется окно macOS: выберите папку и нажмите «Выбрать».", classes="muted")
             if not self.local_only:
                 yield Static("В облако", classes="section")
@@ -678,7 +678,7 @@ class FlowApp(App):
         self.cloud_source = None
         self.cloud_destination = ''
         self.cloud_adding = False
-        self.cloud_profiles = {"variant-dest-original": True}
+        self.copy_profiles = {"variant-dest-original": True}
         self.other_profiles = None
         self.results = []
         self.analysis_destination = None
@@ -1083,7 +1083,7 @@ class FlowApp(App):
         self.query_one("#cloud-source-name", Static).update(
             Text(self.cloud_source[1]["Name"] if self.cloud_source else "Источник не выбран"))
         dest = self.cloud_destination if cloud else self.query_one("#destination", Input).value
-        label = "Выберите папку на Mac или накопителе" if cloud and not dest else destination_label(dest)
+        label = "Выберите папку на Mac, внешнем или сетевом диске" if cloud and not dest else destination_label(dest)
         self.query_one("#destination-summary", Static).update(Text(label))
         if cloud:
             self.query_one("#analysis-status", Static).update("Google Диск → локальная папка")
@@ -1097,7 +1097,7 @@ class FlowApp(App):
             {
                 "link": "Вставьте ссылку. Можно несколько — по одной на строку.",
                 "torrent": "Вставьте magnet-ссылку или выберите .torrent-файл.",
-                "upload": "Выберите файл или папку. Можно также вставить полный путь.",
+                "upload": "Выберите файл или папку на Mac, внешнем диске или в сетевом хранилище.",
                 "cloud": "Выберите файл или папку на Google Диске.",
             }.get(kind, "")
         )
@@ -1223,15 +1223,15 @@ class FlowApp(App):
     def source_kind_changed(self, event):
         if event.value != Select.BLANK:
             boxes = list(self.query(".variant-row Checkbox"))
-            if event.value == "cloud" and self.other_profiles is None:
+            if event.value in ("cloud", "upload") and self.other_profiles is None:
                 self.other_profiles = {box.id: box.value for box in boxes}
                 for box in boxes:
-                    box.value = self.cloud_profiles.get(box.id, False)
+                    box.value = self.copy_profiles.get(box.id, False)
                 current = self.query_one("#destination", Input).value
                 if not self.cloud_destination and current and not remote(current):
                     self.cloud_destination = current
-            elif event.value != "cloud" and self.other_profiles is not None:
-                self.cloud_profiles = {box.id: box.value for box in boxes}
+            elif event.value not in ("cloud", "upload") and self.other_profiles is not None:
+                self.copy_profiles = {box.id: box.value for box in boxes}
                 for box in boxes:
                     box.value = self.other_profiles[box.id]
                 self.other_profiles = None
@@ -2410,6 +2410,7 @@ class FlowApp(App):
                         raise FlowError("Этот торрент уже находится в очереди")
                 if r["kind"] == "upload":
                     options["source_volume"] = volume_identity(source)
+                    options["preserve_source_folder"] = not options["delete_original"]
                     if options["delete_original"] and synced(Path(source)):
                         raise FlowError("Оригинал в синхронизируемой папке: выберите копирование")
                 if r["kind"] == "video":
@@ -2588,17 +2589,30 @@ class FlowApp(App):
     @work(thread=True)
     def native_file(self):
         try:
-            path = choose_file(torrent=self.query_one("#source-kind", Select).value == "torrent")
+            kind = self.query_one("#source-kind", Select).value
+            if kind == "upload":
+                path = choose_file(initial=self.local_source_start())
+                if path:
+                    Database().set_setting("local_source_directory", str(Path(path).parent))
+            else:
+                path = choose_file(torrent=kind == "torrent")
             if path:
                 self.app.call_from_thread(self.query_one("#sources", TextArea).load_text, path)
         except Exception as e:
             self.app.call_from_thread(self.notify, str(e), severity="error")
 
+    def local_source_start(self):
+        recent = Database().setting("local_source_directory", "")
+        if recent and Path(recent).is_dir():
+            return recent
+        return "/Volumes" if Path("/Volumes").is_dir() else str(Path.home())
+
     @work(thread=True)
     def native_source_folder(self):
         try:
-            path = choose_folder(str(Path.home()), source=True)
+            path = choose_folder(self.local_source_start(), source=True)
             if path:
+                Database().set_setting("local_source_directory", str(Path(path)))
                 self.app.call_from_thread(self.query_one("#sources", TextArea).load_text, path)
         except Exception as e:
             self.app.call_from_thread(self.notify, str(e), severity="error")
