@@ -115,10 +115,11 @@ def register_source(executor, path, dest, meta):
         single = bool(wanted) and len(entries) >= len(wanted)
     db.update_meta(jid, variant_sources=entries, variant_sources_ready=single, variant_stage=str(executor.stage))
     original_size = sum(e['snapshot'][2] for e in entries)
+    language = 'all' if 'preferred_audio' in executor.options else executor.options.get('audio_language', '')
     for child in children(db, jid):
         key = child['options']['variant_profile']
         estimate = sum(int(float(e['info']['format']['duration']) * (
-            settings(e['info'], key)['bitrate'] + len(settings(e['info'], key)['audio']) * 256000) / 8)
+            settings(e['info'], key, language)['bitrate'] + len(settings(e['info'], key, language)['audio']) * 256000) / 8)
                        for e in entries)
         estimate *= len(child['options']['video_variants'][key])
         db.update_meta(child['id'], original_bytes=original_size,

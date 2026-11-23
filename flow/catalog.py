@@ -278,6 +278,23 @@ def size_details(item, options, *, cancel=None):
 
     data = video_details(item["webpage_url"], options=options, cancel=cancel)
     size, _approximate = selected_size(data)
+    if "preferred_audio" in options and not options.get("audio_only") and not options.get("format_id"):
+        from .audio import catalog, choose, preferred
+
+        choices = catalog(data)
+        try:
+            tracks = choose(choices, preferred(options["preferred_audio"]), options.get("audio_tracks"))
+        except FlowError:
+            tracks = []
+        if tracks and not any(track["combined"] for track in tracks):
+            lookup = {f.get("format_id"): f for f in data.get("formats", [])}
+            video = next((f for f in data.get("requested_formats", []) if f.get("vcodec") != "none"), None)
+            parts = [selected_size(lookup.get(track["id"].split(":", 1)[1], {}), data.get("duration"))[0]
+                     for track in tracks]
+            if video and all(parts):
+                video_size = selected_size(video, data.get("duration"))[0]
+                if video_size:
+                    size = video_size + sum(parts)
     # A final remux/transcode can differ from the source streams' sum.
     return {"bytes": size, "approximate": True}
 

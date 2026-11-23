@@ -18,7 +18,7 @@ from .storage import stat_file
 def video_format(options):
     quality = options.get("quality", "best")
     cap = "" if quality == "best" else f"[height<=?{int(quality)}]"
-    language = options.get("audio_language", "").strip()
+    language = "" if "preferred_audio" in options else options.get("audio_language", "").strip()
     if language and not re.fullmatch(r"[A-Za-z0-9_-]+", language):
         raise FlowError("Неверный код языка аудиодорожки")
     audio = f"[language^={language}]" if language else ""
@@ -27,6 +27,72 @@ def video_format(options):
 
 
 def video(source, stage, options, guard, progress):
+    from .audio import catalog, choose, format_selector, mux, preferred, streams
+    from .catalog import video_details
+
+    if ("preferred_audio" not in options and "audio_tracks" not in options
+            or options.get("audio_only") or options.get("format_id")):
+        return _download_video(source, stage, options, guard, progress)
+    ready = stage / "output.json"
+    if ready.exists():
+        path = stage / json.loads(ready.read_text())["name"]
+        if path.is_file() and path.stat().st_size:
+            return path
+    def cancel():
+        guard()
+        return False
+
+    info = video_details(source, options={"cookie_file": options.get("cookie_file", "")}, cancel=cancel)
+    rows = catalog(info, probe_embedded=True, quality=options.get("quality", "best"))
+    selected = choose(rows, preferred(options.get("preferred_audio", "")), options.get("audio_tracks"))
+    if not selected or len(rows) == 1:
+        return _download_video(source, stage, {**options, "audio_language": ""}, guard, progress)
+
+    container = options.get("container", "mkv")
+    if selected[0]["mode"] == "embedded":
+        media = _download_media_part(source, stage / "picture", {
+            **options, "audio_language": "", "container": container,
+            "format_id": format_selector(selected[0]["format"]) if selected[0]["format"] else "",
+        }, guard, progress)
+        if len(streams(media)) <= max(track["index"] for track in selected):
+            raise FlowError("Источник перестал отдавать одну из выбранных аудиодорожек. Потоки сохранены.")
+        inputs = []
+        tracks = [(f'0:a:{track["index"]}', track) for track in selected]
+    else:
+        quality = options.get("quality", "best")
+        cap = "" if quality == "best" else f"[height<=?{int(quality)}]"
+        media = _download_media_part(source, stage / "picture", {
+            **options, "audio_language": "", "container": container,
+            "format_id": f"bv{cap}/bv*{cap}/bv*",
+        }, guard, progress)
+        transferred = media.stat().st_size
+        inputs = []
+        for track in selected:
+            def audio_progress(value, speed=0, eta=0, state=None, *, downloaded=0, total=0,
+                               approximate=True, offset=transferred):
+                combined = max(options.get("expected_bytes") or 0, offset + total)
+                progress((offset + downloaded) / combined if combined else 0, speed, eta, state,
+                         downloaded=offset + downloaded, total=combined, approximate=True)
+
+            key = hashlib.sha256(track["id"].encode()).hexdigest()[:16]
+            path = _download_media_part(source, stage / ("audio-" + key), {
+                **options, "expected_bytes": 0, "subtitles": "", "metadata": False, "thumbnail": False,
+                "container": "mkv", "format_id": format_selector(track["id"].split(":", 1)[1]),
+            }, guard, audio_progress)
+            inputs.append(path)
+            transferred += path.stat().st_size
+        tracks = [(f"{i}:a:0", track) for i, track in enumerate(selected, 1)]
+    result = mux(stage, media, inputs, tracks, container, guard, progress)
+    ready.write_text(json.dumps({"name": result.name}))
+    return result
+
+
+def _download_media_part(source, stage, options, guard, progress):
+    stage.mkdir(exist_ok=True)
+    return _download_video(source, stage, options, guard, progress)
+
+
+def _download_video(source, stage, options, guard, progress):
     ready = stage / "output.json"
     if ready.exists():
         p = stage / json.loads(ready.read_text())["name"]

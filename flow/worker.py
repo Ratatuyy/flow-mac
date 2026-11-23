@@ -186,6 +186,8 @@ class Executor:
         receipts = dict(self.db.get(self.job["id"])["meta"].get("variant_receipts", {}))
         original_hashes = None
         from .variants import settings
+
+        audio_language = "all" if "preferred_audio" in self.options else self.options.get("audio_language", "")
         actual_sizes = dict(self.db.get(self.job["id"])["meta"].get("variant_sizes", {}))
         if self.options.get("split_variants"):
             actual_sizes = {k: v for k, v in actual_sizes.items() if "::original:" in k}
@@ -194,7 +196,7 @@ class Executor:
         duration = float(info.get("format", {}).get("duration") or 0)
         for profile, targets in plan.items():
             estimate = path.stat().st_size if profile == "original" else int(duration * (
-                settings(info, profile)["bitrate"] + len(settings(info, profile)["audio"]) * 256000) / 8)
+                settings(info, profile, audio_language)["bitrate"] + len(settings(info, profile, audio_language)["audio"]) * 256000) / 8)
             for target_kind in targets:
                 label = size_prefix + profile + ":" + target_kind
                 sizes[label] = actual_sizes.get(label, estimate)
@@ -259,7 +261,7 @@ class Executor:
                 self.state("processing")
                 prepared = encode(path, self.stage / "viewing", info, key, self.guard,
                                   lambda value: self.progress(value), float(self.cfg["min_free_gib"]) * GIB,
-                                  self.options.get("audio_language", ""))
+                                  audio_language)
             if key != "original":
                 prepared_info = dict(self.db.get(self.job["id"])["meta"].get("variant_prepared", {}))
                 prepared_info[size_prefix + key] = {"source": source_stamp, "size": prepared.stat().st_size, "profile": key}

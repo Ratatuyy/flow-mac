@@ -1,0 +1,72 @@
+import pytest
+
+from flow.audio import catalog, choose, format_selector, preferred
+from flow.safety import FlowError
+
+
+def test_track_catalog_groups_bitrates_and_keeps_distinct_hls_tracks():
+    rows = catalog({'formats': [
+        {'vcodec': 'none', 'format_id': 'ru-low', 'acodec': 'aac', 'language': 'ru', 'format_note': 'low'},
+        {'vcodec': 'none', 'format_id': 'ru-high', 'acodec': 'aac', 'language': 'ru', 'format_note': 'high'},
+        {'vcodec': 'none', 'format_id': 'ru-commentary', 'acodec': None, 'language': 'ru', 'format_note': 'Комментарий'},
+        {'vcodec': 'none', 'format_id': 'en', 'acodec': None, 'language': 'en'},
+        {'vcodec': 'h264', 'format_id': 'de', 'acodec': 'aac', 'language': 'de'},
+    ]})
+    assert {row['id'] for row in rows} == {'format:ru-high', 'format:ru-commentary', 'format:en', 'format:de'}
+    # Manual selections preserve the requested order, across separate and combined formats.
+    assert [row['language'] for row in choose(rows, preferred(''), ['format:de', 'format:en'])] == ['de', 'en']
+    assert [row['language'] for row in choose(rows, preferred(''))] == ['ru', 'en']
+    with pytest.raises(FlowError):
+        choose(rows, preferred(''), ['format:removed'])
+    with pytest.raises(FlowError):
+        format_selector('3]/all')
+
+
+def test_embedded_tracks_are_available_even_without_extractor_audio_formats(monkeypatch):
+    monkeypatch.setattr('flow.audio.streams', lambda *a, **kw: [
+        {'index': 1, 'tags': {'language': 'eng'}},
+        {'index': 2, 'tags': {'language': 'rus'}},
+        {'index': 3, 'tags': {'title': 'Commentary'}},
+    ])
+    formats = [{'format_id': 'hls-720', 'url': 'https://example.test/a.m3u8', 'vcodec': 'avc',
+                'acodec': 'aac', 'height': 720}]
+    rows = catalog({'formats': formats}, probe_embedded=True)
+    assert rows[2]['label'] == 'Commentary'
+    assert [row['index'] for row in choose(rows, preferred(''))] == [1, 0]
+
+
+async def test_audio_picker_saves_choices_for_canonical_video(monkeypatch):
+    from textual.widgets import Button, Checkbox, TextArea
+    from flow.ui import AudioPicker, FlowApp
+
+    formats = [{'format_id': code, 'vcodec': 'none', 'acodec': 'aac', 'language': code}
+               for code in ('de', 'en', 'ru')]
+    canonical = 'https://example.test/video'
+    monkeypatch.setattr('flow.ui.video_details', lambda source: {
+        'title': 'Three tracks', 'webpage_url': canonical, 'formats': formats,
+    })
+    app = FlowApp()
+    raw = 'https://example.test/short'
+    async with app.run_test(size=(100, 36)) as pilot:
+        app.query_one('#sources', TextArea).load_text(raw)
+        await pilot.pause()
+        app.query_one('#choose-audio-tracks', Button).press()
+        await pilot.pause(.2)
+        assert isinstance(app.screen, AudioPicker)
+        assert [c.value for c in app.screen.query(Checkbox)] == [True, True, False]
+        app.screen.query_one('#audio-track-2', Checkbox).value = True
+        app.screen.query_one('#audio-apply', Button).press()
+        await pilot.pause()
+        assert app.audio_selections[canonical] == app.audio_selections[raw] == ['format:ru', 'format:en', 'format:de']
+
+
+def test_youtube_dash_and_hls_renditions_of_same_language_are_listed_once():
+    rows = catalog({"extractor_key": "Youtube", "formats": [
+        {"vcodec": "none", "format_id": "hls-1", "protocol": "m3u8_native", "language": "en-US",
+         "format_note": "American English - original"},
+        {"vcodec": "none", "format_id": "251-1", "protocol": "https", "language": "en-US",
+         "format_note": "English (US) original, medium"},
+        {"vcodec": "none", "format_id": "hls-2", "protocol": "m3u8_native", "language": "en-GB",
+         "format_note": "British English"},
+    ]})
+    assert {row["id"] for row in rows} == {"format:251-1", "format:hls-2"}

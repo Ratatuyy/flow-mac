@@ -35,6 +35,7 @@ def parser():
     p.add_argument("--mode", choices=("safe", "fast", "stream"), help="Режим обработки")
     p.add_argument("--quality", help="best или высота видео")
     p.add_argument("--container", choices=("mp4", "mkv"), help="Контейнер видео")
+    p.add_argument("--audio-languages", help="Предпочитаемые языки видео, например ru,en")
     p.add_argument("--versions", help="Версии через запятую: original,high,qhd,fhd,small; без флага — только оригинал")
     p.add_argument("--keep-versions", help="Версии для сохранения локально через запятую")
     p.add_argument("--versions-dir", help="Локальная папка для --keep-versions")
@@ -95,6 +96,11 @@ def enqueue(sources, args, upload=False):
             opts = options.copy()
             if item.get("_size", {}).get("bytes"):
                 opts["expected_bytes"] = item["_size"]["bytes"]
+            if result["kind"] == "video":
+                from .audio import preferred
+
+                opts["preferred_audio"] = getattr(args, "audio_languages", None) or options.get("audio_language", "")
+                preferred(opts["preferred_audio"])
             if result["kind"] == "upload":
                 opts["source_volume"] = volume_identity(source)
                 opts["preserve_source_folder"] = not args.move

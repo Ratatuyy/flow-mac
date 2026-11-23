@@ -85,13 +85,14 @@ def settings(info, key, language=''):
     if dv and dv.get('dv_bl_signal_compatibility_id') not in (1, 2, 4, 6):
         raise FlowError('Этот Dolby Vision не имеет совместимой базовой HDR-дорожки. Оригинал сохранён; преобразование требует отдельной обработки цвета.')
     audios = [s for s in info['streams'] if s.get('codec_type') == 'audio']
-    chosen = []
-    for lang in ([{'ru': 'rus', 'en': 'eng'}.get(language, language)] if language else ['rus', 'eng']):
-        match = next((s for s in audios if s.get('tags', {}).get('language') == lang), None)
-        if match and match not in chosen:
-            chosen.append(match)
-    if not chosen and audios:
-        chosen = audios[:1]
+    chosen = audios if language == 'all' else []
+    if language != 'all':
+        for lang in ([{'ru': 'rus', 'en': 'eng'}.get(language, language)] if language else ['rus', 'eng']):
+            match = next((s for s in audios if s.get('tags', {}).get('language') == lang), None)
+            if match and match not in chosen:
+                chosen.append(match)
+        if not chosen and audios:
+            chosen = audios[:1]
     subs = [s for s in info['streams'] if s.get('codec_type') == 'subtitle'
             and s.get('codec_name') in ('subrip', 'ass', 'ssa', 'mov_text', 'webvtt')
             and s.get('tags', {}).get('language', 'und') in ('rus', 'eng', 'und')][:4]
@@ -141,10 +142,10 @@ def fingerprint(path):
     return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
 
 
-def validate_copy(path, source_info, key):
+def validate_copy(path, source_info, key, language=""):
     info = probe(path)
     stream = video_stream(info)
-    expected = settings(source_info, key)
+    expected = settings(source_info, key, language)
     try:
         duration = float(info['format']['duration'])
         original = float(source_info['format']['duration'])
@@ -174,7 +175,7 @@ def encode(path, folder, info, key, guard, progress, reserve, language=''):
             try:
                 data = json.loads(receipt.read_text())
                 if data['stamp'] == stamp and data['output'] == fingerprint(output):
-                    validate_copy(output, info, key)
+                    validate_copy(output, info, key, language)
                     return output
             except (ValueError, KeyError):
                 pass
@@ -218,7 +219,7 @@ def encode(path, folder, info, key, guard, progress, reserve, language=''):
             checked_guard()
             if fingerprint(path) != stamp['source']:
                 raise FlowError('Исходник изменился во время подготовки; версия не опубликована')
-            validate_copy(partial, info, key)
+            validate_copy(partial, info, key, language)
             partial.replace(output)
             data = {'stamp': stamp, 'output': fingerprint(output)}
             pending = receipt.with_suffix('.tmp')

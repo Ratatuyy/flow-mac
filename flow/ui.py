@@ -535,6 +535,41 @@ class Browser(ModalScreen[str]):
             self.app.call_from_thread(self.app.notify, str(e), severity="error")
 
 
+class AudioPicker(ModalScreen):
+    BINDINGS = [("escape", "dismiss", "Отмена")]
+
+    def __init__(self, title, tracks, checked):
+        super().__init__()
+        self.title, self.tracks, self.checked = title, tracks, checked
+
+    def compose(self):
+        with VerticalScroll(id="dialog"):
+            yield Static("Аудиодорожки", classes="section")
+            yield Static(Text(self.title))
+            for i, track in enumerate(self.tracks):
+                yield Checkbox(Text(track["label"]), value=track["id"] in self.checked, id=f"audio-track-{i}")
+            with Horizontal(classes="buttons"):
+                yield Button("Выбрать", id="audio-apply", variant="primary")
+                yield Button("Автовыбор", id="audio-auto")
+                yield Button("Отмена", id="audio-cancel")
+
+    @on(Button.Pressed)
+    def pressed(self, event):
+        event.stop()
+        action = event.button.id
+        if action == "audio-auto":
+            self.dismiss([])
+        elif action == "audio-cancel":
+            self.dismiss()
+        else:
+            chosen = [track["id"] for i, track in enumerate(self.tracks)
+                      if self.query_one(f"#audio-track-{i}", Checkbox).value]
+            if chosen:
+                self.dismiss(chosen)
+            else:
+                self.app.notify("Выберите хотя бы одну дорожку.", severity="warning")
+
+
 class WatchTools(ModalScreen):
     BINDINGS = [('escape', 'dismiss', 'Закрыть')]
 
@@ -636,7 +671,7 @@ SETTING_LABELS = {
     "container": "Формат видео",
     "audio_only": "По умолчанию только аудио",
     "audio_format": "Формат аудио",
-    "audio_language": "Предпочитаемый язык аудио (например ru)",
+    "audio_language": "Языки аудио по умолчанию (ru,en)",
     "cookie_file": "Файл cookies Netscape для источников с авторизацией (необязательно)",
     "subtitles": "Языки субтитров (например ru,en; пусто — без субтитров)",
     "metadata": "Встраивать метаданные",
@@ -675,6 +710,7 @@ class FlowApp(App):
         super().__init__()
         self.sources = sources or []
         self.upload_mode = upload
+        self.audio_selections = {}
         self.cloud_source = None
         self.cloud_destination = ''
         self.cloud_adding = False
@@ -768,6 +804,7 @@ class FlowApp(App):
                             id="favorite",
                         )
                     yield Static("", id="download-summary", classes="muted")
+                    yield Button("Аудиодорожки…", id="choose-audio-tracks", classes="text-action")
                     with Collapsible(title="Качество и способ скачивания", id="download-options", collapsed=True):
                         with Horizontal(classes="row"):
                             yield Select(
@@ -807,7 +844,7 @@ class FlowApp(App):
                                 yield Checkbox("Обложка", value=cfg["thumbnail"], id="thumbnail")
                             with Horizontal(classes="row"):
                                 yield Input(
-                                    cfg["audio_language"], placeholder="Язык аудио: ru / en", id="audio-language"
+                                    cfg["audio_language"], placeholder="Языки по умолчанию: ru,en", id="audio-language"
                                 )
                                 yield Input(cfg["subtitles"], placeholder="Субтитры: ru,en", id="subtitles")
                             with Horizontal(classes="row"):
@@ -850,7 +887,7 @@ class FlowApp(App):
                             yield Button("Выбрать папку…", id="variants-folder")
                         yield Checkbox("Создать отдельную папку для фильма и всех его версий", value=cfg["movie_folders"], id="movie-folders")
                         with Collapsible(title="Формат, звук и качество", collapsed=True, id="variants-format-options"):
-                            yield Static("Сжатые копии: MP4/HEVC, до двух звуковых дорожек (русская и английская), AAC стерео. Совместимый HDR сохраняется; Dolby Vision и все исходные дорожки остаются в оригинале. 2K — 2560×1440; разрешение не увеличивается. Версии создаются последовательно и требуют времени и места. Для обычных файлов без видео эти настройки не применяются.", classes="muted")
+                            yield Static("Сжатые копии: MP4/HEVC и AAC стерео. Для видео по ссылке сохраняются выбранные дорожки. Совместимый HDR сохраняется; Dolby Vision и все исходные дорожки остаются в оригинале. 2K — 2560×1440; разрешение не увеличивается. Версии создаются последовательно и требуют времени и места. Для обычных файлов без видео эти настройки не применяются.", classes="muted")
                     yield Static("", id="version-plan", classes="muted")
                     yield Button("Выбрать версии…", id="edit-versions", classes="text-action")
                     with Vertical(id="upload-options"):
@@ -1093,6 +1130,7 @@ class FlowApp(App):
         self.query_one("#upload-options").display = kind == "upload"
         self.query_one("#download-options").display = kind == "link"
         self.query_one("#analyze").display = kind == "link"
+        self.query_one("#choose-audio-tracks").display = kind == "link" and not self.query_one("#audio-only", Checkbox).value
         self.query_one("#source-hint", Static).update(
             {
                 "link": "Вставьте ссылку. Можно несколько — по одной на строку.",
@@ -1258,7 +1296,7 @@ class FlowApp(App):
 
     @on(Checkbox.Changed, "#audio-only")
     def audio_size_changed(self):
-        self.refresh_download_summary()
+        self.refresh_source_ui()
         if self.results:
             self.start_sizes()
 
@@ -1565,6 +1603,8 @@ class FlowApp(App):
                 self.suggest_folder()
             elif action == "formats":
                 self.formats()
+            elif action == "choose-audio-tracks":
+                self.choose_audio_tracks()
             elif action == "select-missing":
                 self.select_missing()
             elif action == "accept-matches":
@@ -1900,7 +1940,7 @@ class FlowApp(App):
             "quality": self.query_one("#quality", Select).value,
             "audio_only": self.query_one("#audio-only", Checkbox).value,
             "audio_format": self.query_one("#audio-format", Select).value,
-            "audio_language": self.query_one("#audio-language", Input).value,
+            "preferred_audio": self.query_one("#audio-language", Input).value,
             "format_id": self.query_one("#format-id", Input).value,
         }
 
@@ -1911,8 +1951,10 @@ class FlowApp(App):
         options = self.size_options()
         self.size_options_key = tuple(
             str(options.get(k) or "")
-            for k in ("quality", "audio_only", "audio_format", "audio_language", "format_id", "cookie_file")
+            for k in ("quality", "audio_only", "audio_format", "preferred_audio", "format_id", "cookie_file")
         )
+        self.size_options_key += (tuple(sorted((key, tuple(value)) for key, value in self.audio_selections.items())),)
+        options["selected_audio_by_source"] = self.audio_selections.copy()
         items = [(r["item"], r["kind"]) for r in self.results]
         for item, kind in items:
             item.pop("_size", None)
@@ -1933,7 +1975,9 @@ class FlowApp(App):
                 return None
             try:
                 if kind == "video":
-                    return size_details(item, options, cancel=cancel.is_set)
+                    selections = options.get("selected_audio_by_source", {})
+                    return size_details(item, {**options, "audio_tracks": selections.get(item["webpage_url"])},
+                                        cancel=cancel.is_set)
                 if kind == "upload":
                     from .safety import tree_size
 
@@ -2414,6 +2458,12 @@ class FlowApp(App):
                     if options["delete_original"] and synced(Path(source)):
                         raise FlowError("Оригинал в синхронизируемой папке: выберите копирование")
                 if r["kind"] == "video":
+                    from .audio import preferred
+
+                    options["preferred_audio"] = options.pop("audio_language")
+                    preferred(options["preferred_audio"])
+                    if source in self.audio_selections and not options["format_id"] and not options["audio_only"]:
+                        options["audio_tracks"] = self.audio_selections[source]
                     output_name(item, options)
                 db.add(
                     r["kind"],
@@ -2626,6 +2676,54 @@ class FlowApp(App):
             self.query_one("#setting-watch_root", Input).value = path
             save_config({"watch_root": path})
             self.query_one("#watch-browser", WatchBrowser).load_folder("")
+
+    def choose_audio_tracks(self):
+        from .audio import preferred
+
+        if self.query_one("#format-id", Input).value:
+            raise FlowError("Очистите точный ID формата, чтобы выбрать дорожки отдельно.")
+        raw = self.query_one("#sources", TextArea).text.splitlines()
+        if not any(line.strip() for line in raw):
+            raise FlowError("Сначала вставьте ссылку на видео.")
+        row = self.results[self.query_one("#analysis", DataTable).cursor_row] if self.results else None
+        source = next(line.strip() for line in raw if line.strip())
+        if row:
+            source = row["item"]["webpage_url"]
+        opts = self.size_options()
+        languages = preferred(opts["preferred_audio"])
+        self.notify("Получаем список аудиодорожек…")
+        self.load_audio_tracks(source, languages, opts["quality"])
+
+    @work(thread=True, exclusive=True, group="audio-tracks")
+    def load_audio_tracks(self, source, languages, quality):
+        from .audio import catalog, choose
+
+        try:
+            info = video_details(source)
+            rows = catalog(info, probe_embedded=True, quality=quality)
+            if not rows:
+                raise FlowError("Источник не предоставил список отдельных дорожек.")
+            canonical = info.get("webpage_url") or source
+            selected = self.audio_selections.get(canonical) or self.audio_selections.get(source, [])
+            available = {row["id"] for row in rows}
+            checked = [track for track in selected if track in available]
+            checked = checked or [row["id"] for row in choose(rows, languages)] or [rows[0]["id"]]
+            dialog = AudioPicker(info.get("title") or "Видео", rows, checked)
+            self.app.call_from_thread(self.push_screen, dialog, lambda result: self.audio_picked(source, canonical, result))
+        except Exception as error:
+            self.app.call_from_thread(self.notify, str(error), severity="warning", timeout=8)
+
+    def audio_picked(self, source, canonical, result):
+        if result is None:
+            return
+        for key in {source, canonical}:
+            if result:
+                self.audio_selections[key] = result
+            else:
+                self.audio_selections.pop(key, None)
+        self.notify(f"Выбрано аудиодорожек: {len(result)}" if result else "Аудио: автовыбор")
+        if self.results:
+            self.start_sizes()
 
     @work(thread=True)
     def formats(self):
