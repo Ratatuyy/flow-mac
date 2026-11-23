@@ -25,10 +25,13 @@ class QueueSizes:
     def resolve(self, job):
         try:
             if job["kind"] == "upload":
-                from .safety import tree_size
+                from .safety import transfer_file, tree_size
 
                 path = Path(job["source"]).expanduser()
-                size = path.stat().st_size if path.is_file() else tree_size(path, cancel=self.stop.is_set)
+                if path.is_file():
+                    size = path.stat().st_size if transfer_file(path) else 0
+                else:
+                    size = tree_size(path, cancel=self.stop.is_set, include=transfer_file)
                 return {"bytes": size, "approximate": False}
             return size_details({"webpage_url": job["source"]}, {**config(), **job["options"]},
                                 cancel=self.stop.is_set)

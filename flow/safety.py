@@ -96,7 +96,17 @@ def require_volume(path: str, identity: dict | None = None) -> None:
         raise WaitDisk("Накопитель отключён или заменён; выберите его заново")
 
 
-def tree_size(path: Path, *, cancel=None) -> int:
+def transfer_file(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    if path.name.startswith("._"):
+        with path.open("rb") as file:
+            # Finder gives AppleDouble metadata the original file's extension.
+            return file.read(4) != b"\x00\x05\x16\x07"
+    return True
+
+
+def tree_size(path: Path, *, cancel=None, include=None) -> int:
     size = 0
     if not path.exists():
         return 0
@@ -108,7 +118,9 @@ def tree_size(path: Path, *, cancel=None) -> int:
             if cancel and cancel():
                 raise Interrupted("Определение размера отменено")
             try:
-                size += (Path(b) / n).lstat().st_size
+                file = Path(b) / n
+                if include is None or include(file):
+                    size += file.lstat().st_size
             except FileNotFoundError:
                 continue
     return size

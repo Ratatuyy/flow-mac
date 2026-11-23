@@ -28,6 +28,7 @@ from .safety import (
     safe_staging,
     space_guard,
     synced,
+    transfer_file,
 )
 from .services import notify
 from .storage import remove_original, transfer, verify
@@ -167,7 +168,7 @@ class Executor:
         from .storage import stat_file, VerificationError
 
         plan = selection(self.options)
-        if plan is None or path.suffix.lower() not in VIDEO_SUFFIXES:
+        if not plan or plan == {"original": ["destination"]} or path.suffix.lower() not in VIDEO_SUFFIXES:
             return self.publish(path, dest, meta)
         if not remote(dest) and self.options.get("variants_local_dir"):
             same_folder = Path(dest).parent.resolve() == Path(self.options["variants_local_dir"]).expanduser().resolve()
@@ -405,6 +406,8 @@ class Executor:
         if self.options.get("delete_original") and synced(source):
             raise FlowError("Удаление из синхронизируемой папки запрещено. Выберите копирование.")
         is_file = source.is_file()
+        if is_file and not transfer_file(source):
+            raise FlowError("Выбран служебный файл macOS. Выберите сам файл или папку.")
         base = self.job["dest"]
         preserve = not is_file and self.options.get("preserve_source_folder")
         if preserve:
@@ -416,10 +419,10 @@ class Executor:
             mkdir(base)
             paths = self.upload_tree(source, base, mkdir)
         else:
-            paths = [source] if is_file else sorted(p for p in source.rglob("*") if p.is_file() and not p.is_symlink())
+            paths = [source] if is_file else sorted(p for p in source.rglob("*") if transfer_file(p))
         from .variant_jobs import split_family
-        from .variants import VIDEO_SUFFIXES
-        plan = self.options.get("video_variants") or {}
+        from .variants import VIDEO_SUFFIXES, selection
+        plan = selection(self.options)
         plain_copy = not plan or plan == {"original": ["destination"]}
         sizes = [p.stat().st_size for p in paths] if preserve and plain_copy else []
         self.transfer_batch_total, self.transfer_batch_offset = sum(sizes), 0
@@ -462,8 +465,7 @@ class Executor:
             self.guard()
             folder = Path(directory)
             children[:] = sorted(name for name in children if not (folder / name).is_symlink())
-            regular = [folder / name for name in sorted(files)
-                       if not (folder / name).is_symlink() and (folder / name).is_file()]
+            regular = [path for name in sorted(files) if transfer_file(path := folder / name)]
             paths.extend(regular)
             if folder != source and not children and not regular:
                 mkdir(join(dest, safe_relative(str(folder.relative_to(source)))))

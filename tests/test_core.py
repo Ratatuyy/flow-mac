@@ -186,3 +186,41 @@ def test_folder_copy_to_drive_keeps_root_empty_dirs_and_total_progress(tmp_path,
     assert db.get(jid)['output'] == 'drive:Film/Collection'
     assert db.get(jid)['bytes_done'] == 29
     assert (source / 'Movie (2024).mkv').read_bytes() == b'original film'
+
+
+@pytest.mark.parametrize('preserve', [False, True])
+def test_upload_skips_appledouble_and_copies_original_without_video_probe(tmp_path, monkeypatch, preserve):
+    import threading
+    from flow.db import Database
+    from flow.queue_sizes import QueueSizes
+    from flow.worker import perform
+
+    source = tmp_path / 'Collection'
+    source.mkdir()
+    movie = source / 'Movie.mkv'
+    movie.write_bytes(b'original')
+    sidecar = source / '._Movie.mkv'
+    sidecar.write_bytes(b'\x00\x05\x16\x07\x00\x02\x00\x00')
+    hidden = source / '._notes.txt'
+    hidden.write_bytes(b'keep this actual file')
+    target = tmp_path / 'destination'
+    target.mkdir()
+
+    def unexpected_probe(path):
+        pytest.fail(f'original-only copy attempted video analysis of {path}')
+
+    monkeypatch.setattr('flow.variant_jobs.probe', unexpected_probe)
+    db = Database()
+    jid = db.add('upload', str(source), source.name, str(target), {
+        'preserve_source_folder': preserve, 'split_variants': True,
+        'video_variants': {'original': ['destination'], 'fhd': []},
+    })
+    with QueueSizes(db, threading.Event()) as measurements:
+        assert measurements.resolve(db.get(jid))['bytes'] == movie.stat().st_size + hidden.stat().st_size
+    perform(db.claim_next())
+    assert db.get(jid)['state'] == 'done', db.get(jid)['error']
+    result = target / source.name if preserve else target
+    assert (result / movie.name).read_bytes() == movie.read_bytes()
+    assert (result / hidden.name).read_bytes() == hidden.read_bytes()
+    assert not (result / sidecar.name).exists()
+    assert sidecar.exists()
