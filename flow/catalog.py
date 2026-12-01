@@ -251,7 +251,7 @@ def analyze(source: str, *, cancel=None):
 
 
 def video_details(source, *, options=None, cancel=None):
-    from .engines import video_format
+    from .engines import video_format_args
 
     with cookie_options((config() if options is None else options).get("cookie_file", "")) as cookie_args:
         return json_run(
@@ -263,7 +263,7 @@ def video_details(source, *, options=None, cancel=None):
                 "--skip-download",
                 "--socket-timeout",
                 "20",
-                *(["--format", video_format(options)] if options is not None else []),
+                *video_format_args(options if options is not None else {}),
                 *cookie_args,
                 "--",
                 url(source),
@@ -274,10 +274,20 @@ def video_details(source, *, options=None, cancel=None):
 
 
 def size_details(item, options, *, cancel=None):
-    from .sizes import selected_size
+    from .engines import embedded_audio_donor
+    from .sizes import picture_resolution, resolution_rank, selected_size
 
     data = video_details(item["webpage_url"], options=options, cancel=cancel)
     size, _approximate = selected_size(data)
+    resolution = None
+    if not options.get("audio_only"):
+        resolutions = filter(None, map(picture_resolution, data.get("formats") or [data]))
+        resolution = max(resolutions, key=resolution_rank, default=None)
+        if options.get("quality", "best") == "best" and not options.get("format_id"):
+            donor = embedded_audio_donor(data)
+            if donor:
+                audio_source_size = selected_size(donor, data.get("duration"))[0]
+                size = size + audio_source_size if size and audio_source_size else 0
     if "preferred_audio" in options and not options.get("audio_only") and not options.get("format_id"):
         from .audio import catalog, choose, preferred
 
@@ -288,7 +298,7 @@ def size_details(item, options, *, cancel=None):
             tracks = []
         if tracks and not any(track["combined"] for track in tracks):
             lookup = {f.get("format_id"): f for f in data.get("formats", [])}
-            video = next((f for f in data.get("requested_formats", []) if f.get("vcodec") != "none"), None)
+            video = next((f for f in data.get("requested_formats", []) if f.get("vcodec") != "none"), data)
             parts = [selected_size(lookup.get(track["id"].split(":", 1)[1], {}), data.get("duration"))[0]
                      for track in tracks]
             if video and all(parts):
@@ -296,7 +306,7 @@ def size_details(item, options, *, cancel=None):
                 if video_size:
                     size = video_size + sum(parts)
     # A final remux/transcode can differ from the source streams' sum.
-    return {"bytes": size, "approximate": True}
+    return {"bytes": size, "approximate": True, "resolution": resolution}
 
 
 def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:

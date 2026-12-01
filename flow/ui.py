@@ -39,7 +39,7 @@ from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
 from .storage import listing, mkdir, remotes
-from .sizes import size_label, total_label, byte_progress
+from .sizes import size_label, total_label, byte_progress, resolution_label, resolution_rank
 from .transfer_graph import TransferGraphs
 from .history import history_window
 from .history_view import HistoryGraph, clock
@@ -1924,11 +1924,22 @@ class FlowApp(App):
         targets = list(dict.fromkeys(r["dest"] for r in self.results if r.get("dest") and r["selected"]))
         quality = self.query_one("#quality", Select).value
         label = "лучшее качество" if quality == "best" else str(quality) + "p"
+        video_items = [r["item"] for r in self.results if r["kind"] == "video"]
+        resolution = ""
+        if video_items and not self.query_one("#audio-only", Checkbox).value:
+            measured = [item.get("_size", {}).get("resolution") for item in video_items]
+            maximum = max(filter(None, measured), key=resolution_rank, default=None)
+            pending = any("_size" not in item for item in video_items)
+            status = resolution_label(maximum) if maximum else ("уточняется…" if pending else "не сообщено")
+            if maximum and not all(measured):
+                status += f" · известно для {sum(bool(value) for value in measured)} из {len(measured)}"
+            resolution = f"\nМаксимум у источника: {status}"
         self.query_one("#size-summary", Static).update(
             Text(
                 f"Весь список ({len(all_items)}): {total_label(all_items)} · Выбрано ({len(chosen)}): "
                 + (total_label(chosen) if chosen else "0 Б")
                 + f"\nРазмеры: {label}. ≈ — оценка; после объединения потоков размер может измениться."
+                + resolution
                 + ("\nСохранение: " + " · ".join(targets[:3])
                    + (f" · ещё папок: {len(targets) - 3}" if len(targets) > 3 else "") if targets else "")
             )

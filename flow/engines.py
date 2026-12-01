@@ -23,15 +23,33 @@ def video_format(options):
         raise FlowError("Неверный код языка аудиодорожки")
     audio = f"[language^={language}]" if language else ""
     fmt = f"bv*{cap}+ba{audio}/b{cap}" if language else f"bv*{cap}+ba/b{cap}"
+    if quality == "best":
+        fmt = f"bv*+ba{audio}/bv*+ba/bv*" if language else "bv*+ba/bv*"
     return options.get("format_id") or ("ba/b" if options.get("audio_only") else fmt)
+
+
+def video_format_args(options):
+    args = ["--format", video_format(options)]
+    if options.get("quality", "best") == "best" and not options.get("audio_only"):
+        args += ["--format-sort-force", "--format-sort", "res"]
+    return args
+
+
+def embedded_audio_donor(info):
+    # A video-only maximum can coexist with lower-resolution files carrying the only audio.
+    if info.get("requested_formats") or info.get("acodec") != "none":
+        return None
+    return next((f for f in reversed(info.get("formats", [])) if f.get("vcodec") not in ("none", None)
+                 and f.get("acodec") not in ("none", None) and not f.get("has_drm")), None)
 
 
 def video(source, stage, options, guard, progress):
     from .audio import catalog, choose, format_selector, mux, preferred, streams
     from .catalog import video_details
 
-    if ("preferred_audio" not in options and "audio_tracks" not in options
-            or options.get("audio_only") or options.get("format_id")):
+    quality = options.get("quality", "best")
+    choose_tracks = "preferred_audio" in options or "audio_tracks" in options
+    if (quality != "best" and not choose_tracks) or options.get("audio_only") or options.get("format_id"):
         return _download_video(source, stage, options, guard, progress)
     ready = stage / "output.json"
     if ready.exists():
@@ -42,43 +60,62 @@ def video(source, stage, options, guard, progress):
         guard()
         return False
 
-    info = video_details(source, options={"cookie_file": options.get("cookie_file", "")}, cancel=cancel)
-    rows = catalog(info, probe_embedded=True, quality=options.get("quality", "best"))
+    info = video_details(source, options=options, cancel=cancel)
+    rows = catalog(info, probe_embedded=True, quality=quality) if choose_tracks else []
     selected = choose(rows, preferred(options.get("preferred_audio", "")), options.get("audio_tracks"))
-    if not selected or len(rows) == 1:
-        return _download_video(source, stage, {**options, "audio_language": ""}, guard, progress)
-
+    if len(rows) == 1 and options.get("audio_tracks") is None:
+        selected = []
     container = options.get("container", "mkv")
-    if selected[0]["mode"] == "embedded":
-        media = _download_media_part(source, stage / "picture", {
-            **options, "audio_language": "", "container": container,
-            "format_id": format_selector(selected[0]["format"]) if selected[0]["format"] else "",
-        }, guard, progress)
-        if len(streams(media)) <= max(track["index"] for track in selected):
-            raise FlowError("Источник перестал отдавать одну из выбранных аудиодорожек. Потоки сохранены.")
-        inputs = []
-        tracks = [(f'0:a:{track["index"]}', track) for track in selected]
-    else:
-        quality = options.get("quality", "best")
-        cap = "" if quality == "best" else f"[height<=?{int(quality)}]"
-        media = _download_media_part(source, stage / "picture", {
-            **options, "audio_language": "", "container": container,
-            "format_id": f"bv{cap}/bv*{cap}/bv*",
-        }, guard, progress)
-        transferred = media.stat().st_size
-        inputs = []
-        for track in selected:
-            def audio_progress(value, speed=0, eta=0, state=None, *, downloaded=0, total=0,
-                               approximate=True, offset=transferred):
-                combined = max(options.get("expected_bytes") or 0, offset + total)
-                progress((offset + downloaded) / combined if combined else 0, speed, eta, state,
-                         downloaded=offset + downloaded, total=combined, approximate=True)
+    donor = embedded_audio_donor(info) if quality == "best" and not selected else None
+    if not selected and not donor:
+        return _download_video(source, stage, options, guard, progress)
 
-            key = hashlib.sha256(track["id"].encode()).hexdigest()[:16]
-            path = _download_media_part(source, stage / ("audio-" + key), {
-                **options, "expected_bytes": 0, "subtitles": "", "metadata": False, "thumbnail": False,
-                "container": "mkv", "format_id": format_selector(track["id"].split(":", 1)[1]),
-            }, guard, audio_progress)
+    embedded = selected and selected[0]["mode"] == "embedded"
+    if embedded:
+        audio_format = selected[0]["format"]
+        picture_format = info.get("format_id") if quality == "best" else audio_format
+        if info.get("requested_formats") and quality == "best":
+            picture_format = info["requested_formats"][0].get("format_id")
+        selector = format_selector(picture_format) if picture_format else ""
+    elif donor:
+        audio_format = donor["format_id"]
+        selector = "bv*"
+    else:
+        cap = "" if quality == "best" else f"[height<=?{int(quality)}]"
+        selector = "bv*" if quality == "best" else f"bv{cap}/bv*{cap}/bv*"
+
+    media = _download_media_part(source, stage / "picture", {
+        **options, "audio_language": "", "container": container, "format_id": selector,
+    }, guard, progress)
+    transferred = media.stat().st_size
+
+    def audio_part(identifier):
+        def audio_progress(value, speed=0, eta=0, state=None, *, downloaded=0, total=0, approximate=True):
+            combined = max(options.get("expected_bytes") or 0, transferred + total)
+            progress((transferred + downloaded) / combined if combined else 0, speed, eta, state,
+                     downloaded=transferred + downloaded, total=combined, approximate=True)
+
+        key = hashlib.sha256(("format:" + identifier).encode()).hexdigest()[:16]
+        return _download_media_part(source, stage / ("audio-" + key), {
+            **options, "expected_bytes": 0, "subtitles": "", "metadata": False, "thumbnail": False,
+            "container": "mkv", "format_id": format_selector(identifier),
+        }, guard, audio_progress)
+
+    inputs = []
+    if embedded or donor:
+        separate = donor is not None or picture_format != audio_format
+        sound = audio_part(audio_format) if separate else media
+        if separate:
+            inputs.append(sound)
+        count = len(streams(sound))
+        if not count or (embedded and count <= max(track["index"] for track in selected)):
+            raise FlowError("Источник перестал отдавать одну из выбранных аудиодорожек. Потоки сохранены.")
+        tracks = [(f'{len(inputs)}:a:{track["index"]}', track) for track in selected] if embedded else [
+            (f"1:a:{i}", None) for i in range(count)
+        ]
+    else:
+        for track in selected:
+            path = audio_part(track["id"].split(":", 1)[1])
             inputs.append(path)
             transferred += path.stat().st_size
         tracks = [(f"{i}:a:0", track) for i, track in enumerate(selected, 1)]
@@ -123,8 +160,7 @@ def _download_video(source, stage, options, guard, progress):
         str(stage / "result.txt"),
         "--progress-template",
         "download:FLOW:%(progress)j",
-        "--format",
-        video_format(options),
+        *video_format_args(options),
     ]
     if options.get("audio_only"):
         args += ["--extract-audio", "--audio-format", options.get("audio_format", "m4a")]

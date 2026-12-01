@@ -134,7 +134,10 @@ def mux(stage, media, inputs, tracks, container, guard, progress):
     if container == "mkv":
         args += ["-map", "0:t?"]
     for i, (stream, track) in enumerate(tracks):
-        args += ["-map", stream, f"-disposition:a:{i}", "default" if i == 0 else "0"]
+        args += ["-map", stream]
+        if track is None:
+            continue
+        args += [f"-disposition:a:{i}", "default" if i == 0 else "0"]
         if track["language"]:
             iso = next((code for code, short in LANGUAGES.items() if short == track["language"]), track["language"])
             args += [f"-metadata:s:a:{i}", "language=" + iso]

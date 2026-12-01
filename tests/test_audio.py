@@ -70,3 +70,30 @@ def test_youtube_dash_and_hls_renditions_of_same_language_are_listed_once():
          "format_note": "British English"},
     ]})
     assert {row["id"] for row in rows} == {"format:251-1", "format:hls-2"}
+
+
+def test_best_picture_can_keep_audio_from_a_lower_combined_format(tmp_path, monkeypatch):
+    from flow import engines
+
+    picture = {"format_id": "16k", "height": 8640, "vcodec": "av1", "acodec": "none"}
+    donor = {"format_id": "4k", "height": 2160, "vcodec": "hevc", "acodec": "aac"}
+    monkeypatch.setattr("flow.catalog.video_details", lambda *a, **kw: {**picture, "formats": [donor, picture]})
+    monkeypatch.setattr("flow.audio.streams", lambda *a, **kw: [{"index": 0}])
+    formats = []
+
+    def download(source, stage, options, guard, progress):
+        formats.append(options["format_id"])
+        stage.mkdir()
+        result = stage / "media.mkv"
+        result.write_bytes(b"fixture")
+        return result
+
+    def mux(stage, media, inputs, tracks, container, guard, progress):
+        assert media.parent.name == "picture"
+        assert len(inputs) == 1 and tracks == [("1:a:0", None)]
+        return media
+
+    monkeypatch.setattr(engines, "_download_media_part", download)
+    monkeypatch.setattr("flow.audio.mux", mux)
+    engines.video("https://example.test/video", tmp_path, {"quality": "best"}, lambda: None, lambda *a: None)
+    assert formats == ["bv*", format_selector("4k")]

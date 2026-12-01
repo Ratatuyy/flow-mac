@@ -29,6 +29,26 @@ def selected_size(data, duration=None):
     return approximate, True
 
 
+def picture_resolution(data):
+    if data.get("vcodec") == "none" or data.get("has_drm") or data.get("protocol") == "mhtml":
+        return None
+    width, height = positive(data.get("width")), positive(data.get("height"))
+    return (width, height) if width or height else None
+
+
+def resolution_rank(dimensions):
+    width, height = dimensions
+    return min(width, height) if width and height else width or height
+
+
+def resolution_label(dimensions):
+    width, height = dimensions
+    short_edge = resolution_rank(dimensions)
+    label = f"{width}×{height}" if width and height else f"{short_edge}p"
+    name = {2160: "4K", 4320: "8K", 8640: "16K"}.get(short_edge)
+    return f"{label} ({name})" if name else label
+
+
 def size_label(info):
     if not info:
         return "Уточняется…"

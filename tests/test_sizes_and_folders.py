@@ -44,6 +44,29 @@ def test_estimate_uses_same_format_as_download_and_does_not_save_media(monkeypat
     assert "--skip-download" in args and "--no-playlist" in args
 
 
+def test_best_quality_prioritizes_resolution_and_preview_excludes_storyboards(monkeypatch):
+    from flow import catalog
+    from flow.engines import video_format_args
+    from flow.sizes import resolution_label
+
+    picture = {"width": 15360, "height": 8640, "vcodec": "av1", "acodec": "none", "filesize": 1600}
+    sound = {"vcodec": "none", "acodec": "opus", "filesize": 20}
+    monkeypatch.setattr(catalog, "tool", lambda name: name)
+
+    def details(args, **kwargs):
+        assert args[args.index("--format"):args.index("--format") + 5] == video_format_args({"quality": "best"})
+        assert args[args.index("--format-sort") + 1] == "res"
+        return {"requested_formats": [picture, sound], "formats": [
+            picture, sound, {"width": 32000, "height": 18000, "protocol": "mhtml"},
+            {**picture, "width": 32000, "height": 18000, "has_drm": True},
+        ]}
+
+    monkeypatch.setattr(catalog, "json_run", details)
+    info = catalog.size_details({"webpage_url": "https://example.test/video"}, {"quality": "best"})
+    assert info["bytes"] == 1620
+    assert resolution_label(info["resolution"]) == "15360×8640 (16K)"
+
+
 def test_video_progress_accumulates_separate_audio_and_video(tmp_path, monkeypatch):
     from flow import engines
 
@@ -57,6 +80,7 @@ def test_video_progress_accumulates_separate_audio_and_video(tmp_path, monkeypat
         (stage / "own.mkv").write_bytes(b"own fixture")
 
     monkeypatch.setattr(engines, "tool", lambda name: name)
+    monkeypatch.setattr("flow.catalog.video_details", lambda *a, **kw: {})
     monkeypatch.setattr(engines, "monitored", downloader)
     monkeypatch.setattr(engines.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "{}", ""))
     engines.video(
@@ -241,6 +265,9 @@ async def test_preview_refresh_keeps_visible_rows_and_manual_selection(tmp_path,
     monkeypatch.setattr("flow.ui.remotes", lambda: [])
     gate = threading.Event()
     items = [{"id": str(i), "title": f"Own {i}", "webpage_url": f"https://example.test/{i}"} for i in range(2)]
+    monkeypatch.setattr("flow.ui.size_details", lambda item, *a, **kw: {
+        "bytes": 1000, "resolution": (7680, 4320) if item["id"] == "0" else (1920, 1080),
+    })
 
     def analyze(source, **kwargs):
         gate.wait(2)
@@ -268,6 +295,8 @@ async def test_preview_refresh_keeps_visible_rows_and_manual_selection(tmp_path,
         await pilot.pause(0.3)
         assert [r["selected"] for r in app.results] == [False, True]
         assert app.query_one("#analysis", DataTable).row_count == 2
+        summary = str(app.query_one("#size-summary", Static).render())
+        assert "Максимум у источника: 7680×4320 (8K)" in summary
 
 
 @pytest.mark.parametrize("root", ["gdrive:Library", "/tmp/own-library"])
