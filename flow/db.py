@@ -152,7 +152,7 @@ class Database:
     def jobs(self, history=False):
         with self.connect() as c:
             q = "SELECT * FROM jobs" + (" WHERE state IN ('done','cancelled')" if history else "")
-            rows = c.execute(q + " ORDER BY priority DESC, created").fetchall()
+            rows = c.execute(q).fetchall()
         from .variant_jobs import ordered
         return ordered([self.decode(r) for r in rows])
 
@@ -160,6 +160,11 @@ class Database:
         with self.connect() as c:
             r = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
         return self.decode(r)
+
+    def job_control(self, jid):
+        with self.connect() as c:
+            row = c.execute("SELECT control FROM jobs WHERE id=?", (jid,)).fetchone()
+        return row[0] if row is not None else None
 
     def job_events(self, ids):
         result = {jid: [] for jid in ids}

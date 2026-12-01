@@ -53,8 +53,7 @@ class Executor:
         self.source_checked_at = 0
 
     def guard(self):
-        current = self.db.get(self.job["id"])
-        if STOP.is_set() or not current or current["control"] in ("pause", "cancel"):
+        if STOP.is_set() or self.db.job_control(self.job["id"]) in (None, "pause", "cancel"):
             raise Interrupted("Остановлено")
         # A full staging area must stop new downloads, not prevent draining an
         # already downloaded file to the cloud (including after a retry).
@@ -124,6 +123,14 @@ class Executor:
             prior.get("upload_resume_supported") and prior.get("upload_dest") == dest) else 0
         self.state("uploading" if remote(dest) else "processing", bytes_total=total,
                    bytes_done=offset + confirmed, progress=(offset + confirmed) / total if total else 0)
+        def local_step(step):
+            self.db.update_meta(self.job["id"], local_copy_step=step)
+            if step == "checking_partial":
+                self.db.update(self.job["id"], speed=0, eta=0)
+            else:
+                self.state("processing", bytes_total=total, bytes_done=offset,
+                           progress=offset / total if total else 0)
+
         def publication_guard():
             self.guard()
             if not remote(dest):
@@ -141,7 +148,10 @@ class Executor:
             self.options.get("rate_limit", ""),
             identity if identity is not None else self.options.get("volume"),
             on_verify=lambda: self.state("verifying"),
+            on_local_step=None if remote(dest) else local_step,
         )
+        if not remote(dest):
+            self.db.update_meta(self.job["id"], local_copy_step="")
         self.db.record(meta, dest, path.stat().st_size, hs)
         from .variants import VIDEO_SUFFIXES
         if path.suffix.lower() in VIDEO_SUFFIXES:
@@ -350,6 +360,8 @@ class Executor:
             self.db.record(meta, final, size, hs)
             self.db.update(self.job["id"], output=final)
         else:
+            if self.job["meta"].get("local_copy_step"):
+                self.db.update_meta(self.job["id"], local_copy_step="")
             self.state("downloading")
             self.writing_stage = True
             if kind == "video":

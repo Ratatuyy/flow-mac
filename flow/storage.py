@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import time
 from pathlib import Path
 from .config import tool
 from .process import json_run, run, monitored
@@ -11,24 +13,33 @@ class VerificationError(FlowError):
     """Confirmed mismatch, distinct from an unavailable verification service."""
 
 
-def publish_exclusive_copy(partial, target, guard, identity=None):
+def publish_exclusive_copy(partial, target, guard, identity=None, *, expected=None, progress=None, on_verify=None):
     """exFAT may reject RENAME_EXCL and hardlinks. O_EXCL still prevents replacement."""
-    from .safety import hashes
-
+    expected = expected or hashes(partial, guard=guard)
+    size = partial.stat().st_size
     try:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         raise FlowError("Файл назначения появился во время передачи; он не перезаписан") from None
     owned = os.fstat(fd)
     try:
+        copied, started = 0, time.monotonic()
         with os.fdopen(fd, "wb") as out, partial.open("rb") as source:
             for block in iter(lambda: source.read(1024**2), b""):
                 guard()
                 require_volume(str(target), identity)
                 out.write(block)
+                copied += len(block)
+                if progress:
+                    progress(copy_stats(copied, size, copied / max(.001, time.monotonic() - started)))
             out.flush()
             os.fsync(out.fileno())
-        if hashes(target) != hashes(partial):
+        guard()
+        if on_verify:
+            on_verify()
+        current = target.lstat()
+        if ((current.st_dev, current.st_ino, current.st_size) != (owned.st_dev, owned.st_ino, size)
+                or hashes(target, guard=guard) != expected):
             raise VerificationError("Проверка записи на внешний диск не пройдена. Исходные данные сохранены.")
     except BaseException:
         try:
@@ -39,6 +50,10 @@ def publish_exclusive_copy(partial, target, guard, identity=None):
             pass
         raise
     partial.unlink()
+
+
+def copy_stats(done, size, speed=0):
+    return json.dumps({"stats": {"bytes": done, "totalBytes": size, "speed": speed}})
 
 
 def remotes() -> list[str]:
@@ -166,7 +181,8 @@ def clone_local(source, target):
     return function(os.fsencode(source), os.fsencode(target), 0) == 0
 
 
-def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None):
+def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None,
+             on_local_step=None):
     if remote(dest):
         import hashlib
         from .config import HOME
@@ -176,10 +192,13 @@ def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None
         key = hashlib.sha256(dest.encode()).hexdigest()
         with Lock(folder / key, "Другой файл уже отправляется в это назначение; выберите другое имя или дождитесь завершения"):
             return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify)
-    return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify)
+    return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify, on_local_step=on_local_step)
 
 
-def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None):
+def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None,
+              on_local_step=None):
+    if on_local_step:
+        on_local_step("checking_source")
     expected = hashes(path, guard=guard)
     guard()
     existing = stat_file(dest)
@@ -208,7 +227,6 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
             forget(key)
             return expected
         if progress:
-            import json
             progress(json.dumps({"upload_resume_supported": False}))
         args = [
             tool("rclone"),
@@ -248,6 +266,8 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
             raise FlowError("Небезопасный временный файл назначения")
         cloned = clone_local(path, partial)
         offset = path.stat().st_size if cloned else 0
+        if on_local_step:
+            on_local_step("copying")
         if partial.exists() and not cloned:
             if not partial.is_file():
                 raise FlowError("Небезопасный временный файл назначения")
@@ -259,11 +279,10 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
                             offset = 0
                             break
                         offset += len(block)
-        import json, time
         copied, started = offset, time.monotonic()
         size = path.stat().st_size
         if progress:
-            progress(json.dumps({"stats": {"bytes": copied, "totalBytes": size, "speed": 0}}))
+            progress(copy_stats(copied, size))
         with path.open("rb") as src, partial.open("ab" if offset else "wb") as out:
             src.seek(offset)
             for block in iter(lambda: src.read(1024**2), b""):
@@ -272,13 +291,20 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
                 out.write(block)
                 copied += len(block)
                 if progress:
-                    progress(json.dumps({"stats": {"bytes": copied, "totalBytes": size,
-                        "speed": (copied - offset) / max(.001, time.monotonic() - started)}}))
+                    progress(copy_stats(copied, size, (copied - offset) / max(.001, time.monotonic() - started)))
             out.flush()
             os.fsync(out.fileno())
-        if not cloned and hashes(partial) != expected:
-            raise FlowError("Проверка локального временного файла не пройдена")
-        publish_local(partial, target, guard, identity)
+        if not cloned:
+            if on_local_step:
+                on_local_step("checking_partial")
+            if hashes(partial, guard=guard) != expected:
+                raise FlowError("Проверка локального временного файла не пройдена")
+        def final_copy():
+            if on_local_step:
+                on_local_step("final_copy")
+        if publish_local(partial, target, guard, identity, expected=expected, progress=progress,
+                         on_copy=final_copy, on_verify=on_verify):
+            return expected  # The exclusive fallback already verified its final file.
     guard()
     if on_verify:
         on_verify()
@@ -286,8 +312,9 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
     return expected
 
 
-def publish_local(partial, target, guard, identity=None):
-    """Publish a verified local partial without replacing any existing file."""
+def publish_local(partial, target, guard, identity=None, *, expected=None, progress=None,
+                  on_copy=None, on_verify=None):
+    """Publish without replacing an existing file. Return whether the result was verified here."""
     guard()
     require_volume(str(target), identity)
     import sys
@@ -305,7 +332,11 @@ def publish_local(partial, target, guard, identity=None):
             if code == errno.EEXIST:
                 raise FlowError("Файл назначения появился во время передачи; он не перезаписан")
             if code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
-                publish_exclusive_copy(partial, target, guard, identity)
+                if on_copy:
+                    on_copy()
+                publish_exclusive_copy(partial, target, guard, identity, expected=expected,
+                                       progress=progress, on_verify=on_verify)
+                return True
             else:
                 raise OSError(code, os.strerror(code), str(target))
     else:
@@ -314,6 +345,7 @@ def publish_local(partial, target, guard, identity=None):
         except FileExistsError:
             raise FlowError('Файл назначения появился во время передачи; он не перезаписан') from None
         partial.unlink()
+    return False
 
 
 def remove_original(path: Path, expected: dict, original_stat: tuple):

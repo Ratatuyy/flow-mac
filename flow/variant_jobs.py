@@ -244,8 +244,13 @@ def status(job, by_id):
             return 'Ждёт исходник'
         if parent['state'] not in ('done', 'seeding') and not job['run_requested']:
             return 'После оригинала'
-    if profile_key(job) and job['state'] == 'processing' and job['meta'].get('variant_step') == 'encode':
-        return 'Сжимается'
+    if job['state'] == 'processing':
+        if profile_key(job) and job['meta'].get('variant_step') == 'encode':
+            return 'Сжимается'
+        local_status = {'checking_source': 'Проверка исходника', 'copying': 'Копируется',
+                        'checking_partial': 'Проверка копии', 'final_copy': 'Запись на диск'}
+        if label := local_status.get(job['meta'].get('local_copy_step')):
+            return label
     from .db import STATES
     return STATES[job['state']]
 

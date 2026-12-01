@@ -123,6 +123,8 @@ def test_cookie_original_never_modified(tmp_path):
 
 
 def test_external_fallback_no_overwrite_and_interrupted_copy(tmp_path):
+    import json
+
     from flow.storage import publish_exclusive_copy
     from flow.safety import Interrupted
 
@@ -141,8 +143,12 @@ def test_external_fallback_no_overwrite_and_interrupted_copy(tmp_path):
     with pytest.raises(Interrupted):
         publish_exclusive_copy(partial, target, stop)
     assert partial.read_bytes() == b"own payload" and not target.exists()
-    publish_exclusive_copy(partial, target, lambda: None)
+    events = []
+    publish_exclusive_copy(partial, target, lambda: None, progress=lambda line: events.append(json.loads(line)["stats"]),
+                           on_verify=lambda: events.append("verify"))
     assert target.read_bytes() == b"own payload" and not partial.exists()
+    assert events[0]["bytes"] == events[0]["totalBytes"] == len(b"own payload")
+    assert events[1:] == ["verify"]
 
 
 def test_folder_copy_to_drive_keeps_root_empty_dirs_and_total_progress(tmp_path, monkeypatch):
