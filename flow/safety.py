@@ -138,8 +138,9 @@ def space_guard(stage: Path, reserve: float, limit: float, expected=0) -> None:
         raise WaitSpace("Достигнут лимит временной рабочей области Flow")
 
 
-def hashes(path: Path, *, guard=None) -> dict:
-    result = {n: hashlib.new(n) for n in ("md5", "sha1", "sha256")}
+def hashes(path: Path, *, guard=None, algorithms=("md5", "sha1", "sha256"), progress=None) -> dict:
+    result = {name: hashlib.new(name) for name in algorithms}
+    checked = 0
     with path.open("rb") as f:
         while True:
             if guard:
@@ -149,6 +150,9 @@ def hashes(path: Path, *, guard=None) -> dict:
                 break
             for h in result.values():
                 h.update(block)
+            if progress:
+                checked += len(block)
+                progress(checked)
     return {n: h.hexdigest() for n, h in result.items()}
 
 

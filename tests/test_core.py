@@ -151,6 +151,28 @@ def test_external_fallback_no_overwrite_and_interrupted_copy(tmp_path):
     assert events[1:] == ["verify"]
 
 
+def test_external_copy_accepts_inode_assigned_to_its_open_file(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from flow.storage import publish_exclusive_copy
+
+    partial = tmp_path / "own.part"
+    target = tmp_path / "result"
+    partial.write_bytes(b"own payload")
+    fstat = os.fstat
+
+    def provisional_inode(fd):
+        current = fstat(fd)
+        if current.st_size == 0:
+            return SimpleNamespace(st_dev=current.st_dev, st_ino=-1, st_size=0)
+        return current
+
+    monkeypatch.setattr(os, "fstat", provisional_inode)
+    publish_exclusive_copy(partial, target, lambda: None)
+    assert target.read_bytes() == b"own payload" and not partial.exists()
+
+
 def test_folder_copy_to_drive_keeps_root_empty_dirs_and_total_progress(tmp_path, monkeypatch):
     import json
     from flow import worker

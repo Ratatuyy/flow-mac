@@ -131,16 +131,14 @@ class WatchDownload(ModalScreen):
         from .db import Database
         from .cloud_download import enqueue
         from .safety import require_volume
-        from textual.widgets import TabbedContent
         try:
             require_volume(self.folder, self.volume)
             db = Database()
-            _, created = enqueue(db, self.source, self.entry, self.folder)
+            jid, created = enqueue(db, self.source, self.entry, self.folder)
             db.set_setting('watch_download_folder', self.folder)
             self.dismiss()
             self.app.start_worker()
-            self.app.query_one('#tabs', TabbedContent).active = 'queue'
-            self.app.refresh_queue()
+            self.app.show_queue(jid)
             self.app.notify('Скачивание добавлено в очередь' if created else 'Файл уже в очереди')
         except Exception as error:
             self.app.notify(str(error), severity='error')

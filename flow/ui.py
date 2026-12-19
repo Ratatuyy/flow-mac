@@ -1082,6 +1082,17 @@ class FlowApp(App):
         self.refresh_queue()
         self.storage_refresh()
 
+    def show_queue(self, job_id=None):
+        self.query_one("#tabs", TabbedContent).active = "queue"
+        self.refresh_queue()
+        if job_id:
+            def reveal():
+                table = self.query_one("#jobs", DataTable)
+                if any(key.value == job_id for key in table.rows):
+                    table.move_cursor(row=table.get_row_index(job_id), scroll=True)
+
+            self.call_after_refresh(reveal)
+
     def action_theme_switch(self):
         self.theme = "flow-light" if self.theme == "flow-dark" else "flow-dark"
         save_config({"theme": self.theme})
@@ -1725,27 +1736,25 @@ class FlowApp(App):
 
     @work(thread=True, exclusive=True, group="cloud-enqueue")
     def enqueue_cloud(self, source, info, folder, options):
-        from .cloud_download import enqueue, folder_contents
+        from .cloud_download import enqueue
 
         try:
-            contents = folder_contents(source) if info["IsDir"] else None
             db = Database()
-            _, created = enqueue(db, source, info, folder, contents=contents, variants=options)
+            jid, created = enqueue(db, source, info, folder, variants=options)
             db.set_setting("watch_download_folder", folder)
         except Exception as error:
-            self.app.call_from_thread(self.cloud_finished, None, str(error))
+            self.app.call_from_thread(self.cloud_finished, None, False, str(error))
         else:
-            self.app.call_from_thread(self.cloud_finished, created, "")
+            self.app.call_from_thread(self.cloud_finished, jid, created, "")
 
-    def cloud_finished(self, created, error):
+    def cloud_finished(self, jid, created, error):
         self.cloud_adding = False
         self.refresh_source_ui()
         if error:
             self.notify(error, severity="error", timeout=10)
             return
         self.start_worker()
-        self.query_one("#tabs", TabbedContent).active = "queue"
-        self.refresh_queue()
+        self.show_queue(jid)
         self.notify("Скачивание добавлено в очередь" if created else "Источник уже в очереди")
 
     def destination_chosen(self, choice):
@@ -2440,6 +2449,7 @@ class FlowApp(App):
                 if j["state"] not in ("done", "cancelled", "error")
             }
             added = 0
+            first_added = None
             for r in selected:
                 item = r["item"]
                 options = opts.copy()
@@ -2476,7 +2486,7 @@ class FlowApp(App):
                     if source in self.audio_selections and not options["format_id"] and not options["audio_only"]:
                         options["audio_tracks"] = self.audio_selections[source]
                     output_name(item, options)
-                db.add(
+                jid = db.add(
                     r["kind"],
                     source,
                     item.get("title", source),
@@ -2485,12 +2495,12 @@ class FlowApp(App):
                     item,
                     groups[r["group"]] if len(selected) > 1 else None,
                 )
+                first_added = first_added or jid
                 added += 1
                 active.add((r["kind"], source, target))
             save_config({"destination": dest, "movie_folders": opts["movie_folders"]})
             self.start_worker()
-            self.query_one("#tabs", TabbedContent).active = "queue"
-            self.refresh_queue()
+            self.show_queue(first_added)
             self.size_cancel.set()
             self.results = []
             for key in ("series", "season", "episode", "filename"):

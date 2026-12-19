@@ -147,17 +147,22 @@ async def test_destination_picker_works_without_clouds(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("folder_source", [False, True])
 async def test_add_from_google_drive_uses_native_destination_and_normal_queue(monkeypatch, tmp_path, folder_source):
-    from textual.widgets import Button, Checkbox, ListView, Select
-    from flow.config import save_config
+    from textual.widgets import Button, Checkbox, DataTable, ListView, Select
+    from flow.config import config, save_config
     from flow.db import Database
 
     save_config({"watch_root": "cloud:Watch"})
     directory = {"Name": "Collection", "IsDir": True, "Size": -1}
     video = {"Name": "Video.mp4", "Path": "Video.mp4", "IsDir": False, "Size": 123}
     monkeypatch.setattr("flow.cloud_picker.listing", lambda path: [directory] if path == "cloud:" else [video])
-    monkeypatch.setattr("flow.cloud_download.stat_file", lambda path: directory)
-    monkeypatch.setattr("flow.cloud_download.listing", lambda path, recursive: [video])
+    def unexpected_listing(*args, **kwargs):
+        pytest.fail("Listing the cloud contents must not block adding a job")
+
+    monkeypatch.setattr("flow.cloud_download.listing", unexpected_listing)
     monkeypatch.setattr("flow.ui.choose_folder", lambda initial: str(tmp_path))
+    db = Database()
+    active_id = db.add("direct", "https://example.test/active", "Active", str(tmp_path), config())
+    db.update(active_id, state="downloading")
     app = FlowApp()
     async with app.run_test(size=(80, 24)) as pilot:
         app.query_one("#source-kind", Select).value = "cloud"
@@ -189,13 +194,18 @@ async def test_add_from_google_drive_uses_native_destination_and_normal_queue(mo
         assert app.cloud_destination == str(tmp_path)
         app.query_one("#enqueue", Button).press()
         await pilot.pause(.3)
-        job, version = Database().jobs()
+        active, job, version = db.jobs()
+        assert active["id"] == active_id and active["state"] == "downloading"
+        assert job["state"] == "queued" and db.claim_next() is None
         assert version["options"]["variant_profile"] == "fhd"
         assert job["source"] == ("cloud:Collection" if folder_source else "cloud:Collection/Video.mp4")
         assert job["kind"] == "cloud" and job["dest"] == str(tmp_path)
-        assert job["bytes_total"] == 123
-        assert ("cloud_contents" in job["meta"]) == folder_source
+        assert job["bytes_total"] == (0 if folder_source else 123)
+        assert job["meta"].get("cloud_folder", False) == folder_source
+        assert "cloud_contents" not in job["meta"]
         assert app.query_one("#tabs", TabbedContent).active == "queue"
+        table = app.query_one("#jobs", DataTable)
+        assert table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value == job["id"]
 
 
 async def test_cloud_source_finder_uses_verified_remote_and_falls_back(tmp_path, monkeypatch):

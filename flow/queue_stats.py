@@ -26,7 +26,8 @@ def transfer_eta(job, now=None):
     """Current transfer only; heartbeat messages may omit the engine's ETA."""
     now = time.time() if now is None else now
     local_copy = job['state'] == 'processing' and job.get('meta', {}).get('local_copy_step') in ('copying', 'final_copy')
-    if not (job['state'] in ('uploading', 'downloading') or local_copy) or not 0 <= now - job.get('progress_at', 0) < 8:
+    cloud_check = job.get('kind') == 'cloud' and job['state'] == 'verifying'
+    if not (job['state'] in ('uploading', 'downloading') or local_copy or cloud_check) or not 0 <= now - job.get('progress_at', 0) < 8:
         return None
     known = positive(job.get('eta'))
     if known:

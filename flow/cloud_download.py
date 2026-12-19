@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .config import GIB, HOME
-from .safety import FlowError, Lock, filename, join, remote, require_volume, safe_relative, volume_identity
+from .safety import FlowError, Lock, WaitDisk, filename, hashes, join, remote, require_volume, safe_relative, volume_identity
 from .storage import listing, publish_local, stat_file, transfer
 from .variants import VIDEO_SUFFIXES, selection
 from .watch_cache import WatchCache, identity
@@ -19,15 +19,6 @@ def download_name(name):
     raw_suffix = Path(name).suffix
     suffix = '.' + filename(raw_suffix.lstrip('.'))[:15] if raw_suffix else ''
     return filename(Path(name).stem)[:160 - len(suffix)] + suffix if suffix else filename(name)
-
-
-def digest(path, guard):
-    result = hashlib.md5()
-    with path.open('rb') as file:
-        while block := file.read(4 * 1024**2):
-            guard()
-            result.update(block)
-    return result.hexdigest()
 
 
 def cloud_identity(info):
@@ -64,16 +55,17 @@ def enqueue(db, source, info, folder, *, contents=None, variants=None):
     volume = volume_identity(folder)
     if not Path(folder).is_absolute() or not Path(folder).is_dir():
         raise FlowError('Выберите существующую локальную папку')
-    name = filename(info['Name']) if contents is not None else download_name(info['Name'])
+    is_folder = contents is not None or info.get('IsDir', False)
+    name = filename(info['Name']) if is_folder else download_name(info['Name'])
     size = (sum(item['identity']['Size'] for item in contents if not item['directory'])
-            if contents is not None else info.get('Size', 0))
+            if contents is not None else 0 if is_folder else info.get('Size', 0))
     if size < 0:
         raise FlowError('Сначала экспортируйте этот файл из Google Диска')
     options = {'name': name, 'volume': volume, 'expected_bytes': size, 'mode': 'safe',
                'video_variants': None, 'split_variants': False, 'delete_original': False,
                'auto_cleanup': True, 'movie_folders': False, 'audio_only': False}
     candidate = variants or {}
-    contains_video = Path(name).suffix.lower() in VIDEO_SUFFIXES if contents is None else any(
+    contains_video = (is_folder or Path(name).suffix.lower() in VIDEO_SUFFIXES) if contents is None else any(
         not item['directory'] and Path(item['path']).suffix.lower() in VIDEO_SUFFIXES for item in contents
     )
     if contains_video and (plan := selection(candidate)):
@@ -85,6 +77,8 @@ def enqueue(db, source, info, folder, *, contents=None, variants=None):
             '_size': {'bytes': size, 'approximate': False}}
     if contents is not None:
         meta['cloud_contents'] = contents
+    elif is_folder:
+        meta['cloud_folder'] = True
     existing = next((j for j in db.jobs() if j['kind'] == 'cloud' and j['source'] == source
                      and j['dest'] == folder and j['options'].get('name') == name
                      and j['state'] not in ('done', 'cancelled', 'error')), None)
@@ -111,6 +105,12 @@ def download(ex):
     if not folder.is_dir():
         raise FlowError('Выбранная папка больше недоступна')
     contents = meta.get('cloud_contents')
+    if contents is None and meta.get('cloud_folder'):
+        contents = folder_contents(source)
+        ex.guard()
+        size = sum(item['identity']['Size'] for item in contents if not item['directory'])
+        ex.db.update_meta(job['id'], cloud_contents=contents, _size={'bytes': size, 'approximate': False})
+        ex.db.update(job['id'], bytes_total=size, bytes_approx=0)
     name = ex.options.get('name') or job['title']
     target = folder / (filename(name) if contents is not None else download_name(name))
     plan = selection(ex.options)
@@ -188,6 +188,23 @@ def download_volume(ex, target):
     return None if ex.writing_stage and target.is_relative_to(ex.stage) else ex.options.get('volume')
 
 
+def phase_progress(ex, phase, size, offset, total, initial=0):
+    ex.state(phase, bytes_done=offset + initial, bytes_total=total, progress=(offset + initial) / max(1, total))
+    previous, sampled = initial, time.monotonic()
+
+    def report(amount):
+        nonlocal previous, sampled
+        now = time.monotonic()
+        if now - sampled < .5 and amount < size:
+            return
+        speed = max(0, amount - previous) / max(now - sampled, .001)
+        ex.progress((offset + amount) / max(1, total), speed, (size - amount) / speed if speed else 0,
+                    downloaded=offset + amount, total=total)
+        previous, sampled = amount, now
+
+    return report
+
+
 def download_file(ex, source, info, target, offset, total):
     size = info['Size']
     expected = {k.lower(): v for k, v in (info.get('Hashes') or {}).items()}.get('md5')
@@ -202,7 +219,10 @@ def download_file(ex, source, info, target, offset, total):
         if target.is_symlink():
             raise FlowError('В назначении находится символическая ссылка; выберите другую папку')
         if target.exists():
-            if not target.is_file() or not expected or target.stat().st_size != size or digest(target, ex.guard) != expected:
+            if not target.is_file() or not expected or target.stat().st_size != size:
+                raise FlowError(f'В назначении уже есть другой файл: {target.name}. Перезапись запрещена.')
+            progress = phase_progress(ex, 'verifying', size, offset, total)
+            if hashes(target, guard=ex.guard, algorithms=('md5',), progress=progress)['md5'] != expected:
                 raise FlowError(f'В назначении уже есть другой файл: {target.name}. Перезапись запрещена.')
             return {'md5': expected}
         if not size:
@@ -231,15 +251,20 @@ def download_file(ex, source, info, target, offset, total):
 
 
 def receive(ex, source, info, target, offset, total):
+    import errno
+
     from .drive_stream import drive_ranges
+
+    size = info['Size']
     root = target.parent / ('.flow-download-' + ex.job['id'])
-    manager = WatchCache(root, limit=max(1, info['Size']), reserve=int(float(ex.cfg['min_free_gib']) * GIB))
+    volume = download_volume(ex, target)
+    manager = WatchCache(root, limit=size, reserve=int(float(ex.cfg['min_free_gib']) * GIB))
     prior = manager.status(source, info)['received']
-    ex.state('downloading', bytes_done=offset + prior, bytes_total=total, progress=(offset + prior) / total)
+
+    phase = 'downloading'
+    report = phase_progress(ex, phase, size, offset, total, prior)
     try:
         manager.prepare(source, info, lambda: drive_ranges(source, info))
-        previous, sampled = prior, time.monotonic()
-        verifying = False
         while True:
             ex.guard()
             status = manager.status(source, info)
@@ -247,31 +272,37 @@ def receive(ex, source, info, target, offset, total):
                 message = status.get('error', 'Не удалось скачать файл. Полученные части сохранены.')
                 if status.get('error_kind') in ('ReadTimeout', 'ConnectTimeout', 'ConnectError', 'ConnectionError', 'TimeoutError', 'ReadError', 'RemoteProtocolError', 'PoolTimeout') or 'Google Drive не отвечает' in message:
                     raise ConnectionError(message)
+                if status.get('error_errno') in (errno.ENXIO, errno.ENODEV, errno.ENOTCONN):
+                    raise WaitDisk('Накопитель отключился. Подключите его снова; сохранённые части останутся на нём.')
                 raise FlowError(message)
             if status['state'] == 'ready':
                 break
             if status['state'] in ('paused', 'none'):
                 raise FlowError('Не удалось подтвердить временный файл на накопителе. Полученные части сохранены.')
-            if status['state'] == 'verifying':
-                if not verifying:
-                    ex.state('verifying', bytes_done=offset + info['Size'], bytes_total=total,
-                             progress=(offset + info['Size']) / total)
-                    verifying = True
-            else:
-                now = time.monotonic()
-                if now - sampled >= .5:
-                    done = max(previous, status['received'])
-                    speed = (done - previous) / (now - sampled)
-                    ex.progress((offset + done) / total, speed, (total - offset - done) / speed if speed else 0,
-                                downloaded=offset + done, total=total)
-                    previous, sampled = done, now
+            if status['state'] == 'verifying' and phase != 'verifying':
+                phase = 'verifying'
+                report = phase_progress(ex, phase, size, offset, total)
+            report(status.get('verified', 0) if phase == 'verifying' else status['received'])
             time.sleep(.1)
         ex.guard()
         part = manager.ready(source, info)
         state = manager.saved(identity(source, info))
-        ex.state('verifying', bytes_done=offset + info['Size'], bytes_total=total,
-                             progress=(offset + info['Size']) / total)
-        publish_local(part, target, ex.guard, download_volume(ex, target))
+        if not part or not state.get('md5'):
+            raise FlowError('Проверенный временный файл изменился. Полученные части сохранены.')
+
+        def copying():
+            nonlocal report
+            ex.db.update_meta(ex.job['id'], local_copy_step='final_copy')
+            report = phase_progress(ex, 'processing', size, offset, total)
+
+        def checking():
+            nonlocal report
+            ex.db.update_meta(ex.job['id'], local_copy_step='')
+            report = phase_progress(ex, 'verifying', size, offset, total)
+
+        publish_local(part, target, ex.guard, volume, expected={'md5': state['md5']},
+                      progress=lambda line: report(json.loads(line)['stats']['bytes']),
+                      on_copy=copying, on_verify=checking, verify_progress=lambda done: report(done))
         # Only this job's verified partial directory; never the shared playback cache.
         shutil.rmtree(root / identity(source, info))
         try:
@@ -279,5 +310,9 @@ def receive(ex, source, info, target, offset, total):
         except OSError:
             pass
         return {'md5': state['md5']}
+    except OSError as error:
+        if error.errno in (errno.ENXIO, errno.ENODEV, errno.ENOTCONN):
+            raise WaitDisk('Накопитель отключился. Подключите его снова; сохранённые части останутся на нём.') from error
+        raise
     finally:
         manager.close()

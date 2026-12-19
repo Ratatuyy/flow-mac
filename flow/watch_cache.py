@@ -231,13 +231,14 @@ class WatchCache:
             # SMB can finalize the write timestamp only when the write handle closes.
             written, fd = fd, None
             os.close(written)
-            job['state'] = 'verifying'
+            job.update(state='verifying', verified=0)
             digest = hashlib.md5()
             with target.open('rb') as media:
                 while block := media.read(4 * 1024**2):
                     if job['stop'].is_set():
                         raise FlowError('Подготовка приостановлена')
                     digest.update(block)
+                    job['verified'] += len(block)
             if digest.hexdigest() != expected:
                 state['done'] = []
                 self.save(folder, state)
@@ -247,6 +248,7 @@ class WatchCache:
             job.update(state='ready', received=info['Size'], speed=0, eta=0)
         except Exception as error:
             job.update(state='paused' if job['stop'].is_set() else 'error', error_kind=type(error).__name__,
+                       error_errno=getattr(error, 'errno', None),
                        error=str(error) if isinstance(error, FlowError) else 'Не удалось подготовить видео. Уже проверенные части сохранены.',
                        speed=0, eta=None)
         finally:

@@ -13,7 +13,8 @@ class VerificationError(FlowError):
     """Confirmed mismatch, distinct from an unavailable verification service."""
 
 
-def publish_exclusive_copy(partial, target, guard, identity=None, *, expected=None, progress=None, on_verify=None):
+def publish_exclusive_copy(partial, target, guard, identity=None, *, expected=None, progress=None,
+                           on_verify=None, verify_progress=None):
     """exFAT may reject RENAME_EXCL and hardlinks. O_EXCL still prevents replacement."""
     expected = expected or hashes(partial, guard=guard)
     size = partial.stat().st_size
@@ -25,28 +26,36 @@ def publish_exclusive_copy(partial, target, guard, identity=None, *, expected=No
     try:
         copied, started = 0, time.monotonic()
         with os.fdopen(fd, "wb") as out, partial.open("rb") as source:
-            for block in iter(lambda: source.read(1024**2), b""):
-                guard()
-                require_volume(str(target), identity)
-                out.write(block)
-                copied += len(block)
-                if progress:
-                    progress(copy_stats(copied, size, copied / max(.001, time.monotonic() - started)))
-            out.flush()
-            os.fsync(out.fileno())
+            try:
+                for block in iter(lambda: source.read(1024**2), b""):
+                    guard()
+                    require_volume(str(target), identity)
+                    out.write(block)
+                    copied += len(block)
+                    if progress:
+                        progress(copy_stats(copied, size, copied / max(.001, time.monotonic() - started)))
+                out.flush()
+                os.fsync(out.fileno())
+            finally:
+                # macOS exFAT assigns a different inode once the new file has data.
+                # Capture the updated identity from the handle we opened exclusively.
+                try:
+                    owned = os.fstat(out.fileno())
+                except OSError:
+                    pass
         guard()
         if on_verify:
             on_verify()
         current = target.lstat()
         if ((current.st_dev, current.st_ino, current.st_size) != (owned.st_dev, owned.st_ino, size)
-                or hashes(target, guard=guard) != expected):
+                or hashes(target, guard=guard, algorithms=expected, progress=verify_progress) != expected):
             raise VerificationError("Проверка записи на внешний диск не пройдена. Исходные данные сохранены.")
     except BaseException:
         try:
-            current = target.stat()
+            current = target.lstat()
             if (current.st_dev, current.st_ino) == (owned.st_dev, owned.st_ino):
                 target.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
         raise
     partial.unlink()
@@ -313,7 +322,7 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
 
 
 def publish_local(partial, target, guard, identity=None, *, expected=None, progress=None,
-                  on_copy=None, on_verify=None):
+                  on_copy=None, on_verify=None, verify_progress=None):
     """Publish without replacing an existing file. Return whether the result was verified here."""
     guard()
     require_volume(str(target), identity)
@@ -335,7 +344,7 @@ def publish_local(partial, target, guard, identity=None, *, expected=None, progr
                 if on_copy:
                     on_copy()
                 publish_exclusive_copy(partial, target, guard, identity, expected=expected,
-                                       progress=progress, on_verify=on_verify)
+                                       progress=progress, on_verify=on_verify, verify_progress=verify_progress)
                 return True
             else:
                 raise OSError(code, os.strerror(code), str(target))

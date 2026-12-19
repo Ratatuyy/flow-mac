@@ -163,11 +163,17 @@ def test_folder_download_preserves_tree_with_shared_progress_and_no_overwrite(fi
         return next(row for row in rows if source == root + '/' + row['Path'])
 
     monkeypatch.setattr(d, 'stat_file', stat)
-    monkeypatch.setattr(d, 'listing', lambda path, recursive: rows)
-    contents = d.folder_contents(root)
-    job_id, created = d.enqueue(f.db, root, {'Name': 'Example', 'IsDir': True}, str(f.folder), contents=contents)
+    listings = []
+    def listing(path, recursive):
+        listings.append((path, recursive))
+        return rows
+
+    monkeypatch.setattr(d, 'listing', listing)
+    job_id, created = d.enqueue(f.db, root, {'Name': 'Example', 'IsDir': True}, str(f.folder))
     assert created
+    assert f.db.get(job_id)['state'] == 'queued' and not listings
     perform(f.db.claim())
+    assert listings == [(root, True)]
     target = f.folder / 'Example'
     job = f.db.get(job_id)
     assert job['state'] == 'done', job['error']
@@ -176,7 +182,7 @@ def test_folder_download_preserves_tree_with_shared_progress_and_no_overwrite(fi
     assert (target / 'Extras/Trailer.mp4').read_bytes() == f.data
     assert (target / 'Empty/empty.txt').stat().st_size == 0
     (target / 'Movie.mp4').write_bytes(b'keep me')
-    job_id, _ = d.enqueue(f.db, root, {'Name': 'Example', 'IsDir': True}, str(f.folder), contents=contents)
+    job_id, _ = d.enqueue(f.db, root, {'Name': 'Example', 'IsDir': True}, str(f.folder))
     perform(f.db.claim())
     assert f.db.get(job_id)['state'] == 'error'
     assert (target / 'Movie.mp4').read_bytes() == b'keep me'
