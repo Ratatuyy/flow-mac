@@ -142,7 +142,7 @@ class QuickSetup(ModalScreen):
     def on_mount(self):
         self.show_step()
         self.inspect_tools()
-        self.scan()
+        self.call_after_refresh(self.scan)
         self.query_one("#setup-next").focus()
 
     def on_resize(self, event):
@@ -179,7 +179,8 @@ class QuickSetup(ModalScreen):
         if selected:
             self.busy = True
             self.query_one("#setup-actions").disabled = True
-        self.check_packages(selected)
+        # A fast probe may finish before Textual marks the new screen mounted.
+        self.call_after_refresh(self.check_packages, selected)
 
     @work(thread=True, group="setup-tools")
     def check_packages(self, selected):

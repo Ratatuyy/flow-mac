@@ -141,7 +141,7 @@ class FilePreview(ModalScreen):
             yield Button("Закрыть", id="preview-close", variant="primary")
 
     def on_mount(self):
-        self.measure()
+        self.call_after_refresh(self.measure)
 
     @work(thread=True)
     def measure(self):

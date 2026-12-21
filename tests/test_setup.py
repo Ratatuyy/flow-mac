@@ -1,3 +1,4 @@
+import asyncio
 import json
 import subprocess
 
@@ -14,6 +15,19 @@ from flow.ui import FlowApp
 @pytest.fixture(autouse=True)
 def programs(monkeypatch):
     monkeypatch.setattr(setup_view, "check_tools", lambda: dict.fromkeys(["brew", *setup_view.PACKAGES], "ok"))
+
+
+async def ready_setup(app, pilot):
+    # A pushed screen may already exist while Textual is computing the compact layout.
+    async with asyncio.timeout(5):
+        while True:
+            await pilot.pause(.05)
+            screen = app.screen
+            if not isinstance(screen, setup_view.QuickSetup) or not screen.is_mounted or not screen.tools:
+                continue
+            button = screen.query_one("#setup-next")
+            if button.region.area and screen.region.contains_region(button.region):
+                return screen
 
 
 def test_choose_named_volume_with_spaces_and_skip_disconnected(monkeypatch):
@@ -80,9 +94,7 @@ async def test_first_run_local_then_reopen_and_connect(monkeypatch, tmp_path, si
     monkeypatch.setattr(setup_view, "choose_folder", lambda start: str(tmp_path))
     app = FlowApp()
     async with app.run_test(size=size) as pilot:
-        await pilot.pause(.25)
-        setup = app.screen
-        assert isinstance(setup, setup_view.QuickSetup)
+        setup = await ready_setup(app, pilot)
         assert setup.query_one("#setup-next").region.bottom <= size[1]
         assert await pilot.click("#setup-next")
         await pilot.pause(.15)
@@ -96,10 +108,10 @@ async def test_first_run_local_then_reopen_and_connect(monkeypatch, tmp_path, si
         assert config()["header_volume"] == "/Volumes/Portable"
         assert not setup_view.first_run()
         app.query_one("#setup-open").press()
-        await pilot.pause(.2)
-        await pilot.click("#setup-next")
+        assert await ready_setup(app, pilot) is not setup
+        assert await pilot.click("#setup-next")
         await pilot.pause(.15)
-        await pilot.click("#setup-next")
+        assert await pilot.click("#setup-next")
         await pilot.pause(.15)
         app.screen.query_one("#setup-verify").press()
         await pilot.pause(.2)
@@ -180,8 +192,7 @@ async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size)
     app = FlowApp()
     async with app.run_test(size=size) as pilot:
         app.open_setup()
-        await pilot.pause(.25)
-        screen = app.screen
+        screen = await ready_setup(app, pilot)
         assert not screen.query_one("#setup-install").display
         assert await pilot.click("#setup-brew")
         assert opened == [setup_view.brew_page()] and not installed
