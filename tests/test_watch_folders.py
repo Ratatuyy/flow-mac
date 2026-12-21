@@ -1,3 +1,4 @@
+import asyncio
 import json
 import socket
 import threading
@@ -258,8 +259,11 @@ async def test_watch_updates_keep_scroll_cursor_search_and_folder_totals(monkeyp
     app = FlowApp()
     async with app.run_test(size=(110, 40)) as pilot:
         app.query_one('#tabs', TabbedContent).active = 'library'
-        await pilot.pause(.4)
         view = app.query_one(WatchBrowser)
+        async with asyncio.timeout(8):
+            while not view.loaded or view.totals is None:
+                await pilot.pause(.05)
+        await pilot.pause()
         table = view.query_one('#watch-files', DataTable)
         assert str(app.query_one('#library-summary', Static).content) == 'cloud › Мой диск › Show › Season 1'
         assert str(view.query_one('#watch-up', Button).label) == '← Назад'

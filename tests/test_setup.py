@@ -173,6 +173,24 @@ def test_brew_install_only_uses_requested_packages(monkeypatch):
     assert all(args[-1] in ("-version", "--version", "version") for args in calls)
 
 
+async def test_quick_setup_ignores_results_delivered_during_dismissal(monkeypatch):
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    monkeypatch.setattr(setup_view, "mounted_volumes", lambda: [])
+    app = FlowApp()
+    async with app.run_test(size=(92, 39)) as pilot:
+        app.open_setup()
+        screen = await ready_setup(app, pilot)
+        screen.show_drives([])
+        assert screen.accepts_results and not screen.drive_error
+        screen.dismiss()
+        # A thread may already have posted its result before the screen was popped.
+        screen.show_drives(None)
+        screen.show_packages(dict.fromkeys(screen.tools, "missing"), ())
+        assert not screen.drive_error
+        assert screen.tools["brew"] == "ok"
+
+
 async def test_ready_setup_keeps_guidance_and_updates_after_recheck(monkeypatch):
     tools = dict.fromkeys(["brew", *setup_view.PACKAGES], "ok")
     monkeypatch.setattr("flow.ui.remotes", lambda: [])

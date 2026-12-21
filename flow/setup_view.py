@@ -209,6 +209,11 @@ class QuickSetup(ModalScreen):
         status.display = bool(message)
         status.update(Text(message))
 
+    @property
+    def accepts_results(self):
+        # Textual can still report is_mounted while it removes the form's children.
+        return self.is_mounted and self.is_attached and self.app.is_running and self.is_active
+
     def inspect_tools(self, selected=()):
         self.checking = True
         self.query_one("#setup-recheck").disabled = True
@@ -230,7 +235,7 @@ class QuickSetup(ModalScreen):
         self.call_after_refresh(self.check_packages, selected)
 
     def draw_activity(self):
-        if not self.is_mounted or not self.checking:
+        if not self.accepts_results or not self.checking:
             return
         elapsed = time.monotonic() - self.started_at
         spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[int(elapsed * 5) % 10]
@@ -244,7 +249,7 @@ class QuickSetup(ModalScreen):
         self.query_one("#setup-tools-note", Static).update(Text(f"{spinner}  {label}    {duration}"))
 
     def installation_stage(self, current, completed=None, ok=False):
-        if not self.is_mounted:
+        if not self.accepts_results:
             return
         self.installing = current
         if completed:
@@ -278,7 +283,7 @@ class QuickSetup(ModalScreen):
             self.app.call_from_thread(self.show_packages, tools, selected)
 
     def show_packages(self, tools, selected):
-        if not self.is_mounted:
+        if not self.accepts_results:
             return
         self.checking = False
         self.query_one("#setup-recheck").disabled = False
@@ -353,7 +358,7 @@ class QuickSetup(ModalScreen):
             "✓  Все программы найдены" if not missing else
             "Пока недоступно\n" + "\n".join("·  " + PACKAGES[p][0] + " — " + p for p in missing)))
         self.query_one("#setup-return").display = bool(missing)
-        if tools["rclone"] == "ok" and (selected or getattr(self, "drive_error", False)):
+        if tools["rclone"] == "ok" and ("rclone" in selected or getattr(self, "drive_error", False)):
             self.scan()
 
     @on(Checkbox.Changed, ".pkg")
@@ -378,7 +383,7 @@ class QuickSetup(ModalScreen):
         self.app.call_from_thread(self.show_drives, names)
 
     def show_volumes(self, volumes):
-        if not self.is_mounted:
+        if not self.accepts_results:
             return
         box = self.query_one("#setup-volume", Select)
         selected = box.value if getattr(self, "volumes_loaded", False) else self.cfg["header_volume"] or "off"
@@ -391,7 +396,7 @@ class QuickSetup(ModalScreen):
         self.volumes_loaded = True
 
     def show_drives(self, names):
-        if not self.is_mounted or self.drive:
+        if not self.accepts_results or self.drive:
             return
         self.drive_error = names is None
         self.query_one("#setup-to-tools").display = self.drive_error
@@ -470,7 +475,7 @@ class QuickSetup(ModalScreen):
             self.app.call_from_thread(self.chosen, action, result, False)
 
     def chosen(self, action, result, failed):
-        if not self.is_mounted:
+        if not self.accepts_results:
             return
         self.busy = False
         self.query_one("#setup-actions").disabled = False
