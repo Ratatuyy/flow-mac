@@ -268,7 +268,9 @@ async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size)
         await pilot.pause()
         install_button = screen.query_one("#setup-install", Button)
         assert str(install_button.label) == "Установить · 3"
-        assert install_button.region.height == 1 and install_button.region.width <= 20
+        recheck = screen.query_one("#setup-recheck", Button)
+        assert install_button.region.size == recheck.region.size
+        assert install_button.region.height == 3
         assert screen.query_one("#setup-content").region.contains_region(install_button.region)
         assert await pilot.click("#setup-install")
         async with asyncio.timeout(5):
