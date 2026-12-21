@@ -272,6 +272,9 @@ async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size)
         assert install_button.region.width == recheck.region.width
         assert install_button.region.height == 2 and recheck.region.height == 3
         assert install_button.content_region.width >= len(str(install_button.label))
+        assert install_button.region.y - screen.query_one("#pkg-transmission-cli").region.bottom == 1
+        assert screen.query_one("#setup-help").region.y - install_button.region.bottom == 1
+        assert install_button.styles.border_bottom[0] == "wide"
         install_button.focus()
         await pilot.pause()
         assert install_button.content_region.height == 1

@@ -201,27 +201,27 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 #setup-actions #setup-recheck { width: 19; height: 3; margin: 0; }
 #setup-brew-actions #setup-install {
     width: 19; height: 2; min-height: 2; margin: 0; padding: 0;
-    border: none; border-bottom: wide $primary-darken-2;
-    background: $primary; color: $background; text-style: bold;
+    border: none; border-bottom: wide $primary;
+    background: $surface; color: $primary; text-style: bold;
 }
 #setup-brew-actions #setup-install:hover, #setup-brew-actions #setup-install:focus {
-    background: $primary-lighten-1; border-bottom: wide $primary;
-    color: $background; text-style: bold underline;
+    background: $primary 12%; border-bottom: wide $primary;
+    color: $primary; text-style: bold;
 }
 #setup-brew-actions #setup-install:disabled {
-    background: $panel; color: $text-muted; border-bottom: wide $border;
+    background: $surface; color: $text-muted; border-bottom: wide $border;
 }
 #setup-spacer { width: 1fr; height: 1; }
 #setup-actions Button:focus { text-style: bold; border: round $primary; }
 #setup-actions Button.-primary:focus { background: $primary; color: $background; }
 .compact-setup #setup-panel { height: 100%; max-height: 100%; padding: 0 2; }
 .compact-setup #setup-header { margin-bottom: 1; }
-.compact-setup #setup-brew-actions { margin: 0; }
+.compact-setup #setup-brew-actions { margin-bottom: 1; }
 .short-setup #setup-tools-note, .short-setup #setup-installed { margin: 0; }
 .short-setup #setup-help Collapsible { margin: 0; }
-.short-setup #setup-brew-actions, .short-setup #setup-help { margin-top: 1; }
-.short-setup.many-tools #setup-help { margin-top: 0; }
-.short-setup.many-tools #setup-brew-actions Button#setup-brew { height: 2; border: none; border-bottom: wide $primary-darken-2; }
+.short-setup #setup-brew-actions { margin: 1 0; }
+.short-setup.many-tools #setup-missing { display: none; }
+.short-setup.many-tools #setup-title { margin-bottom: 0; }
 .short-setup #setup-missing { margin-bottom: 0; }
 .short-setup .pkg-state, .short-setup .pkg { margin-bottom: 0; }
 #setup-open { width: auto; margin-bottom: 1; }
