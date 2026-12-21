@@ -160,30 +160,34 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 #watch-root-toolbar #watch-tools { width: 3; min-width: 3; height: 1; min-height: 1; border: none; background: transparent; color: $text-muted; padding: 0; margin: 1 0 1 1; content-align: center middle; }
 #watch-root-toolbar #watch-tools:hover, #watch-root-toolbar #watch-tools:focus { color: $primary; background: $primary 10%; text-style: bold; }
 
-#setup-panel { width: 84; max-width: 96%; height: 37; max-height: 96%; padding: 1 2; background: $surface; border: round $primary-muted; }
-#setup-programs, #setup-brew-actions { height: auto; margin: 1 0 0 0; }
-#setup-brew-actions Button { min-width: 10; margin: 0 1 0 0; }
-#setup-tools-note, #setup-manual { color: $primary; margin-top: 1; }
-.setup-page .pkg { height: 1; min-height: 1; border: none; padding: 0; margin: 0; }
-.setup-page .pkg > .toggle--button { background: $panel; color: $panel; }
-.setup-page .pkg.-on > .toggle--button { background: $primary 22%; color: $primary; }
-.setup-page .pkg-state { height: 1; color: $foreground; }
-
+#setup-panel { width: 74; max-width: 96%; height: 32; max-height: 96%; padding: 1 3; background: $surface; border: round $primary-muted; }
+.many-tools #setup-panel { height: 36; }
+.few-tools #setup-panel { height: 26; }
+#setup-header { height: 1; margin-bottom: 2; }
+#setup-logo { width: auto; height: 1; }
+#setup-step { width: 1fr; height: 1; text-align: right; color: $text-muted; }
+#setup-title { color: $foreground; margin: 0 0 1 0; }
+#setup-programs, #setup-installed, #setup-help { height: auto; }
+#setup-ready { height: auto; margin-bottom: 1; color: $text-muted; }
+#setup-tools-note { height: auto; color: $primary; margin-bottom: 1; }
+#setup-missing { height: auto; color: $foreground; margin: 0 0 1 0; }
+#setup-installed { margin-top: 1; }
+#setup-brew-actions { height: 3; align-vertical: middle; margin: 0 0 1 0; }
+#setup-brew-actions Button { min-width: 10; margin: 0 3 0 0; }
+#setup-brew-actions #setup-recheck { margin: 1 0 0 0; color: $text-muted; }
+#setup-brew-actions #setup-recheck:hover, #setup-brew-actions #setup-recheck:focus { color: $primary; }
+#setup-manual { color: $primary; margin-top: 1; }
+.setup-page .pkg { height: 1; min-height: 1; border: none; padding: 0; margin: 0 0 1 0; }
+.setup-page .pkg > .toggle--button { background: $surface; color: $text-muted; }
+.setup-page .pkg.-on > .toggle--button { background: $surface; color: $primary; }
+.setup-page .pkg-state { height: 1; color: $foreground; margin-bottom: 1; }
 .setup-page Collapsible, HelpView Collapsible { background: transparent; border: none; padding: 0; margin: 0; }
 .setup-page CollapsibleTitle, HelpView CollapsibleTitle { color: $primary; }
 .setup-page Collapsible Contents, HelpView Collapsible Contents { padding: 0 2 1 3; }
-#setup-header { height: 5; margin: 0 0 1 0; }
-#setup-logo { width: 51; height: 5; }
-#setup-step { width: 1fr; height: 5; content-align: right middle; text-align: right; color: $primary; }
-#setup-header.mini-header, #setup-header.mini-header #setup-step { height: 3; }
-#setup-header.mini-header #setup-logo { width: 28; height: 3; }
-#setup-header.simple-header { height: 1; }
-#setup-header.simple-header #setup-logo { display: none; }
-#setup-header.simple-header #setup-step { height: 1; content-align: left middle; }
+#setup-help CollapsibleTitle { color: $text-muted; }
+#setup-manual-help { margin-top: 1; }
+#setup-help CollapsibleTitle:hover, #setup-help CollapsibleTitle:focus { color: $primary; }
 #setup-live { height: auto; margin: 1 0; }
-#setup-basic { color: $text-muted; }
-#setup-missing { margin-top: 1; }
-.pkg-heading { color: $foreground; text-style: bold; margin-bottom: 1; }
 #setup-content { height: 1fr; }
 .setup-page { height: auto; }
 .setup-page Button { width: auto; margin: 0 0 1 0; }
@@ -191,12 +195,14 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 #setup-location, #setup-drive-note, #setup-result { height: auto; margin: 1 0; color: $primary; }
 #setup-status { height: auto; max-height: 3; color: $warning; }
 #setup-actions { height: 3; align-horizontal: right; }
-#setup-actions Button { width: 12; min-width: 8; }
-.compact-setup #setup-panel { height: 100%; max-height: 100%; padding: 0 1; }
-.compact-setup #setup-header, .compact-setup .pkg-heading, .compact-setup #setup-missing { margin: 0; }
-.compact-setup #setup-basic { display: none; }
-.compact-setup #setup-title, .compact-setup #setup-tools-note, .compact-setup #setup-programs { margin: 0; }
+#setup-actions Button { width: 12; min-width: 8; margin: 0 0 0 1; }
+.compact-setup #setup-panel { height: 100%; max-height: 100%; padding: 0 2; }
+.compact-setup #setup-header { margin-bottom: 1; }
 .compact-setup #setup-brew-actions { margin: 0; }
+.short-setup #setup-tools-note, .short-setup #setup-installed, .short-setup #setup-manual-help { margin: 0; }
+.short-setup #setup-missing { margin-bottom: 0; }
+.short-setup #setup-brew-actions { margin-top: 1; }
+.short-setup .pkg-state, .short-setup .pkg { margin-bottom: 0; }
 #setup-cancel { height: 3; content-align: center middle; background: transparent; border: none; }
 #setup-open { width: auto; margin-bottom: 1; }
 UpdatePanel { height: auto; margin-bottom: 1; }

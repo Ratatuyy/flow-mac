@@ -5,7 +5,7 @@ import pytest
 from textual.widgets import Input, Select, Static, TabbedContent
 
 from flow import setup_view
-from flow.appearance import PALETTES
+from flow.appearance import DOWNLOAD_ICON, PALETTES, UPLOAD_ICON
 from flow.config import config, save_config
 from flow.settings_view import GROUPS, Preferences
 from flow.ui import FlowApp
@@ -100,10 +100,14 @@ async def test_setup_separates_available_selected_and_verifies_install(monkeypat
             while not getattr(app.screen, "tools", None):
                 await pilot.pause(.05)
         setup = app.screen
-        assert setup.query_one("#setup-logo").region.height == 5
+        logo = setup.query_one("#setup-logo", Static)
+        assert logo.region.height == 1 and logo.region.width <= 14
+        assert "Flow" in str(logo.content)
+        assert not setup.query_one("#setup-installed").display
+        assert "FFmpeg" in str(setup.query_one("#setup-ready", Static).content)
         await pilot.resize_terminal(80, 24)
         await pilot.pause()
-        assert setup.query_one("#setup-logo").region.height == 3
+        assert setup.query_one("#setup-logo").region.height == 1
         assert setup.query_one("#setup-content").region.contains_region(setup.query_one("#setup-install").region)
         await pilot.resize_terminal(105, 39)
         await pilot.pause()
@@ -117,6 +121,7 @@ async def test_setup_separates_available_selected_and_verifies_install(monkeypat
                     await pilot.pause(.05)
             assert "2 из 2" in str(setup.query_one("#setup-tools-note", Static).content)
             assert "Устанавливается" in str(setup.query_one("#setup-live", Static).content)
+            assert DOWNLOAD_ICON in str(setup.query_one("#setup-live", Static).content)
             assert setup.busy and setup.query_one("#setup-actions").disabled
         finally:
             wait.set()
@@ -148,6 +153,7 @@ async def test_resize_active_queue_preserves_progress_and_controls():
         app.query_one("#tabs", TabbedContent).active = "queue"
         await pilot.pause()
         table = app.query_one(QueueTable)
+        assert table.get_row(job)[0].plain == f"{DOWNLOAD_ICON} Short"
         assert "67%" in str(table.get_row(job)[2]) and "━" in str(table.get_row(job)[2])
         for width, height in [(64, 22), (88, 28), (120, 32)]:
             await pilot.resize_terminal(width, height)
@@ -157,3 +163,9 @@ async def test_resize_active_queue_preserves_progress_and_controls():
             assert not table.show_horizontal_scrollbar
             assert app.query_one("#queue-actions").region.bottom <= height
             assert job in table.inline_graphs
+        db.update(job, state="uploading")
+        app.refresh_queue()
+        assert table.get_row(job)[0].plain == f"{UPLOAD_ICON} Short"
+        db.update(job, state="paused")
+        app.refresh_queue()
+        assert table.get_row(job)[0].plain == "Short"

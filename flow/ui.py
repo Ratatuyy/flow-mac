@@ -48,7 +48,7 @@ from . import encoding_status as encoding
 from .watch_view import WatchBrowser
 from .help_view import HelpView
 from .settings_view import Preferences
-from .appearance import PALETTES, text_theme
+from .appearance import DOWNLOAD_ICON, UPLOAD_ICON, PALETTES, text_theme
 
 
 class FormScroll(VerticalScroll):
@@ -1358,14 +1358,17 @@ class FlowApp(App):
                         progress.append("━" * filled, self.current_theme.primary)
                         progress.append("─" * (5 - filled), "dim")
                         graphed = j["id"] in self.transfer_graphs.histories
-                        label = queue_title(j)
+                        label = Text(no_wrap=True, overflow="ellipsis")
                         if graphed:
+                            icon = DOWNLOAD_ICON if j["state"] == "downloading" else UPLOAD_ICON
+                            label.append(icon + " ", "bold " + self.current_theme.primary)
                             table.inline_graphs[j["id"]] = self.transfer_graphs.lines(
                                 j, self.size.width - (3 if self.size.width < 85 else 5), color=self.current_theme.primary)
+                        label.append(queue_title(j))
                         status = Text(version_status(j, by_id), no_wrap=True, overflow="ellipsis",
                                       style=self.current_theme.primary if graphed else "bold" if j["error"] else "")
                         cells = [
-                            Text(label, no_wrap=True, overflow="ellipsis"),
+                            label,
                             status,
                             percent_text if compact else progress,
                         ]

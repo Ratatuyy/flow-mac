@@ -4,6 +4,10 @@ from typing import NamedTuple
 from rich.text import Text
 
 
+DOWNLOAD_ICON = "⬇"
+UPLOAD_ICON = "⬆"
+
+
 class Palette(NamedTuple):
     label: str
     primary: str
@@ -29,35 +33,11 @@ LAYOUTS = {
     "focus": ("Фокус", "Скрыты общие подсказки. Предупреждения и ошибки остаются."),
 }
 
-# Two flowing ribbons and a mixed-case wordmark on a half-cell grid.
-_MARK = (
-    ("    ▄██████▀", ""),
-    ("  ▄████▀▀▀  ", ""),
-    ("▄███▀", " ▄████▀"),
-    ("▀▀", " ▄████▀  "),
-    ("", " ▀▀▀▀      "),
-)
-_WORD = (
-    "████████  ██                       ",
-    "██        ██   ▄████▄   ██      ██ ",
-    "██████    ██  ██    ██  ██  ██  ██ ",
-    "██        ██  ██    ██  ▀█▄████▄█▀ ",
-    "██        ██   ▀████▀    ▀██▀▀██▀  ",
-)
-_SMALL_MARK = (("  ▄████▀", ""), ("▄██▀", "▄██▀"), ("▀", " ▀▀▀"))
-_SMALL_WORD = ("█▀▀▀ █           ", "█▀   █ █▀█ █ █ █ ", "█    █ ▀▀▀ ▀▀▀▀▀ ")
 
-
-def wordmark(palette, small=False):
-    result = Text(no_wrap=True)
-    mark, title, offset = (_SMALL_MARK, _SMALL_WORD, 10) if small else (_MARK, _WORD, 15)
-    for i, ((first, second), word) in enumerate(zip(mark, title, strict=True)):
-        if i:
-            result.append("\n")
-        result.append(first, palette.primary)
-        result.append(second, palette.secondary)
-        result.append(" " * (offset - len(first) - len(second)) + word, palette.foreground)
-    return result
+def wordmark(palette):
+    """A pair of slanted strokes and native lettering on one terminal line."""
+    return Text.assemble(("◢◤", palette.primary), ("◢◤", palette.secondary),
+                         ("  Flow", "bold " + palette.foreground), no_wrap=True)
 
 
 def text_theme(name):

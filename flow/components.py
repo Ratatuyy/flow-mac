@@ -12,9 +12,9 @@ from .config import tool
 PACKAGES = {
     "yt-dlp": ("Видео с сайтов", ("yt-dlp",)),
     "deno": ("Поддержка YouTube", ("deno",)),
-    "ffmpeg": ("Звук, сжатие и сведения о видео", ("ffmpeg", "ffprobe")),
+    "ffmpeg": ("Звук и обработка видео", ("ffmpeg", "ffprobe")),
     "rclone": ("Google Диск", ("rclone",)),
-    "iina": ("Просмотр в IINA", ()),
+    "iina": ("Просмотр видео", ()),
     "transmission-cli": ("Торренты", ("transmission-daemon",)),
 }
 BREW_SITE = "https://brew.sh/"
