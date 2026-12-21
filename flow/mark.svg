@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="96" viewBox="0 0 128 96" role="img" aria-label="Flow">
+  <style>@media (prefers-color-scheme: light) { .rear { fill: #759561 } .front { fill: #486d38 } .spine { fill: #34562f } }</style>
+  <path class="rear" fill="#8fab78" transform="matrix(1 0 0 1 102 0)" d="M0 26.3C0 22.55 1.05 21.07 4.57 20.01L15.31 16.79C20.35 15.28 23 17.3 23 22.48V73.52C23 78.7 20.35 80.72 15.31 79.21L4.57 75.99C1.05 74.93 0 73.45 0 69.7Z"/>
+  <path class="rear" fill="#8fab78" transform="matrix(-1 0 0 1 26 0)" d="M0 26.3C0 22.55 1.05 21.07 4.57 20.01L15.31 16.79C20.35 15.28 23 17.3 23 22.48V73.52C23 78.7 20.35 80.72 15.31 79.21L4.57 75.99C1.05 74.93 0 73.45 0 69.7Z"/>
+  <path class="front" fill="#bada98" transform="matrix(1 0 0 1 0 0)" d="M71.5 23.1 C71.5 19.6 72.35 18.06 75.38 16.52L88.2 9.88C93.15 7.29 96 9.1 96 14.66V81.34C96 86.9 93.15 88.71 88.2 86.12L75.38 79.48C72.35 77.94 71.5 76.4 71.5 72.9Z"/>
+  <path class="front" fill="#bada98" transform="matrix(-1 0 0 1 128 0)" d="M71.5 23.1 C71.5 19.6 72.35 18.06 75.38 16.52L88.2 9.88C93.15 7.29 96 9.1 96 14.66V81.34C96 86.9 93.15 88.71 88.2 86.12L75.38 79.48C72.35 77.94 71.5 76.4 71.5 72.9Z"/>
+  <path class="spine" fill="#d2e9b2" d="M61 9 A3 3 0 0 1 67 9V87 A3 3 0 0 1 61 87Z"/>
+</svg>

@@ -31,7 +31,7 @@ def run():
 
     from textual.app import App
     from textual.widgets import Static
-    from .appearance import text_theme
+    from .appearance import PALETTES, text_theme, wordmark
     from .setup_view import QuickSetup
 
     class Trial(App):
@@ -39,7 +39,7 @@ def run():
         TITLE = _t("Flow · Пробная настройка")
 
         def compose(self):
-            yield Static(self.TITLE, id="brand")
+            yield Static(wordmark(PALETTES["flow-dark"]).append(self.TITLE.removeprefix("Flow")), id="brand")
 
         def on_mount(self):
             self.register_theme(text_theme("flow-dark"))

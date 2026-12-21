@@ -31,6 +31,9 @@ async def test_live_themes_cancel_save_restart_without_touching_jobs(monkeypatch
         for name in PALETTES:
             assert await pilot.click("#palette-" + name)
             assert app.theme == name
+            mark = app.query_one("#logo", Static).content
+            assert mark.plain.startswith("▪▮┃▮▪  Flow")
+            assert mark.spans[0].style == PALETTES[name].primary
             assert len(app.query(".chosen")) == 1
         app.query_one("#prefs-layout", Select).value = "focus"
         await pilot.pause()
@@ -102,7 +105,7 @@ async def test_setup_separates_available_selected_and_verifies_install(monkeypat
         setup = app.screen
         logo = setup.query_one("#setup-logo", Static)
         assert logo.region.height == 1 and logo.region.width <= 14
-        assert "Flow" in str(logo.content)
+        assert logo.content.plain == "▪▮┃▮▪  Flow"
         assert not setup.query_one("#setup-installed").display
         assert "FFmpeg" in str(setup.query_one("#setup-ready", Static).content)
         await pilot.resize_terminal(80, 24)

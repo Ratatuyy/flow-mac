@@ -1,5 +1,6 @@
 """Language changes use their own setting and never translate file or account data."""
 import ast
+import base64
 import os
 import re
 import string
@@ -87,7 +88,15 @@ def test_english_help_and_browser(monkeypatch):
     for name in ('help-basic', 'help-brief', 'help'):
         assert 'Google Drive' in i18n.help_path(name).read_text()
     for name in ('watch.js', 'watch.html', 'player.html'):
-        assert asset(name, 'ru') == Path(i18n.__file__).with_name(name).read_bytes()
+        raw = Path(i18n.__file__).with_name(name).read_bytes()
+        if name.endswith('.html'):
+            mark = Path(i18n.__file__).with_name('mark.svg').read_bytes()
+            uri = b'data:image/svg+xml;base64,' + base64.b64encode(mark)
+            raw = raw.replace(b'{{FLOW_MARK}}', uri)
+            for language in ('ru', 'en'):
+                html = asset(name, language)
+                assert b'href="' + uri + b'"' in html and b'src="' + uri + b'"' in html
+        assert asset(name, 'ru') == raw
         assert not re.search('[А-Яа-яЁё]', asset(name, 'en').decode())
     assert b'buffers the original' in asset('watch.html', 'en')
     with pytest.raises(ValueError):

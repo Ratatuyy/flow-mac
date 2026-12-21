@@ -123,18 +123,60 @@ struct Preferences: Codable {
     }
 }
 
-private struct Mark: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        for x in [CGFloat(0), 0.41] {
-            let w = rect.width
-            p.move(to: CGPoint(x: x*w, y: rect.maxY))
-            p.addLine(to: CGPoint(x: (x+0.33)*w, y: rect.minY))
-            p.addLine(to: CGPoint(x: (x+0.59)*w, y: rect.minY))
-            p.addLine(to: CGPoint(x: (x+0.26)*w, y: rect.maxY))
-            p.closeSubpath()
+// Optical-size version of mark.svg. Keep the four gaps on whole pixels at 22 × 16.
+private enum FlowMark {
+    static let size = CGSize(width: 22, height: 16)
+    static let spine = Path(roundedRect: CGRect(x: 10, y: 0, width: 2, height: 16), cornerRadius: 1)
+    static let front = pair(x: 13, inset: 1, fold: 2.2)
+    static let rear = pair(x: 18, inset: 2.75, fold: 1.15)
+
+    private static func pair(x: CGFloat, inset: CGFloat, fold: CGFloat) -> Path {
+        let y = inset + fold
+        var leaf = Path()
+        leaf.move(to: CGPoint(x: x, y: y + 0.9))
+        leaf.addQuadCurve(to: CGPoint(x: x+0.7, y: y-0.7*fold/4), control: CGPoint(x: x, y: y))
+        leaf.addLine(to: CGPoint(x: x+3, y: inset+fold/4))
+        leaf.addQuadCurve(to: CGPoint(x: x+4, y: inset+1.2), control: CGPoint(x: x+4, y: inset))
+        leaf.addLine(to: CGPoint(x: x+4, y: 16-inset-1.2))
+        leaf.addQuadCurve(to: CGPoint(x: x+3, y: 16-inset-fold/4), control: CGPoint(x: x+4, y: 16-inset))
+        leaf.addLine(to: CGPoint(x: x+0.7, y: 16-y+0.7*fold/4))
+        leaf.addQuadCurve(to: CGPoint(x: x, y: 16-y-0.9), control: CGPoint(x: x, y: 16-y))
+        leaf.closeSubpath()
+        var pair = leaf
+        pair.addPath(leaf, transform: CGAffineTransform(translationX: 22, y: 0).scaledBy(x: -1, y: 1))
+        return pair
+    }
+
+    static func template() -> NSImage {
+        let image = NSImage(size: size, flipped: false) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.setFillColor(NSColor.black.cgColor)
+            for layer in [rear, front, spine] {
+                context.addPath(layer.cgPath)
+                context.fillPath()
+            }
+            return true
         }
-        return p
+        image.isTemplate = true
+        return image
+    }
+}
+
+private struct Mark: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        Canvas { context, size in
+            context.scaleBy(x: size.width / FlowMark.size.width, y: size.height / FlowMark.size.height)
+            context.fill(FlowMark.rear, with: .color(dark
+                ? Color(red: 0.56, green: 0.67, blue: 0.47) : Color(red: 0.46, green: 0.58, blue: 0.38)))
+            context.fill(FlowMark.front, with: .color(dark
+                ? Color(red: 0.73, green: 0.855, blue: 0.596) : Color(red: 0.28, green: 0.43, blue: 0.22)))
+            context.fill(FlowMark.spine, with: .color(dark
+                ? Color(red: 0.82, green: 0.91, blue: 0.70) : Color(red: 0.20, green: 0.34, blue: 0.18)))
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -351,7 +393,7 @@ private struct Dashboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Mark().fill(tint).frame(width: 23, height: 9)
+                Mark().frame(width: 26, height: 19)
                 Text("Flow").font(.system(size: 14, weight: .medium))
                 Spacer()
                 if model.settings {
@@ -469,23 +511,7 @@ private struct Dashboard: View {
     let model = Model(file: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("menu.json"))
     let popover = NSPopover()
     lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    lazy var mark: NSImage = {
-        let image = NSImage(size: NSSize(width: 22, height: 10), flipped: false) { _ in
-            NSColor.black.setFill()
-            for x in [0.0,9.0] {
-                let p = NSBezierPath()
-                p.move(to: NSPoint(x: x,y: 1))
-                p.line(to: NSPoint(x: x+7,y: 9))
-                p.line(to: NSPoint(x: x+13,y: 9))
-                p.line(to: NSPoint(x: x+6,y: 1))
-                p.close()
-                p.fill()
-            }
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }()
+    lazy var mark = FlowMark.template()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)

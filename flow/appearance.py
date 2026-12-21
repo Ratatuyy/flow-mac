@@ -35,10 +35,16 @@ LAYOUTS = {
 }
 
 
-def wordmark(palette):
-    """A pair of slanted strokes and native lettering on one terminal line."""
-    return Text.assemble(("◢◤", palette.primary), ("◢◤", palette.secondary),
-                         ("  Flow", "bold " + palette.foreground), no_wrap=True)
+def wordmark(palette, version=None):
+    """Five upright leaves, reduced to five cells for a one-line terminal header."""
+    mark = Text("▪▮┃▮▪", no_wrap=True)
+    mark.stylize(palette.primary)
+    mark.stylize("dim", 0, 1)
+    mark.stylize("dim", 4, 5)
+    mark.append("  Flow", "bold " + palette.foreground)
+    if version:
+        mark.append("  " + version, "dim")
+    return mark
 
 
 def text_theme(name):

@@ -19,7 +19,7 @@ flow = "flow.cli:main"
 packages = ["flow"]
 
 [tool.setuptools.package-data]
-flow = ["*.tcss", "*.html", "*.md", "*.js", "*.LICENSE", "*.VERSION", "*.swift"]
+flow = ["*.tcss", "*.html", "*.md", "*.js", "*.LICENSE", "*.VERSION", "*.swift", "*.svg"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

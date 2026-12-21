@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/demo/mark.svg" width="46" alt=""> Flow 1.16.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.16.0</h1>
 <p align="center"><strong>Русский</strong>　·　<a href="README.en.md">English</a></p>
 
 <p align="center">

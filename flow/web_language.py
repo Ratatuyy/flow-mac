@@ -1,4 +1,5 @@
 """Translate only the shipped player UI, before any filenames or user data arrive."""
+import base64
 from pathlib import Path
 import re
 from functools import lru_cache
@@ -97,6 +98,10 @@ def asset(name, language):
     if name not in {"watch.html", "player.html", "watch.js"}:
         raise ValueError(name)
     source = Path(__file__).with_name(name).read_bytes()
+    if name.endswith(".html"):
+        # Embed the same artwork in the header and tab without a second authenticated request.
+        icon = base64.b64encode(Path(__file__).with_name("mark.svg").read_bytes())
+        source = source.replace(b"{{FLOW_MARK}}", b"data:image/svg+xml;base64," + icon)
     if language != "en":
         return source
     # Match entire static text spans, never substrings in code or HTML.

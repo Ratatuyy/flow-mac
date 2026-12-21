@@ -49,7 +49,7 @@ from . import encoding_status as encoding
 from .watch_view import WatchBrowser
 from .help_view import HelpView
 from .settings_view import Preferences
-from .appearance import DOWNLOAD_ICON, UPLOAD_ICON, PALETTES, text_theme
+from .appearance import DOWNLOAD_ICON, UPLOAD_ICON, PALETTES, text_theme, wordmark
 from .i18n import translate as _t, OTHER_LANGUAGE, set_language
 
 
@@ -720,13 +720,16 @@ class FlowApp(App):
         if self.theme != theme:
             self.theme = theme
             self.last_queue = None
+            if self.is_running:
+                for logo in self.query("#logo"):
+                    logo.update(wordmark(PALETTES[theme], __version__))
         self.set_class(layout == "compact", "dense-ui")
         self.set_class(layout == "focus", "focus-ui")
 
     def compose(self):
         cfg = config()
         with Horizontal(id="brand"):
-            yield Static(f"◢◤ [b]Flow[/b]  [dim]{__version__}[/dim]", id="logo")
+            yield Static(wordmark(PALETTES[self.theme], __version__), id="logo")
         yield Static("", id="health")
         with TabbedContent(initial="new", id="tabs"):
             with TabPane(_t("Добавить"), id="new"):
