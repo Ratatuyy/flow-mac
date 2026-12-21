@@ -292,12 +292,10 @@ async def test_watch_updates_keep_scroll_cursor_search_and_folder_totals(monkeyp
         assert isinstance(app.screen, WatchTools)
         tools = app.screen
         tools.query_one(Collapsible).collapsed = False
-        tools.check_files('tools-audit')
-        await pilot.pause(.3)
+        await tools.check_files('tools-audit').wait()
         assert tools.query_one('#tools-results', DataTable).row_count == 1
         assert 'Проверено файлов: 1' in str(tools.query_one('#tools-status', Static).content)
-        tools.check_files('tools-import')
-        await pilot.pause(.3)
+        await tools.check_files('tools-import').wait()
         assert 'Распознано ID: 3' in str(tools.query_one('#tools-status', Static).content)
         tools.query_one('#tools-folder', Button).press()
         await pilot.pause(.2)

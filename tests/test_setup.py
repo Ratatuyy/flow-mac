@@ -17,16 +17,19 @@ def programs(monkeypatch):
     monkeypatch.setattr(setup_view, "check_tools", lambda: dict.fromkeys(["brew", *setup_view.PACKAGES], "ok"))
 
 
-async def ready_setup(app, pilot):
-    # A pushed screen may already exist while Textual is computing the compact layout.
+async def ready_setup(app, pilot, selector="#setup-next"):
+    # A probe can finish before the compositor has placed its new buttons.
     async with asyncio.timeout(5):
         while True:
             await pilot.pause(.05)
             screen = app.screen
-            if not isinstance(screen, setup_view.QuickSetup) or not screen.is_mounted or not screen.tools:
+            if not isinstance(screen, setup_view.QuickSetup) or not screen.is_mounted or not screen.tools or screen.checking:
                 continue
-            button = screen.query_one("#setup-next")
-            if button.region.area and screen.region.contains_region(button.region):
+            button = screen.query_one(selector)
+            region = button.region
+            if not button.display or not region.area or not screen.region.contains_region(region):
+                continue
+            if screen.get_widget_at(region.x, region.y)[0] is button:
                 return screen
 
 
@@ -192,19 +195,21 @@ async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size)
     app = FlowApp()
     async with app.run_test(size=size) as pilot:
         app.open_setup()
-        screen = await ready_setup(app, pilot)
+        screen = await ready_setup(app, pilot, "#setup-brew")
         assert not screen.query_one("#setup-install").display
         assert await pilot.click("#setup-brew")
         assert opened == [setup_view.brew_page()] and not installed
         tools["brew"] = tools["deno"] = "ok"
         assert await pilot.click("#setup-recheck")
-        await pilot.pause(.2)
+        await ready_setup(app, pilot, "#setup-install")
         assert not screen.query_one("#pkg-deno").display
         assert not screen.query_one("#pkg-transmission-cli", Checkbox).value
         screen.query_one("#pkg-rclone", Checkbox).value = False
         assert screen.query_one("#setup-install").region.bottom <= screen.query_one("#setup-content").region.bottom
         assert await pilot.click("#setup-install")
-        await pilot.pause(.2)
+        async with asyncio.timeout(5):
+            while not installed or screen.checking:
+                await pilot.pause(.05)
         assert installed == ["yt-dlp", "ffmpeg", "iina"]
         assert "iina" in str(screen.query_one("#setup-status", Static).content)
         assert not screen.query_one("#setup-next", Button).disabled

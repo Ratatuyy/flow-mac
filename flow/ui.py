@@ -2082,6 +2082,9 @@ class FlowApp(App):
         from .sizes import positive
         from .watch_catalog import clock
 
+        # RowHighlighted may still be queued after closing the form.
+        if not self.query("#analysis") or not self.query("#row-summary"):
+            return
         index = self.query_one("#analysis", DataTable).cursor_row
         parts = []
         if 0 <= index < len(self.results):
