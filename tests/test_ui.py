@@ -208,6 +208,29 @@ async def test_add_from_google_drive_uses_native_destination_and_normal_queue(mo
         assert table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value == job["id"]
 
 
+async def test_late_source_change_after_drive_reset_does_not_touch_closed_form(monkeypatch):
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    app = FlowApp(["https://example.test/item"])
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        source = app.query_one("#sources", TextArea)
+        changes = []
+        post = source.post_message
+
+        def track(message):
+            result = post(message)
+            if isinstance(message, TextArea.Changed) and result:
+                changes.append(message)
+            return result
+
+        monkeypatch.setattr(source, "post_message", track)
+        app.reset_submission()
+        assert not source.text and not changes
+        await app.query_one("#series").remove()
+        app.source_changed(TextArea.Changed(source))
+        app.cloud_finished("already-queued", True, "")
+
+
 async def test_late_queue_events_after_table_is_removed_leave_job_intact(tmp_path, monkeypatch):
     from flow.config import config
     from flow.db import Database

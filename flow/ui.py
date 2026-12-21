@@ -1229,7 +1229,14 @@ class FlowApp(App):
 
     def reset_submission(self):
         """Only after insertion. Keep the source tab, destination and saved preferences."""
-        cfg = config()
+        # A programmatic reset is one UI update. Queued change events could
+        # otherwise arrive after a tab switch or during window teardown.
+        with self.prevent(TextArea.Changed, Input.Changed, Select.Changed, Checkbox.Changed):
+            self.clear_submission_fields(config())
+        self.refresh_source_ui()
+        self.query_one("#new-form").scroll_home(animate=False)
+
+    def clear_submission_fields(self, cfg):
         self.size_cancel.set()
         self.analysis_cancel.set()
         self.analysis_marker = uuid.uuid4().hex
@@ -1255,8 +1262,6 @@ class FlowApp(App):
         self.query_one("#analysis", DataTable).clear()
         self.query_one("#selection").display = False
         self.reset_versions()
-        self.refresh_source_ui()
-        self.query_one("#new-form").scroll_home(animate=False)
 
     def reset_versions(self):
         """Compression, local copies and destructive moves are per submission."""
@@ -1840,6 +1845,8 @@ class FlowApp(App):
 
     def cloud_finished(self, jid, created, error):
         self.cloud_adding = False
+        if not self.is_running or not self.screen_stack or not self.query("#series"):
+            return
         self.refresh_source_ui()
         if error:
             self.notify(error, severity="error", timeout=10)
@@ -1916,7 +1923,8 @@ class FlowApp(App):
 
     @on(TextArea.Changed, "#sources")
     def source_changed(self, event):
-        if event.text_area.text == self.analysis_source:
+        if (not self.is_running or not self.screen_stack or not event.text_area.is_attached
+                or not self.query("#series") or event.text_area.text == self.analysis_source):
             return
         if self.preparing:
             self.cancel_preparation(_t("Ссылка изменена. Нажмите «Начать загрузку»."))
