@@ -148,3 +148,29 @@ def doctor(cloud=True):
         except Exception as e:
             result.append(("Авторизация облаков", False, str(e)))
     return result
+
+
+def support_report():
+    """Offline allowlist only. Never include tool output, sources or free-form errors."""
+    import platform
+    from . import __version__
+    from .db import STATES
+
+    checks = {name: bool(ok) for name, ok, _ in doctor(cloud=False)}
+    names = ("yt-dlp", "ffmpeg", "ffprobe", "rclone", "transmission-daemon")
+    with Database().connect() as c:
+        counts = {state: count for state, count in c.execute("SELECT state, COUNT(*) FROM jobs GROUP BY state")
+                  if state in STATES and state not in ("done", "cancelled")}
+    try:
+        worker_running = running("worker")
+    except OSError:
+        worker_running = None
+    return {
+        "flow": __version__,
+        "macOS": platform.mac_ver()[0] or None,
+        "python": platform.python_version(),
+        "tools": {name: checks.get(name, False) for name in names},
+        "worker_running": worker_running,
+        "space_above_reserve": checks.get("Свободное место"),
+        "queue": counts,
+    }

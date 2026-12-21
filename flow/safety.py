@@ -168,9 +168,11 @@ def url(value: str) -> str:
 
 
 def redacted(message: str) -> str:
-    message = re.sub(r"https?://[^\s]+", "[адрес скрыт]", message)
+    message = re.sub(r"(?i)(?:https?://|magnet:\?)[^\s]+", "[адрес скрыт]", message)
+    message = re.sub(r"(?im)\b(?:authorization|cookie|set-cookie)\s*:\s*[^\r\n]*", "[заголовок скрыт]", message)
+    message = re.sub(r"(?i)\b(?:bearer|basic)\s+[^\s,\"]+", "[авторизация скрыта]", message)
     message = re.sub(
-        r"(?i)(access_token|refresh_token|client_secret|authorization|password)[\s\"=:]+[^\s,\"]+",
+        r"(?i)(access_token|refresh_token|client_secret|authorization|password|token)[\s\"=:]+[^\s,\"]+",
         r"\1=[скрыто]",
         message,
     )

@@ -31,6 +31,7 @@ def parser():
     p.add_argument("--no-open", action="store_true", help="Запустить просмотр без открытия браузера")
     p.add_argument("--json", action="store_true", help="Машиночитаемый вывод")
     p.add_argument("--offline", action="store_true", help="Диагностика без обращения к облаку")
+    p.add_argument("--share", action="store_true", help="Только doctor. Вывести краткий отчёт без личных данных")
     p.add_argument("--root", help="Облачная папка для Flow Watch")
     p.add_argument("--mode", choices=("safe", "fast", "stream"), help="Режим обработки")
     p.add_argument("--quality", help="best или высота видео")
@@ -117,6 +118,8 @@ def enqueue(sources, args, upload=False):
 def main():
     p = parser()
     args = p.parse_args()
+    if args.share and args.command != "doctor":
+        p.error("--share доступен только для flow doctor")
     Database()
     try:
         command = args.command
@@ -152,6 +155,11 @@ def main():
         elif command == "doctor":
             from .services import doctor, running
 
+            if args.share:
+                from .services import support_report
+
+                print(json.dumps(support_report(), ensure_ascii=False, indent=2))
+                return
             result = doctor(not args.offline)
             if args.json:
                 print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -7,8 +7,8 @@ from pathlib import Path
 GIB = 1024**3
 HOME = Path(os.environ.get("FLOW_HOME", Path.home() / "Library/Application Support/Flow")).expanduser()
 DEFAULTS = {
-    "destination": "gdrive:",
-    "watch_root": "gdrive:Менталист",
+    "destination": str(Path.home() / "Downloads"),
+    "watch_root": "gdrive:",
     "mode": "safe",
     "parallelism": 2,
     "quality": "best",

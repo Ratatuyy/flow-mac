@@ -1,7 +1,9 @@
 usage: flow [--help] [--version] [--dest DEST] [--enqueue] [--move] [--yes]
-            [--stop] [--no-open] [--json] [--offline] [--root ROOT]
+            [--stop] [--no-open] [--json] [--offline] [--share] [--root ROOT]
             [--mode {safe,fast,stream}] [--quality QUALITY]
-            [--container {mp4,mkv}]
+            [--container {mp4,mkv}] [--audio-languages AUDIO_LANGUAGES]
+            [--versions VERSIONS] [--keep-versions KEEP_VERSIONS]
+            [--versions-dir VERSIONS_DIR]
             [command] [sources ...]
 
 Flow · загрузки и облачная медиатека
@@ -22,9 +24,18 @@ options:
   --no-open             Запустить просмотр без открытия браузера
   --json                Машиночитаемый вывод
   --offline             Диагностика без обращения к облаку
+  --share               Только doctor. Вывести краткий отчёт без личных данных
   --root ROOT           Облачная папка для Flow Watch
   --mode {safe,fast,stream}
                         Режим обработки
   --quality QUALITY     best или высота видео
   --container {mp4,mkv}
                         Контейнер видео
+  --audio-languages AUDIO_LANGUAGES
+                        Предпочитаемые языки видео, например ru,en
+  --versions VERSIONS   Версии через запятую: original,high,qhd,fhd,small; без
+                        флага — только оригинал
+  --keep-versions KEEP_VERSIONS
+                        Версии для сохранения локально через запятую
+  --versions-dir VERSIONS_DIR
+                        Локальная папка для --keep-versions

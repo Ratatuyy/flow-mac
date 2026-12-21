@@ -11,9 +11,9 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .config import HOME
 import httpx
 
+from .config import HOME
 from .safety import FlowError, NetworkInterruption, WaitSpace
 
 CHUNK = 4 * 1024**2

@@ -731,6 +731,8 @@ def worker():
     handler = logging.handlers.RotatingFileHandler(HOME / "logs/flow.log", maxBytes=2 * 1024**2, backupCount=3)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     log.addHandler(handler)
+    # httpx INFO includes full request URLs (including signed query strings).
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     log.setLevel(logging.INFO)
 
     def stop(*_):

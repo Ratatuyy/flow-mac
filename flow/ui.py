@@ -92,7 +92,7 @@ def destination_label(path):
         return "Выберите папку на MacBook, внешнем накопителе или в облаке."
     if remote(path):
         name, folder = path.split(":", 1)
-        title = {"gdrive": "Google Drive · прежнее подключение", "gdrive-flow": "Google Drive"}.get(name, name)
+        title = {"gdrive": "Google Drive · gdrive", "gdrive-flow": "Google Drive"}.get(name, name)
         return f"{title} › {folder or 'Мой диск'}"
     expanded = str(Path(path).expanduser().absolute())
     if expanded.startswith("/Volumes/"):
@@ -1481,7 +1481,7 @@ class FlowApp(App):
             self.worker_status("Скачать → отправить → проверить → следующий файл.")
         else:
             self.worker_status(
-                "Загрузки завершены. Раздача готовых торрентов, если включена, продолжается отдельно."
+                "Обнаружен прежний статус раздачи. Проверьте состояние Transmission."
                 if any(j["state"] == "seeding" for j in jobs)
                 else "Добавьте ссылку, торрент или файл на вкладке «Добавить»."
             )
@@ -2648,11 +2648,14 @@ class FlowApp(App):
     @work(thread=True)
     def storage_refresh(self):
         try:
-            clouds = remotes()
+            try:
+                clouds = ", ".join(remotes()) or "Для Google Диска сначала выполните rclone config."
+            except (FlowError, RuntimeError, OSError):
+                clouds = "Облака недоступны. Для Google Диска проверьте rclone в диагностике."
             disks = [str(p) for p in Path("/Volumes").iterdir() if p.is_mount()]
             text = (
                 "Облака: "
-                + ", ".join(clouds)
+                + clouds
                 + "\n\nНакопители: "
                 + ", ".join(disks)
                 + "\n\nИзбранное:\n"

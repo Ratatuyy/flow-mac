@@ -8,6 +8,18 @@ import tomllib
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
+if (root / ".git").exists():
+    # Check the index too. Adding a pattern to .gitignore alone cannot
+    # untrack a credential export, database or private diagnostic.
+    tracked_ignored = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--ignored", "--exclude-from=.gitignore", "-z"], cwd=root
+    )
+    if tracked_ignored:
+        raise SystemExit("Tracked files match privacy exclusions. Inspect git ls-files -ci --exclude-from=.gitignore")
+for name in ("README.md", "AGENTS.md", "ИНСТРУКЦИЯ.md", "THIRD_PARTY_NOTICES.md"):
+    for href in re.findall(r"\]\(([^)]+)\)", (root / name).read_text()):
+        if not href.startswith(("https://", "http://", "#")):
+            assert (root / href.split("#")[0]).is_file(), f"Broken link in {name}: {href}"
 version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
 assert re.fullmatch(r"\d+\.\d+\.\d+", version), "Use MAJOR.MINOR.PATCH"
 module = ast.parse((root / "flow/__init__.py").read_text())
