@@ -22,7 +22,17 @@ def service_file(name):
     return Path.home() / "Library/LaunchAgents" / (LABELS[name] + ".plist")
 
 
+def owns_services():
+    """launchd labels are shared by every Flow profile of the same macOS user."""
+    import pwd
+
+    user_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    return Path.home() == user_home and HOME == user_home / "Library/Application Support/Flow"
+
+
 def install_service(name, enabled=None):
+    if name != "torrent" and not owns_services():
+        raise FlowError("В отдельном профиле запуск служб macOS отключён. Для своей очереди выполните flow worker.")
     if enabled is None:
         enabled = config().get("autostart", True) if name == "worker" else False
     init_paths()
@@ -74,6 +84,8 @@ def install_service(name, enabled=None):
 
 
 def configure_autostart(enabled):
+    if not owns_services():
+        return
     p = service_file("worker")
     if p.exists():
         data = plistlib.loads(p.read_bytes())
@@ -84,10 +96,15 @@ def configure_autostart(enabled):
 
 
 def stop_service(name):
+    if not owns_services():
+        return False
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True)
+    return True
 
 
 def running(name):
+    if not owns_services():
+        return False
     result = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True, text=True)
     return result.returncode == 0 and "state = running" in result.stdout
 

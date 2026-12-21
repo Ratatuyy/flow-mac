@@ -240,6 +240,7 @@ def test_user_requested_services_are_not_background_throttled(tmp_path, monkeypa
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     target = tmp_path / "own-service.plist"
+    monkeypatch.setattr(module, "owns_services", lambda: True)
     monkeypatch.setattr(module, "service_file", lambda name: target)
     monkeypatch.setattr(module, "tool", lambda name: "/synthetic/" + name)
     monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: Mock(returncode=0))

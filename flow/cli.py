@@ -136,7 +136,8 @@ def main():
             from .watch import start
 
             if args.stop:
-                stop_service("watch")
+                if stop_service("watch") is False:
+                    raise FlowError("Из отдельного профиля нельзя остановить основной Flow Watch.")
                 print("Flow Watch остановлен")
             else:
                 print(start(args.root or (args.sources[0] if args.sources else None), not args.no_open))
@@ -176,7 +177,8 @@ def main():
                 install_service("worker")
                 print("Фоновая очередь запущена; автозапуск при входе включён")
             elif action == "stop":
-                stop_service("worker")
+                if stop_service("worker") is False:
+                    raise FlowError("Из отдельного профиля нельзя остановить основную очередь.")
                 print("Фоновая очередь остановлена")
             elif action == "status":
                 print("Работает" if running("worker") else "Остановлена")

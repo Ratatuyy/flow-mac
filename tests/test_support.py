@@ -55,3 +55,36 @@ def test_share_does_not_fall_back_to_full_status(monkeypatch, capsys):
 ])
 def test_secrets_are_not_in_worker_error_messages(sample):
     assert 'private-test-value' not in redacted(sample)
+
+
+@pytest.mark.parametrize("other_home", [False, True])
+def test_isolated_profile_cannot_manage_primary_launchd_services(tmp_path, monkeypatch, other_home):
+    import importlib.util
+    import os
+    import pwd
+    from flow.safety import FlowError
+
+    # Load the unmocked implementations, but never talk to the host's launchd.
+    spec = importlib.util.spec_from_file_location("flow.isolated_services", services.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    user_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setattr(module, "HOME", user_home / "Library/Application Support/Flow")
+    assert module.owns_services()
+    if other_home:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(module, "HOME", tmp_path / "Library/Application Support/Flow")
+    else:
+        monkeypatch.setattr(module, "HOME", tmp_path / "separate")
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: pytest.fail("Real launchctl invoked"))
+    monkeypatch.setattr(module, "service_file", lambda *a: pytest.fail("Real launch agent accessed"))
+    assert not module.owns_services()
+    module.configure_autostart(False)
+    for name in ("worker", "watch"):
+        assert not module.running(name)
+        assert module.stop_service(name) is False
+        with pytest.raises(FlowError, match="отдельном профиле"):
+            module.install_service(name)
+    with pytest.raises(FlowError, match="отдельном профиле"):
+        module.ensure_worker()

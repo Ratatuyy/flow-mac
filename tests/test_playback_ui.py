@@ -7,6 +7,13 @@ from flow.watch_view import WatchActions, WatchBrowser
 from flow.playback_view import PlaybackGraph
 
 
+async def wait_for_ui(pilot, ready):
+    deadline = time.monotonic() + 5
+    while not ready() and time.monotonic() < deadline:
+        await pilot.pause(.05)
+    assert ready()
+
+
 @pytest.mark.parametrize('size', [(110, 42), (80, 24), (64, 22)])
 async def test_actions_layout_and_live_monitor_do_not_close_or_poll_media(monkeypatch, size):
     save_config({'watch_root': 'cloud:'})
@@ -35,7 +42,8 @@ async def test_actions_layout_and_live_monitor_do_not_close_or_poll_media(monkey
         assert modal.query_one('#watch-dismiss').region.y >= prepare.region.bottom
         assert not commands
         modal.query_one('#play-iina', Button).press()
-        await pilot.pause(.2)
+        await wait_for_ui(pilot, lambda: bool(opens) and bool(commands)
+                          and '6.0 МБ/с' in str(modal.query_one('#playback-rate', Static).content))
         assert app.screen is modal and opens == [entry['rel']]
         assert commands and set(commands) == {'/api/playback-status'}
         assert '6.0 МБ/с' in str(modal.query_one('#playback-rate', Static).content)
@@ -43,7 +51,7 @@ async def test_actions_layout_and_live_monitor_do_not_close_or_poll_media(monkey
         assert len(modal.query_one(PlaybackGraph).points) == 3
         assert modal.query_one('#watch-dismiss').region.bottom < size[1]
         modal.query_one('#watch-dismiss', Button).press()
-        await pilot.pause(.1)
+        await wait_for_ui(pilot, lambda: app.screen is not modal)
         assert app.screen is not modal
         count = len(commands)
         await pilot.pause(1.2)
@@ -67,9 +75,11 @@ async def test_toolbar_iina_also_opens_monitor_and_preserves_resume(monkeypatch)
     app = FlowApp()
     async with app.run_test(size=(100, 40)) as pilot:
         app.query_one('#tabs', TabbedContent).active = 'library'
-        await pilot.pause(.2)
-        app.query_one('#watch-iina', Button).press()
-        await pilot.pause(.3)
+        view = app.query_one(WatchBrowser)
+        button = app.query_one('#watch-iina', Button)
+        await wait_for_ui(pilot, lambda: view.loaded and view.selected() and not button.disabled)
+        button.press()
+        await wait_for_ui(pilot, lambda: isinstance(app.screen, WatchActions) and app.screen.monitoring and opened)
         assert isinstance(app.screen, WatchActions) and app.screen.monitoring
         assert opened == [{'path': 'Own.mp4', 'from_start': False}]
         await pilot.press('escape')
