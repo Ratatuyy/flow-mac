@@ -1087,6 +1087,8 @@ class FlowApp(App):
         self.refresh_queue()
         if job_id:
             def reveal():
+                if not self.query("#jobs"):
+                    return
                 table = self.query_one("#jobs", DataTable)
                 if any(key.value == job_id for key in table.rows):
                     table.move_cursor(row=table.get_row_index(job_id), scroll=True)
@@ -1331,7 +1333,7 @@ class FlowApp(App):
         self.refresh_download_summary()
 
     def refresh_queue(self):
-        if not self.query("#health"):
+        if not self.query("#health") or not self.query("#jobs"):
             return
         db = Database()
         jobs = db.jobs()
@@ -1506,6 +1508,9 @@ class FlowApp(App):
         self.refresh_job_summary()
 
     def refresh_job_summary(self):
+        # A queued RowHighlighted can arrive after the table is unmounted.
+        if not self.query("#jobs") or not self.query("#job-summary"):
+            return
         try:
             job = self.selected_job()
         except FlowError:

@@ -208,6 +208,24 @@ async def test_add_from_google_drive_uses_native_destination_and_normal_queue(mo
         assert table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value == job["id"]
 
 
+async def test_late_queue_events_after_table_is_removed_leave_job_intact(tmp_path, monkeypatch):
+    from flow.config import config
+    from flow.db import Database
+
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    db = Database()
+    jid = db.add("cloud", "cloud:Clip.mp4", "Clip", str(tmp_path), config())
+    app = FlowApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        table = app.query_one("#jobs", DataTable)
+        assert table.row_count == 1
+        await table.remove()
+        app.job_highlighted()
+        app.refresh_queue()
+        assert db.get(jid)["state"] == "queued"
+
+
 async def test_cloud_source_finder_uses_verified_remote_and_falls_back(tmp_path, monkeypatch):
     from textual.widgets import Button, Select
     from flow.cloud_picker import CloudSourcePicker
