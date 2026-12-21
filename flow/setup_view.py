@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 import uuid
 import webbrowser
 from pathlib import Path
@@ -14,6 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Collapsible, Select, Static
 
 from .capacity import mounted_volumes
+from .appearance import PALETTES, wordmark
 from .components import BREW_RELEASE, IINA_SITE, PACKAGES, brew_page, check_tools, install_tools
 from .config import config, save_config, tool
 from .db import Database
@@ -61,7 +63,11 @@ def connect_drive(name):
 
 
 class PackageChoice(Checkbox):
-    BUTTON_INNER = "✓"
+    BUTTON_INNER = "●"
+
+
+def package_title(package):
+    return {"transmission-cli": "Transmission", "deno": "Deno", "ffmpeg": "FFmpeg", "iina": "IINA"}.get(package, package)
 
 
 class QuickSetup(ModalScreen):
@@ -80,16 +86,23 @@ class QuickSetup(ModalScreen):
 
     def compose(self):
         with Vertical(id="setup-panel"):
-            yield Static("", id="setup-step")
+            with Horizontal(id="setup-header"):
+                yield Static("", id="setup-logo")
+                yield Static("", id="setup-step")
             yield Static("", id="setup-title", classes="section")
             with VerticalScroll(id="setup-content"):
                 with Vertical(classes="setup-page", id="setup-tools"):
-                    yield Static("Прямые ссылки и копирование уже доступны.", id="setup-basic")
+                    yield Static("Ссылки на файлы и копирование работают сразу.", id="setup-basic")
                     yield Static("Проверяем программы на Mac…", id="setup-tools-note")
+                    yield Static("", id="setup-live")
                     with Vertical(id="setup-programs"):
+                        yield Static("Уже установлено", id="setup-ready", classes="pkg-heading")
                         for package in PACKAGES:
                             yield Static("", id="state-" + package, classes="pkg-state")
+                        yield Static("Можно установить", id="setup-missing", classes="pkg-heading")
+                        for package in PACKAGES:
                             yield PackageChoice(id="pkg-" + package, classes="pkg")
+                            yield Static("", id="need-" + package, classes="pkg-state")
                     with Horizontal(id="setup-brew-actions"):
                         yield Button("Установить выбранное", id="setup-install", variant="primary")
                         yield Button("Открыть Homebrew ↗", id="setup-brew")
@@ -140,22 +153,43 @@ class QuickSetup(ModalScreen):
                 yield Button("Далее", id="setup-next", variant="primary")
 
     def on_mount(self):
+        self.activity = self.set_interval(.2, self.draw_activity, pause=True)
         self.show_step()
         self.inspect_tools()
         self.call_after_refresh(self.scan)
         self.query_one("#setup-next").focus()
 
     def on_resize(self, event):
-        self.set_class(event.size.height < 31, "compact-setup")
+        self.set_class(event.size.height < 39, "compact-setup")
+        if self.is_mounted:
+            self.draw_step()
+
+    def draw_step(self):
+        size = self.app.size
+        compact = size.width < 61 or size.height < 24 or self.step != 0
+        small = not compact and (size.width < 79 or size.height < 28)
+        header = self.query_one("#setup-header")
+        header.set_class(compact, "simple-header")
+        header.set_class(small, "mini-header")
+        if not compact:
+            palette = PALETTES.get(self.app.theme, PALETTES["flow-dark"])
+            self.query_one("#setup-logo", Static).update(wordmark(palette, small))
+        label = f"Шаг {self.step + 1} из 4"
+        paths = ("Программы", "Папка", "Google Диск", "Итог")
+        dots = "  ".join("●" if i <= self.step else "○" for i in range(4))
+        line = f"◢◤  Flow    ·    {label}    {dots}" if compact else f"{label}\n{paths[self.step]}\n{dots}"
+        self.query_one("#setup-step", Static).update(Text(line))
 
     def show_step(self):
         from .ui import destination_label
 
-        self.query_one("#setup-step", Static).update(f"Flow   ·   Шаг {self.step + 1} из 4")
+        self.draw_step()
         self.query_one("#setup-title", Static).update(self.titles[self.step])
         for i, page in enumerate(self.query(".setup-page")):
             page.display = self.step == i
         self.query_one("#setup-back").display = self.step != 0
+        self.query_one("#setup-next", Button).variant = (
+            "default" if self.step == 0 and any(self.tools.get(p) != "ok" for p in PACKAGES) else "primary")
         self.query_one("#setup-next", Button).label = "Готово" if self.step == 3 else "Далее"
         self.query_one("#setup-location", Static).update(Text(destination_label(self.folder)))
         self.query_one("#setup-result", Static).update(Text(
@@ -170,27 +204,66 @@ class QuickSetup(ModalScreen):
 
     def inspect_tools(self, selected=()):
         self.checking = True
-        if not self.tools:
-            for selector in ("#setup-programs", "#setup-brew-actions", "#setup-iina"):
-                self.query_one(selector).display = False
-        self.query_one("#setup-programs").disabled = True
-        self.query_one("#setup-brew-actions").disabled = True
-        self.query_one("#setup-tools-note", Static).update("Проверяем программы на Mac…")
+        self.started_at = time.monotonic()
+        self.install_plan = list(selected)
+        self.install_results = {}
+        self.installing = None
+        self.query_one("#setup-live").display = bool(selected)
+        for selector in ("#setup-programs", "#setup-brew-actions", "#setup-iina"):
+            self.query_one(selector).display = False
         if selected:
             self.busy = True
             self.query_one("#setup-actions").disabled = True
+            self.query_one("#setup-content").scroll_home(animate=False)
+        self.draw_activity()
+        self.activity.resume()
         # A fast probe may finish before Textual marks the new screen mounted.
         self.call_after_refresh(self.check_packages, selected)
 
+    def draw_activity(self):
+        if not self.is_mounted or not self.checking:
+            return
+        elapsed = time.monotonic() - self.started_at
+        spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[int(elapsed * 5) % 10]
+        duration = f"{int(elapsed)//60:02}:{int(elapsed)%60:02}"
+        count = len(self.install_plan)
+        if self.installing:
+            number = self.install_plan.index(self.installing) + 1
+            label = f"Установка  ·  {number} из {count}  ·  {package_title(self.installing)}"
+        else:
+            label = "Проверяем результат" if count else "Проверяем программы на Mac"
+        self.query_one("#setup-tools-note", Static).update(Text(f"{spinner}  {label}    {duration}"))
+
+    def installation_stage(self, current, completed=None, ok=False):
+        if not self.is_mounted:
+            return
+        self.installing = current
+        if completed:
+            self.install_results[completed] = ok
+        active = self.app.current_theme.primary
+        lines = Text()
+        for name in self.install_plan:
+            if name == current:
+                marker, state, color = "→", "Устанавливается", active
+            elif name in self.install_results:
+                marker, state, color = ("✓", "Установлено", "") if self.install_results[name] else (
+                    "!", "Нужна проверка", "bold")
+            else:
+                marker, state, color = "·", "Ожидает", "dim"
+            lines.append(f" {marker}  {package_title(name):<20} {state}\n", color)
+        lines.append("\nПосле установки Flow ещё раз проверит программы.", "dim")
+        self.query_one("#setup-live", Static).update(lines)
+        self.draw_activity()
+
     @work(thread=True, group="setup-tools")
     def check_packages(self, selected):
-        if selected:
+        for name in selected:
+            self.app.call_from_thread(self.installation_stage, name)
             try:
-                install_tools(selected, lambda name: self.app.call_from_thread(
-                    self.status, f"Устанавливаем {name}… Это может занять несколько минут."))
+                failed = install_tools([name], lambda _: None)
             except (OSError, RuntimeError, ValueError):
-                pass  # Recheck each tool, including when a previous package succeeded.
-            self.app.call_from_thread(self.status, "Проверяем результат…")
+                failed = [name]
+            self.app.call_from_thread(self.installation_stage, None, name, not failed)
         tools = check_tools()
         if self.is_mounted:
             self.app.call_from_thread(self.show_packages, tools, selected)
@@ -199,6 +272,8 @@ class QuickSetup(ModalScreen):
         if not self.is_mounted:
             return
         self.checking = False
+        self.activity.pause()
+        self.query_one("#setup-live").display = False
         if selected:
             self.busy = False
             self.query_one("#setup-actions").disabled = False
@@ -207,37 +282,44 @@ class QuickSetup(ModalScreen):
                         "Не удалось установить " + ", ".join(failed) + ". Откройте подсказку о ручной установке.")
         brew = tools["brew"] == "ok"
         missing = [p for p in PACKAGES if tools[p] != "ok"]
-        self.query_one("#setup-programs").disabled = False
         self.query_one("#setup-programs").display = True
         self.query_one("#setup-brew-actions").display = True
-        self.query_one("#setup-brew-actions").disabled = False
         self.query_one("#setup-install").display = bool(missing and brew)
         self.query_one("#setup-brew").display = not brew
         self.query_one("#setup-iina").display = "iina" in missing
+        ready = len(PACKAGES) - len(missing)
+        self.query_one("#setup-ready").display = ready > 0
+        self.query_one("#setup-ready", Static).update(f"Уже установлено  ·  {ready}")
+        self.query_one("#setup-missing").display = bool(missing)
+        heading = "Можно установить" if brew else "Пока не установлено"
+        self.query_one("#setup-missing", Static).update(f"{heading}  ·  {len(missing)}")
         for package, (task, _) in PACKAGES.items():
             box = self.query_one("#pkg-" + package, Checkbox)
             ok = tools[package] == "ok"
             box.display = not ok and brew
             box.value = tools[package] == "missing" and (
                 box.value if self.tools.get(package) == "missing" else package != "transmission-cli")
-            label = task if package == "iina" else task + "  ·  " + package
-            if tools[package] == "broken":
-                label += "  ·  ошибка запуска"
+            label = Text(f"{package_title(package):<16}")
+            label.append("Ошибка запуска" if tools[package] == "broken" else task, "dim")
             box.label = label
             state = self.query_one("#state-" + package, Static)
-            state.display = not box.display
-            state.update(Text(("✓  " + label + "  ·  готово") if ok else "·  " + label))
-            state.set_class(ok, "pkg-ready")
+            state.display = ok
+            state.update(Text.assemble((" ✓  ", self.app.current_theme.primary), label))
+            needed = self.query_one("#need-" + package, Static)
+            needed.display = not ok and not brew
+            needed.update(Text(" ·  ") + label)
         self.tools = tools
+        self.selection_changed()
         if not brew:
             note = ("Homebrew не найден." if tools["brew"] == "missing" else "Homebrew не запускается.")
             note += (" Скачайте и откройте .pkg, затем повторите проверку." if brew_page() == BREW_RELEASE
                      else " Выполните инструкцию на brew.sh и повторите проверку.")
         elif missing:
-            note = "Homebrew готов. Отметьте программы для установки."
+            note = "✓  Homebrew готов. Остальные программы можно добавить позже."
         else:
             note = "✓  Homebrew и все программы на месте. Можно идти дальше."
         self.query_one("#setup-tools-note", Static).update(note)
+        self.query_one("#setup-next", Button).variant = "default" if missing and not self.step else "primary"
         manual = ["brew install " + ("--cask " if p == "iina" else "") + p for p in missing]
         self.query_one("#setup-manual", Static).update(Text(
             "Команды для Терминала после установки Homebrew\n" + "\n".join(manual) if manual else ""))
@@ -247,6 +329,15 @@ class QuickSetup(ModalScreen):
         self.query_one("#setup-return").display = bool(missing)
         if tools["rclone"] == "ok" and (selected or getattr(self, "drive_error", False)):
             self.scan()
+
+    @on(Checkbox.Changed, ".pkg")
+    def selection_changed(self):
+        if not self.tools:
+            return
+        count = sum(box.value for box in self.query(PackageChoice) if box.display)
+        install = self.query_one("#setup-install", Button)
+        install.label = f"Установить выбранное · {count}" if count else "Установить выбранное"
+        install.disabled = not count
 
     @work(thread=True, exclusive=True, group="setup-scan")
     def scan(self):

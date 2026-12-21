@@ -14,7 +14,6 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Offset
 from textual.screen import ModalScreen
-from textual.theme import Theme
 from textual.widgets import (
     Button,
     Checkbox,
@@ -27,14 +26,13 @@ from textual.widgets import (
     ListView,
     Select,
     Static,
-    Switch,
     TabbedContent,
     TabPane,
     TextArea,
 )
 from . import __version__
 from .catalog import analyze, audit, compare_or_wait, episode, folder_key, import_library, output_name, upload_item, video_details, size_details, suggested_folder
-from .config import GIB, config, pretty_bytes, save_config
+from .config import config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
@@ -49,7 +47,8 @@ from .capacity import capacity_snapshot, capacity_label
 from . import encoding_status as encoding
 from .watch_view import WatchBrowser
 from .help_view import HelpView
-from .update_view import UpdatePanel
+from .settings_view import Preferences
+from .appearance import PALETTES, text_theme
 
 
 class FormScroll(VerticalScroll):
@@ -664,39 +663,6 @@ class WatchTools(ModalScreen):
         self.check_status(f'Проверено файлов: {len(rows)}')
 
 
-SETTING_LABELS = {
-    "destination": "Папка назначения по умолчанию",
-    "watch_root": "Облачная папка просмотра",
-    "watch_show_progress": "Показывать просмотренное время у видео",
-    "watch_table_background": "Подложка списка во вкладке Смотреть",
-    "movie_folders": "Создавать отдельную папку для фильма и его версий",
-    "mode": "Способ скачивания",
-    "parallelism": "Одновременных заданий при ручном запуске / в быстром режиме (1–4)",
-    "quality": "Качество видео",
-    "container": "Формат видео",
-    "audio_only": "По умолчанию только аудио",
-    "audio_format": "Формат аудио",
-    "audio_language": "Языки аудио по умолчанию (ru,en)",
-    "cookie_file": "Файл cookies Netscape для источников с авторизацией (необязательно)",
-    "subtitles": "Языки субтитров (например ru,en; пусто — без субтитров)",
-    "metadata": "Встраивать метаданные",
-    "thumbnail": "Встраивать обложку",
-    "min_free_gib": "Защитный резерв свободного места, ГБ",
-    "temp_limit_gib": "Лимит временной области, ГБ",
-    "retries": "Число повторных попыток",
-    "rate_limit": "Лимит скорости (например 5M; пусто — без лимита)",
-    "temp_dir": "Рабочая папка внутри данных Flow",
-    "notifications": "Уведомления macOS",
-    "background": "Продолжать работу после закрытия интерфейса",
-    "autostart": "Автозапуск очереди при входе в macOS",
-    "check_updates": "Проверять новые версии на GitHub при запуске, не чаще раза в день",
-    "naming": "Имена: {title}, {id}, {playlist}",
-    "auto_cleanup": "Удалять проверенные временные файлы Flow",
-    "playlist_folders": "Предлагать отдельную папку плейлиста",
-    "series_folders": "Автоматически распределять серии по сезонам",
-}
-
-
 class FlowApp(App):
     CSS_PATH = "ui.tcss"
     ENABLE_COMMAND_PALETTE = False
@@ -745,39 +711,22 @@ class FlowApp(App):
         self.capacity_info = {}
         self.connected_clouds = set()
         self.capacity_key = None
-        self.register_theme(
-            Theme(
-                name="flow-dark",
-                primary="#bada98",
-                secondary="#c9b99a",
-                accent="#bada98",
-                foreground="#e8ebe2",
-                background="#141915",
-                surface="#202720",
-                panel="#252e25",
-                dark=True,
-            )
-        )
-        self.register_theme(
-            Theme(
-                name="flow-light",
-                primary="#486d35",
-                secondary="#826644",
-                accent="#486d35",
-                foreground="#253020",
-                background="#f5f6ef",
-                surface="#ffffff",
-                panel="#e9eedf",
-                dark=False,
-            )
-        )
-        self.theme = config()["theme"]
+        for name in PALETTES:
+            self.register_theme(text_theme(name))
+        cfg = config()
+        self.set_appearance(cfg["theme"], cfg["ui_layout"])
+
+    def set_appearance(self, theme, layout):
+        if self.theme != theme:
+            self.theme = theme
+            self.last_queue = None
+        self.set_class(layout == "compact", "dense-ui")
+        self.set_class(layout == "focus", "focus-ui")
 
     def compose(self):
         cfg = config()
         with Horizontal(id="brand"):
-            yield Static(f"[b]Flow[/b]  [dim]{__version__}[/dim]", id="logo")
-            yield Static("Загрузки под контролем", id="tagline")
+            yield Static(f"◢◤ [b]Flow[/b]  [dim]{__version__}[/dim]", id="logo")
         yield Static("", id="health")
         with TabbedContent(initial="new", id="tabs"):
             with TabPane("Добавить", id="new"):
@@ -942,14 +891,11 @@ class FlowApp(App):
                         ("Отменить", "cancel"),
                     ):
                         yield Button(label, id=id_)
-                with Collapsible(title="Порядок очереди", collapsed=True):
+                with Collapsible(title="Порядок очереди и сон Mac", collapsed=True):
                     yield Button("Выше в очереди", id="up")
+                    yield Static("Экран можно погасить. При закрытой крышке или принудительном сне "
+                                 "передача может приостановиться до пробуждения Mac.", classes="muted", id="queue-note")
                 yield Static("", id="job-summary", classes="muted")
-                yield Static(
-                    "Экран можно выключить: Flow предотвращает автоматический сон во время передачи. Закрытая крышка или принудительный сон приостанавливают сеть; очередь восстановится после пробуждения.",
-                    classes="muted",
-                    id="queue-note",
-                )
             with TabPane("Смотреть", id="library"):
                 with Vertical(id="watch-pane"):
                     with Horizontal(id="watch-root-toolbar"):
@@ -962,81 +908,7 @@ class FlowApp(App):
                     yield Button("Подробности", id="history-details")
                     yield Button("Удалить запись из истории", id="forget")
             with TabPane("Настройки", id="settings"):
-                with VerticalScroll():
-                    yield Static("Flow · ваши правила загрузки", classes="section")
-                    yield Button("Быстрая настройка…", id="setup-open", variant="primary")
-                    yield Static("Папка загрузки, Google Диск и индикатор свободного места", classes="muted")
-                    yield UpdatePanel()
-                    groups = {
-                        "Загрузки и место": (
-                            "quality",
-                            "container",
-                            "mode",
-                            "parallelism",
-                            "retries",
-                            "rate_limit",
-                            "min_free_gib",
-                            "temp_limit_gib",
-                            "auto_cleanup",
-                        ),
-                        "Фоновая работа": ("background", "autostart", "notifications", "check_updates"),
-                        "Видео, аудио и имена": (
-                            "audio_only",
-                            "audio_format",
-                            "audio_language",
-                            "subtitles",
-                            "metadata",
-                            "thumbnail",
-                            "naming",
-                            "playlist_folders",
-                            "series_folders",
-                        ),
-                        "Хранилища и служебные параметры": (
-                            "destination",
-                            "watch_root",
-                            "watch_show_progress",
-                            "watch_table_background",
-                            "movie_folders",
-                            "cookie_file",
-                            "temp_dir",
-                        ),
-                    }
-                    choices = {
-                        "mode": [
-                            ("Надёжный · по одному файлу", "safe"),
-                            ("Быстрый · параллельно", "fast"),
-                            ("Потоковый · прямые ссылки", "stream"),
-                        ],
-                        "quality": [
-                            ("Лучшее доступное", "best"),
-                            *[(x + "p", x) for x in ("2160", "1440", "1080", "720", "480", "360")],
-                        ],
-                        "container": [("MKV", "mkv"), ("MP4", "mp4")],
-                        "audio_format": [(x.upper(), x) for x in ("m4a", "mp3", "opus", "flac")],
-                    }
-                    for title, keys in groups.items():
-                        with Collapsible(title=title, collapsed=title != "Загрузки и место"):
-                            for key in keys:
-                                yield Label(SETTING_LABELS[key])
-                                if isinstance(cfg[key], bool):
-                                    yield Switch(cfg[key], id="setting-" + key)
-                                elif key in choices:
-                                    yield Select(
-                                        choices[key], value=str(cfg[key]), allow_blank=False, id="setting-" + key
-                                    )
-                                else:
-                                    value = cfg[key] * GIB / 10**9 if key in ("min_free_gib", "temp_limit_gib") else cfg[key]
-                                    yield Input(str(value), id="setting-" + key)
-                    with Collapsible(title="Диагностика и хранилища", collapsed=True):
-                        yield Button("Выбрать папку загрузки…", id="storage-browse")
-                        yield Button("Обновить список хранилищ", id="storage-refresh")
-                        yield Static("", id="storage-list")
-                        with Horizontal(classes="buttons"):
-                            yield Button("Диагностика", id="doctor")
-                            yield Button("Уведомление · тест", id="notify-test")
-                            yield Button("Запустить очередь", id="start-worker")
-                        yield Static("", id="diagnostics")
-                yield Button("Сохранить настройки", id="save-settings", variant="primary")
+                yield Preferences(cfg)
             with TabPane("Помощь", id="help"):
                 yield HelpView(id="help-view")
         yield Footer()
@@ -1084,6 +956,7 @@ class FlowApp(App):
             self.storage_refresh()
             self.refresh_queue()
             self.refresh_source_ui()
+            self.query_one(Preferences).remember(**values)
             self.notify("Готово. Настройки можно изменить в любой момент.")
         if self.show_welcome:
             self.show_welcome = False
@@ -1127,6 +1000,8 @@ class FlowApp(App):
         self.set_class(event.size.width < 85, "narrow")
         self.set_class(event.size.height < 24, "short-terminal")
         self.last_queue = None
+        if self.is_mounted and self.query("#jobs"):
+            self.call_after_refresh(self.refresh_queue)
 
     def action_new(self):
         self.query_one("#tabs", TabbedContent).active = "new"
@@ -1150,8 +1025,13 @@ class FlowApp(App):
             self.call_after_refresh(reveal)
 
     def action_theme_switch(self):
-        self.theme = "flow-light" if self.theme == "flow-dark" else "flow-dark"
-        save_config({"theme": self.theme})
+        if len(self.screen_stack) > 1:
+            return
+        prefs = self.query_one(Preferences)
+        name = "flow-light" if self.current_theme.dark else "flow-dark"
+        save_config({"theme": name})
+        self.set_appearance(name, prefs.layout_name)
+        prefs.remember(theme=name)
 
     def on_unmount(self):
         self.analysis_cancel.set()
@@ -1179,6 +1059,7 @@ class FlowApp(App):
             return
         kind = self.query_one("#source-kind", Select).value
         self.upload_mode = kind == "upload"
+        self.query_one("#source-hint").set_class(kind == "torrent", "torrent-hint")
         cloud = kind == "cloud"
         self.query_one("#source-actions").display = kind in ("upload", "torrent", "cloud")
         self.query_one("#sources").display = not cloud
@@ -1472,17 +1353,21 @@ class FlowApp(App):
                         fraction = encoded["fraction"] if encoded else j["progress"]
                         percent = int(fraction * 100)
                         percent_text = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
-                        bar = "━" * (percent // 20) + "─" * (5 - percent // 20)
+                        filled = min(5, max(0, round(fraction * 5)))
+                        progress = Text(f"{percent_text:<4}", no_wrap=True)
+                        progress.append("━" * filled, self.current_theme.primary)
+                        progress.append("─" * (5 - filled), "dim")
                         graphed = j["id"] in self.transfer_graphs.histories
                         label = queue_title(j)
                         if graphed:
                             table.inline_graphs[j["id"]] = self.transfer_graphs.lines(
-                                j, self.size.width - (3 if self.size.width < 85 else 5), self.theme == "flow-light")
-                        status = Text(version_status(j, by_id), no_wrap=True, overflow="ellipsis")
+                                j, self.size.width - (3 if self.size.width < 85 else 5), color=self.current_theme.primary)
+                        status = Text(version_status(j, by_id), no_wrap=True, overflow="ellipsis",
+                                      style=self.current_theme.primary if graphed else "bold" if j["error"] else "")
                         cells = [
-                            Text(label),
+                            Text(label, no_wrap=True, overflow="ellipsis"),
                             status,
-                            percent_text if compact else f"{percent_text} {bar}",
+                            percent_text if compact else progress,
                         ]
                         fresh = time.time() - j.get("progress_at", 0) < 8
                         if not compact:
@@ -1496,7 +1381,8 @@ class FlowApp(App):
                         if compact and encoded:
                             cells[2] = Text(f"{percent_text}\n{encoding.rate_label(encoded['rate'], encoded['estimated_rate'])}\n" + encoding.amount_label(encoded).replace(' ', ''), no_wrap=True)
                         elif compact and graphed:
-                            cells[2] = Text(f"{percent}% · {pretty_bytes(j['speed'] if fresh else 0)}/с", no_wrap=True)
+                            rate = pretty_bytes(j["speed"]).replace(" ", "") + "/с" if fresh and j["speed"] else "—"
+                            cells[2] = Text(f"{percent}% {rate}", no_wrap=True)
                         elif compact and j["state"] == "queued":
                             cells[2] = Text(size_label({"bytes": j["bytes_total"], "approximate": j["bytes_approx"]})
                                             if j["bytes_total"] else byte_progress(j), no_wrap=True)
@@ -1562,8 +1448,8 @@ class FlowApp(App):
                 route = "Google Диск → " + dest
             elif current["kind"] == "upload":
                 route = "Копирование → " + dest if not current["options"].get("delete_original") else "Перемещение → " + dest
-            elif current["state"] == "downloading" and (current["kind"] in ("video", "direct")
-                                                        or remote(current["dest"])):
+            elif current["state"] == "downloading" and (remote(current["dest"]) or (
+                    current["kind"] in ("video", "direct") and current["dest"].startswith("/Volumes/"))):
                 route = "Сначала на Mac → " + dest
             else:
                 route = "Сохранить → " + dest
@@ -1610,6 +1496,8 @@ class FlowApp(App):
         for name in ("pause", "resume", "queue-later", "details", "cancel", "up"):
             button = self.query_one("#" + name, Button)
             button.disabled = job is None
+            if name == "details":
+                button.label = "Детали" if self.size.width < 75 else "Подробности"
             if job and name == "resume":
                 button.disabled = job["state"] not in (
                     "queued",
@@ -1621,7 +1509,7 @@ class FlowApp(App):
                 )
             if name == "resume":
                 button.label = (("Сейчас" if self.size.width < 85 else "Запустить сейчас")
-                                if job and job["state"] == "queued" else "Продолжить")
+                                if job and job["state"] == "queued" else "Далее" if self.size.width < 75 else "Продолжить")
                 button.tooltip = "Запустить сейчас, в том числе параллельно с текущими файлами"
             if name == "queue-later":
                 button.tooltip = "Ждать завершения текущих файлов и продолжить автоматически"
@@ -1654,7 +1542,11 @@ class FlowApp(App):
                 text += "\n" + job["error"]
             if job["state"] == "waiting_network":
                 text += f"\nАвтоматическая попытка через {max(0, int(job['next_try'] - time.time()))} с. Можно нажать «Продолжить» сейчас."
-        self.query_one("#job-summary", Static).update(Text(text))
+        summary = self.query_one("#job-summary", Static)
+        summary.update(Text(text))
+        summary.display = bool(job and (job["error"] or job["state"] not in ("downloading", "uploading")
+                                        or self.size.width < 114 or job["options"].get("variant_parent")
+                                        or (job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"))))
 
     def queue_control(self, jid, action):
         Database().control(jid, action)
@@ -1689,7 +1581,11 @@ class FlowApp(App):
                 recent = Database().setting("watch_download_folder", str(Path.home() / "Downloads"))
                 self.push_screen(DestinationPicker(self.cloud_destination or recent, local_only=True),
                                  self.cloud_destination_choice)
-            elif action in ("browse", "storage-browse"):
+            elif action == "storage-browse":
+                field = self.query_one("#setting-destination", Input)
+                self.push_screen(DestinationPicker(field.value), lambda choice: self.destination_chosen(
+                    choice, lambda path: setattr(field, "value", path) if path else None))
+            elif action == "browse":
                 self.push_screen(
                     DestinationPicker(self.query_one("#destination", Input).value), self.destination_chosen
                 )
@@ -1780,8 +1676,10 @@ class FlowApp(App):
             save_config({"destination": p, "recent": recent})
             self.query_one("#destination", Input).value = p
             self.query_one("#setting-destination", Input).value = p
+            self.query_one(Preferences).remember(destination=p)
             choices = list(dict.fromkeys(cfg["favorites"] + recent))
             self.query_one("#favorite", Select).set_options([(x, x) for x in choices])
+            self.query_one("#location-options").display = True
 
     def pick_cloud_source(self):
         from .cloud_picker import CloudSourcePicker
@@ -1813,6 +1711,7 @@ class FlowApp(App):
         choices = list(dict.fromkeys(cfg["favorites"] + cfg["recent"]))
         if local_only:
             choices = [path for path in choices if not remote(path)]
+        self.query_one("#location-options").display = bool(choices)
         self.query_one("#favorite", Select).set_options([(path, path) for path in choices])
 
     def cloud_destination_choice(self, choice):
@@ -1863,20 +1762,20 @@ class FlowApp(App):
         self.show_queue(jid)
         self.notify("Скачивание добавлено в очередь" if created else "Источник уже в очереди")
 
-    def destination_chosen(self, choice):
+    def destination_chosen(self, choice, picked=None):
         if choice:
             kind, start = choice
             if kind == "setup":
                 self.open_setup()
             elif kind == "local":
-                self.native_folder(start)
+                self.native_folder(start, picked)
             elif kind == "drive-finder":
-                self.native_drive_folder(start)
+                self.native_drive_folder(start, picked)
             else:
-                self.push_screen(Browser(start), self.picked)
+                self.push_screen(Browser(start), picked or self.picked)
 
     @work(thread=True, exclusive=True, group="native-folder")
-    def native_drive_folder(self, start):
+    def native_drive_folder(self, start, picked=None):
         try:
             from .drive_folders import finder_root, cloud_choice
 
@@ -1887,16 +1786,16 @@ class FlowApp(App):
             selected = choose_folder(str(initial if initial.is_dir() else root))
             if selected:
                 cloud = cloud_choice(start, root, selected)
-                self.app.call_from_thread(self.picked, cloud)
+                self.app.call_from_thread(picked or self.picked, cloud)
         except Exception as e:
             self.app.call_from_thread(self.notify, str(e), severity="error", timeout=12)
 
     @work(thread=True, exclusive=True, group="native-folder")
-    def native_folder(self, start):
+    def native_folder(self, start, picked=None):
         try:
             selected = choose_folder(start)
             if selected:
-                self.app.call_from_thread(self.picked, selected)
+                self.app.call_from_thread(picked or self.picked, selected)
         except Exception as e:
             self.app.call_from_thread(self.notify, str(e), severity="error")
 
@@ -2697,46 +2596,43 @@ class FlowApp(App):
             self.notify("Источник не сообщил достаточно данных о сериале или плейлисте")
 
     def save_settings(self):
-        c = config()
+        prefs = self.query_one(Preferences)
+        prefs.error("")
+        changes = prefs.values()
+        if changes is None:
+            return
+        invalid = "destination"
         try:
-            for key in SETTING_LABELS:
-                w = self.query_one("#setting-" + key)
-                if isinstance(c[key], bool):
-                    c[key] = w.value
-                elif key in ("min_free_gib", "temp_limit_gib"):
-                    displayed = float(w.value)
-                    if displayed != c[key] * GIB / 10**9:
-                        c[key] = displayed * 10**9 / GIB
-                elif isinstance(c[key], int):
-                    c[key] = int(w.value)
-                elif isinstance(c[key], float):
-                    c[key] = float(w.value)
-                else:
-                    c[key] = w.value
-            save_config(c)
-            for name, key in (
-                ("quality", "quality"),
-                ("container", "container"),
-                ("mode", "mode"),
-                ("audio-format", "audio_format"),
-            ):
-                self.query_one("#" + name, Select).value = str(c[key])
-            for name, key in (("audio-only", "audio_only"), ("metadata", "metadata"), ("thumbnail", "thumbnail")):
-                self.query_one("#" + name, Checkbox).value = c[key]
-            self.query_one("#destination", Input).value = str(c["destination"])
-            self.query_one("#library-summary", Static).update(Text(destination_label(c["watch_root"])))
-            self.query_one("#movie-folders", Checkbox).value = c["movie_folders"]
+            if "destination" in changes:
+                changes["destination"] = destination(changes["destination"])
+                volume_identity(changes["destination"])
+            invalid = "watch_root"
+            if "watch_root" in changes:
+                changes["watch_root"] = destination(changes["watch_root"])
+            invalid = "temp_dir" if "temp_dir" in changes else None
+            save_config(changes)
+        except (ValueError, OSError, FlowError) as exc:
+            prefs.error(str(exc), invalid)
+            return
+        prefs.remember(**changes)
+        for name, key in (("quality", "quality"), ("container", "container"), ("mode", "mode"),
+                          ("audio-format", "audio_format"), ("audio-only", "audio_only"),
+                          ("metadata", "metadata"), ("thumbnail", "thumbnail"), ("movie-folders", "movie_folders"),
+                          ("audio-language", "audio_language"), ("subtitles", "subtitles"), ("destination", "destination")):
+            if key in changes:
+                self.query_one("#" + name).value = changes[key]
+        if "destination" in changes and not remote(changes["destination"]):
+            self.cloud_destination = changes["destination"]
+        if "watch_root" in changes:
+            self.query_one("#library-summary", Static).update(Text(destination_label(changes["watch_root"])))
             self.query_one("#watch-browser", WatchBrowser).loaded = False
+        if "autostart" in changes:
             from .services import configure_autostart
-
-            configure_autostart(c["autostart"])
+            configure_autostart(changes["autostart"])
+        if changes.get("background"):
             from .services import ensure_worker
-
-            if c["background"]:
-                ensure_worker()
-            self.notify("Настройки сохранены")
-        except Exception as e:
-            self.notify(str(e), severity="error")
+            ensure_worker()
+        self.notify("Настройки сохранены")
 
     def forget(self, jid):
         Database().control(jid, "forget")
@@ -2856,6 +2752,7 @@ class FlowApp(App):
             self.query_one("#library-summary", Static).update(Text(destination_label(path)))
             self.query_one("#setting-watch_root", Input).value = path
             save_config({"watch_root": path})
+            self.query_one(Preferences).remember(watch_root=path)
             self.query_one("#watch-browser", WatchBrowser).load_folder("")
 
     def choose_audio_tracks(self):

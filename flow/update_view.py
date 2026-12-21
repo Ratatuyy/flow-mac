@@ -112,6 +112,6 @@ class UpdatePanel(Vertical):
         self.tag = tag
         self.query_one("#release-install").display = bool(tag)
         if tag:
-            self.app.notify(f"Доступен Flow {tag[1:]}. Откройте «Настройки» для установки.", timeout=10)
+            self.app.notify(f"Доступен Flow {tag[1:]}. Откройте «Настройки» → «Обновления».", timeout=10)
         text = f"Flow {__version__}   ·   " + (message or ("Доступен " + tag if tag else "Последняя версия установлена"))
         self.query_one("#release-status", Static).update(Text(text))

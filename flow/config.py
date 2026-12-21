@@ -31,6 +31,7 @@ DEFAULTS = {
     "background": True,
     "autostart": True,
     "theme": "flow-dark",
+    "ui_layout": "classic",
     "naming": "{title} [{id}]",
     "favorites": [],
     "recent": [],
@@ -94,7 +95,10 @@ def validate_config(c: dict) -> None:
         raise ValueError("Резерв и рабочая область должны быть не меньше 1.074 ГБ")
     if str(c["quality"]) not in ("best", "2160", "1440", "1080", "720", "480", "360"):
         raise ValueError("Качество: best или 2160/1440/1080/720/480/360")
-    if c["theme"] not in ("flow-dark", "flow-light"):
+    from .appearance import PALETTES, LAYOUTS
+    if c.get("ui_layout", "classic") not in LAYOUTS:
+        raise ValueError("Неизвестный вид интерфейса")
+    if c["theme"] not in PALETTES:
         raise ValueError("Неизвестная тема")
     if c["container"] not in ("mkv", "mp4"):
         raise ValueError("Контейнер: mkv или mp4")

@@ -81,7 +81,7 @@ class HistoryGraph(Static):
                 previous = point
             previous_bucket = b
         result = Text(no_wrap=True)
-        color = '#bada98' if self.app.theme != 'flow-light' else '#486d35'
+        color = self.app.current_theme.primary
         for row, cells in enumerate(canvas):
             for col, value in enumerate(cells):
                 faint = extrema[row][col]

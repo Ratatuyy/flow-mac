@@ -110,7 +110,7 @@ class PlaybackGraph(Static):
         width, height = max(2, self.content_size.width), max(2, self.content_size.height)
         values = [point[1] for point in self.points][-width:]
         return Text('\n'.join(line_chart(values, width, height, max(values, default=0))),
-                    style='#486d35' if self.app.theme == 'flow-light' else '#bada98', no_wrap=True)
+                    style=self.app.current_theme.primary, no_wrap=True)
 
     def on_mouse_move(self, event):
         points = self.points[-max(2, self.content_size.width):]

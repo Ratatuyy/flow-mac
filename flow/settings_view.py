@@ -1,0 +1,266 @@
+"""One preferences section at a time, with a live, reversible appearance preview."""
+from __future__ import annotations
+
+import math
+from rich.text import Text
+from textual import on
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import Button, Input, Select, Static, Switch
+
+from .appearance import LAYOUTS, PALETTES
+from .config import GIB, config
+from .update_view import UpdatePanel
+
+
+GROUPS = {
+    "look": ("Оформление", "Выберите тему и примерьте её на любой вкладке.", (
+        ("watch_show_progress", "Показывать время просмотра"),
+        ("watch_table_background", "Подложка списка в «Смотреть»"),
+    )),
+    "downloads": ("Загрузки", "Эти параметры действуют для новых заданий.", (
+        ("mode", "Порядок загрузки"),
+        ("parallelism", "Одновременно файлов · 1–4"),
+        ("retries", "Повторных попыток · 0–20"),
+        ("rate_limit", "Лимит скорости"),
+        ("auto_cleanup", "Очищать временные файлы после проверки"),
+    )),
+    "video": ("Видео и звук", "Сжатие выключено. Дополнительные копии можно выбрать при добавлении.", (
+        ("quality", "Качество видео"), ("container", "Формат видео"),
+        ("audio_only", "Скачивать только звук"), ("audio_format", "Формат аудио"),
+        ("audio_language", "Языки звука"), ("subtitles", "Языки субтитров"),
+        ("metadata", "Сохранять метаданные"), ("thumbnail", "Добавлять обложку"),
+    )),
+    "folders": ("Папки и имена", "Куда складывать новые файлы и как упорядочивать сериалы.", (
+        ("destination", "Сохранять в"), ("watch_root", "Папка для просмотра"),
+        ("movie_folders", "Отдельная папка для фильма и его версий"),
+        ("series_folders", "Разделять серии по сезонам"),
+        ("playlist_folders", "Предлагать папку для плейлиста"),
+        ("naming", "Шаблон имени"),
+    )),
+    "space": ("Место на диске", "При достижении лимита Flow подождёт, пока освободится место.", (
+        ("min_free_gib", "Оставлять свободно, ГБ"),
+        ("temp_limit_gib", "Для временных файлов, ГБ"),
+        ("temp_dir", "Рабочая папка Flow"),
+    )),
+    "system": ("Фоновая работа", "Как Flow ведёт себя после закрытия окна и при входе в macOS.", (
+        ("background", "Продолжать после закрытия"),
+        ("autostart", "Запускать очередь при входе в macOS"),
+        ("notifications", "Показывать уведомления"),
+    )),
+    "updates": ("Обновления", "Новая версия устанавливается только с вашего согласия.", (
+        ("check_updates", "Искать обновления при запуске раз в день"),
+    )),
+    "tools": ("Диагностика", "Проверка программ, доступ к источникам и служебные действия.", (
+        ("cookie_file", "Путь к файлу cookies"),
+    )),
+}
+CHOICES = {
+    "mode": [("По одному файлу", "safe"), ("Параллельно", "fast"), ("Поток для прямых ссылок", "stream")],
+    "quality": [("Лучшее доступное", "best"), *[(x + "p", x) for x in ("2160", "1440", "1080", "720", "480", "360")]],
+    "container": [("MKV", "mkv"), ("MP4", "mp4")],
+    "audio_format": [(x.upper(), x) for x in ("m4a", "mp3", "opus", "flac")],
+}
+HINTS = {
+    "rate_limit": "Без лимита · например, 5M", "audio_language": "Автоматически · например, ru,en",
+    "subtitles": "Без субтитров · например, ru,en", "cookie_file": "Необязательно · формат Netscape",
+    "naming": "{title} [{id}]",
+}
+SPACE = ("min_free_gib", "temp_limit_gib")
+FIELDS = {key: (section, title) for section, (_, _, fields) in GROUPS.items() for key, title in fields}
+
+
+def displayed(key, value):
+    if isinstance(value, bool):
+        return value
+    return str(value * GIB / 10**9 if key in SPACE else value)
+
+
+class Preferences(Vertical):
+    def __init__(self, cfg):
+        super().__init__(id="preferences")
+        self.original = cfg.copy()
+        self.preview_theme = cfg["theme"]
+        self.page = "look"
+        self.ready = False
+
+    def compose(self):
+        with Horizontal(id="prefs-head"):
+            yield Button("Быстрая настройка…", id="setup-open", classes="text-action",
+                         tooltip="Установить программы, выбрать папку или подключить Google Диск")
+            yield Static("Программы, папка и Google Диск", id="prefs-setup-hint")
+        yield Select([(title, key) for key, (title, _, _) in GROUPS.items()],
+                     value=self.page, allow_blank=False, id="prefs-picker")
+        with Horizontal(id="prefs-body"):
+            with VerticalScroll(id="prefs-nav"):
+                for section, (title, _, _) in GROUPS.items():
+                    yield Button(title, id="nav-" + section, classes="prefs-link")
+            with VerticalScroll(id="prefs-content"):
+                for section, (title, hint, fields) in GROUPS.items():
+                    with Vertical(id="page-" + section, classes="prefs-page"):
+                        yield Static(title, classes="section prefs-title")
+                        yield Static(hint, classes="prefs-intro")
+                        if section == "look":
+                            with Vertical(id="palette-list"):
+                                for name in PALETTES:
+                                    yield Button("", id="palette-" + name, classes="palette")
+                            yield Static("", id="palette-caption")
+                            yield Static("Вид интерфейса", classes="section layout-title")
+                            yield Select([(name, key) for key, (name, _) in LAYOUTS.items()],
+                                         value=self.original["ui_layout"], allow_blank=False, id="prefs-layout")
+                            yield Static("", id="layout-caption")
+                        for key, label in fields:
+                            value = displayed(key, self.original[key])
+                            toggle = isinstance(value, bool)
+                            with Horizontal(classes="pref-row pref-toggle" if toggle else "pref-row pref-field"):
+                                yield Static(label, classes="pref-label")
+                                if toggle:
+                                    yield Switch(value, id="setting-" + key, animate=False)
+                                elif key in CHOICES:
+                                    yield Select(CHOICES[key], value=value, allow_blank=False, id="setting-" + key)
+                                else:
+                                    yield Input(value, placeholder=HINTS.get(key, ""), id="setting-" + key)
+                            if key == "destination":
+                                yield Button("Выбрать папку…", id="storage-browse", classes="text-action")
+                        if section == "folders":
+                            yield Static("В имени можно использовать {title}, {id} и {playlist}.", classes="muted")
+                        if section == "space":
+                            yield Button("Обновить список дисков", id="storage-refresh", classes="text-action")
+                            yield Static("", id="storage-list")
+                        if section == "system":
+                            yield Button("Проверить уведомления", id="notify-test")
+                        if section == "updates":
+                            yield UpdatePanel()
+                        if section == "tools":
+                            with Horizontal(classes="buttons"):
+                                yield Button("Диагностика", id="doctor")
+                                yield Button("Запустить очередь", id="start-worker")
+                            yield Static("", id="diagnostics")
+        yield Static("", id="prefs-error")
+        with Horizontal(id="prefs-foot"):
+            yield Button("Сохранить", id="save-settings", variant="primary")
+            yield Button("Отменить изменения", id="prefs-undo", classes="text-action")
+            yield Static("", id="prefs-state")
+
+    def on_mount(self):
+        self.go("look")
+        self.mark_theme()
+        self.ready = True
+        self.call_after_refresh(self.feedback)
+
+    def go(self, section):
+        self.page = section
+        for name in GROUPS:
+            self.query_one("#page-" + name).display = name == section
+            self.query_one("#nav-" + name).set_class(name == section, "active-pref")
+        self.query_one("#prefs-picker", Select).value = section
+        self.query_one("#prefs-content").scroll_home(animate=False)
+
+    @on(Button.Pressed, ".prefs-link")
+    def page_selected(self, event):
+        event.stop()
+        self.go(event.button.id.removeprefix("nav-"))
+
+    @on(Select.Changed, "#prefs-picker")
+    def page_picked(self, event):
+        if event.value in GROUPS and event.value != self.page and event.select.value == event.value:
+            self.go(event.value)
+
+    def mark_theme(self):
+        for name, p in PALETTES.items():
+            selected = name == self.preview_theme
+            button = self.query_one("#palette-" + name, Button)
+            button.set_class(selected, "chosen")
+            button.label = Text.assemble(("✓ " if selected else "  "), ("██", p.primary),
+                                         ("██", p.secondary), ("██", p.panel), "  " + p.label)
+        label = PALETTES[self.preview_theme].label
+        self.query_one("#palette-caption", Static).update(f"Тема «{label}»    ·    Ctrl+T переключает «Хвою» и «Лён»")
+
+    @on(Button.Pressed, ".palette")
+    def select_theme(self, event):
+        event.stop()
+        self.preview_theme = event.button.id.removeprefix("palette-")
+        self.mark_theme()
+        self.apply_preview()
+
+    @property
+    def layout_name(self):
+        return self.query_one("#prefs-layout", Select).value
+
+    def apply_preview(self):
+        self.app.set_appearance(self.preview_theme, self.layout_name)
+        self.feedback()
+
+    def feedback(self):
+        if not self.ready or not self.is_mounted or not self.query("#prefs-state"):
+            return
+        changed = self.preview_theme != self.original["theme"] or self.layout_name != self.original["ui_layout"]
+        changed = changed or any(self.query_one("#setting-" + k).value != displayed(k, self.original[k]) for k in FIELDS)
+        self.query_one("#layout-caption", Static).update(LAYOUTS[self.layout_name][1])
+        self.query_one("#prefs-state", Static).update("Есть изменения" if changed else "Сохранено")
+        self.query_one("#prefs-undo").disabled = not changed
+
+    @on(Switch.Changed)
+    @on(Input.Changed)
+    @on(Select.Changed)
+    def setting_changed(self, event):
+        if not self.ready or not event.control.id or not self.is_mounted:
+            return
+        if event.control.id == "prefs-layout" and self.layout_name in LAYOUTS:
+            self.apply_preview()
+        elif event.control.id.startswith("setting-"):
+            self.feedback()
+
+    def error(self, message, key=None):
+        if key:
+            self.go(FIELDS[key][0])
+            self.query_one("#setting-" + key).focus()
+        self.query_one("#prefs-error", Static).update(Text(message))
+
+    def values(self):
+        result = {}
+        for key, (_, label) in FIELDS.items():
+            w = self.query_one("#setting-" + key)
+            if w.value == displayed(key, self.original[key]):
+                continue
+            try:
+                if key in SPACE:
+                    value = float(w.value.strip().replace(",", ".")) * 10**9 / GIB
+                    if not math.isfinite(value) or value < 1:
+                        raise ValueError
+                elif key in ("parallelism", "retries"):
+                    value = int(w.value)
+                    if value not in (range(1, 5) if key == "parallelism" else range(21)):
+                        raise ValueError
+                else:
+                    value = w.value
+                if key in ("destination", "watch_root", "temp_dir") and not value.strip():
+                    self.error(label + " — укажите папку.", key)
+                    return None
+                result[key] = value
+            except (ValueError, OverflowError):
+                hint = "Укажите не меньше 1,074 ГБ." if key in SPACE else "Введите целое число в указанном диапазоне."
+                self.error(label + ". " + hint, key)
+                return None
+        return {**result, "theme": self.preview_theme, "ui_layout": self.layout_name}
+
+    def remember(self, **saved):
+        # A wizard or a destination picker can also commit individual settings.
+        self.original.update(saved)
+        for key in FIELDS.keys() & saved.keys():
+            field = self.query_one("#setting-" + key)
+            value = displayed(key, saved[key])
+            if field.value != value:
+                field.value = value
+        if "theme" in saved:
+            self.preview_theme = saved["theme"]
+            self.mark_theme()
+        self.feedback()
+
+    @on(Button.Pressed, "#prefs-undo")
+    def discard(self, event):
+        event.stop()
+        cfg = config()
+        self.query_one("#prefs-layout", Select).value = cfg["ui_layout"]
+        self.remember(**cfg)
+        self.error("")
+        self.apply_preview()

@@ -59,9 +59,9 @@ class TransferGraphs:
             stale = now - job.get("progress_at", 0) > 8
             history.append((now, 0 if stale else max(0, job["speed"]), job["progress"]))
 
-    def lines(self, job, width, light=False):
+    def lines(self, job, width, color="#bada98"):
         history = self.histories[job["id"]][1]
         chart_width = max(2, width - 2)
         speeds = [row[1] for row in history][-chart_width:]
         chart = line_chart(speeds, chart_width, 3, max(speeds, default=0))
-        return [Text(" " + curve, style="#486d35" if light else "#bada98", no_wrap=True) for curve in chart]
+        return [Text(" " + curve, style=color, no_wrap=True) for curve in chart]
