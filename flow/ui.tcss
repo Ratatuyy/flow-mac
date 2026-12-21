@@ -21,7 +21,8 @@ TabPane { padding: 1 2; }
 #new-form { height: 1fr; min-height: 3; }
 #primary-actions { height: 3; margin: 0; background: $surface; }
 #primary-actions #enqueue { width: auto; min-width: 27; }
-#primary-actions #analyze { width: 22; }
+#primary-actions #analyze { width: 1fr; max-width: 35; background: transparent; border: none; color: $primary; }
+#primary-actions #analyze:focus, #primary-actions #analyze:hover { text-style: underline; }
 #stop-analysis { display: none; width: 10; min-width: 8; }
 #destination-summary { height: auto; min-height: 3; width: 1fr; color: $foreground; margin-bottom: 0; padding: 1 0; }
 #download-summary { margin: 0; }
@@ -99,7 +100,7 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 #version-plan { margin: 0; }
 .text-action { width: auto; min-width: 0; height: 1; min-height: 1; border: none; padding: 0; background: transparent; color: $primary; text-style: none; margin: 0 2 0 0; }
 .text-action:hover, .text-action:focus { background: transparent; text-style: underline; }
-#edit-versions { margin: 0 0 1 0; }
+#format-actions { height: 1; margin: 1 0; }
 #help-view { height: 1fr; }
 #help-nav, #help-levels { height: auto; min-height: 1; margin-bottom: 1; }
 .narrow #help-levels { layout: vertical; height: 3; }
@@ -163,3 +164,7 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 #setup-actions Button { width: 12; min-width: 8; }
 #setup-cancel { background: transparent; border: none; }
 #setup-open { width: auto; margin-bottom: 1; }
+UpdatePanel { height: auto; margin-bottom: 1; }
+#release-status { height: auto; color: $text-muted; }
+#release-actions { height: 3; }
+#release-actions Button { width: auto; }

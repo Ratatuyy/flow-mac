@@ -1,39 +1,24 @@
 #!/usr/bin/env python3
-"""Install/update only Flow's isolated environment and launcher."""
-
-from pathlib import Path
+"""Bootstrap only from a local, user-selected checkout, even with python -I."""
 import os
 import shutil
-import subprocess
 import sys
+from pathlib import Path
 
-source = Path(__file__).resolve().parent
-base = Path.home() / "Library/Application Support/Flow"
-base.mkdir(parents=True, exist_ok=True, mode=0o700)
-python = shutil.which("python3.13") or shutil.which("python3.12") or shutil.which("python3.11")
-if not python:
-    raise SystemExit("Установите Python 3.11+ через Homebrew: brew install python@3.13")
-venv = base / "venv"
-if not (venv / "bin/python").exists():
-    subprocess.run([python, "-m", "venv", str(venv)], check=True)
-subprocess.run([str(venv / "bin/python"), "-m", "pip", "install", "--upgrade", "--constraint", str(source / "requirements.lock"), str(source)], check=True)
-launcher = Path.home() / ".local/bin/flow"
-launcher.parent.mkdir(parents=True, exist_ok=True)
-target = venv / "bin/flow"
-if launcher.is_symlink() and launcher.resolve() == target.resolve():
-    pass
-elif launcher.exists() or launcher.is_symlink():
-    raise SystemExit("Команда flow уже занята другой программой. Её файл не изменён.")
-else:
-    launcher.symlink_to(target)
-subprocess.run(
-    [
-        str(venv / "bin/python"),
-        "-c",
-        'from flow.db import Database; import sys; Database().set_setting("source_path",sys.argv[1])',
-        str(source),
-    ],
-    check=True,
-)
-print("Flow установлен. Запуск: flow")
-print("Данные и журналы:", base)
+root = Path(__file__).resolve().parent
+if not (3, 11) <= sys.version_info[:2] <= (3, 13):
+    for name in ("python3.13", "python3.12", "python3.11"):
+        if executable := shutil.which(name):
+            os.execv(executable, [executable, "-I", str(root / "install.py")])
+    sys.exit("Нужен Python 3.11–3.13. Запустите bash install.sh --with-tools")
+sys.path.insert(0, str(root))
+
+from flow.installation import install, InstallError
+
+try:
+    version = install(root, report=print)
+except (InstallError, OSError) as exc:
+    sys.exit("Установка Flow не завершена. " + str(exc))
+print(f"Flow {version} установлен. Запуск: ~/.local/bin/flow")
+if not shutil.which("flow"):
+    print('Для короткой команды в этом окне выполните export PATH="$HOME/.local/bin:$PATH"')

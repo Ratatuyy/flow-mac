@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -26,7 +26,7 @@ def parser():
     p.add_argument("--dest", help="Папка: gdrive:Путь или локальный путь")
     p.add_argument("--enqueue", action="store_true", help="Добавить без интерфейса (для скриптов)")
     p.add_argument("--move", action="store_true", help="Удалить локальный оригинал после проверки копии")
-    p.add_argument("--yes", action="store_true", help="Явное подтверждение удаления оригинала")
+    p.add_argument("--yes", action="store_true", help="Подтверждение удаления исходника или установки обновления")
     p.add_argument("--stop", action="store_true", help="Остановить Flow Watch")
     p.add_argument("--no-open", action="store_true", help="Запустить просмотр без открытия браузера")
     p.add_argument("--json", action="store_true", help="Машиночитаемый вывод")
@@ -207,16 +207,23 @@ def main():
             else:
                 print(json.dumps(audit(), ensure_ascii=False, indent=2))
         elif command == "update":
-            # Only update this isolated environment from a user-specified local source, not arbitrary remote code.
-            source = (
-                Path(args.sources[0]).expanduser().resolve()
-                if args.sources
-                else Path(Database().setting("source_path", str(Path(__file__).resolve().parent.parent)))
-            )
-            if not (source / "pyproject.toml").is_file():
-                raise FlowError("Укажите папку исходников Flow с pyproject.toml")
-            subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", str(source)], check=True)
-            print("Flow обновлён. Перезапустите фоновые службы: flow service stop, затем flow service start.")
+            from .installation import install
+            from .updates import latest, apply_release
+
+            if args.sources:
+                if len(args.sources) != 1:
+                    raise FlowError("Укажите одну папку исходников Flow")
+                version = install(Path(args.sources[0]).expanduser().resolve(), report=print)
+            else:
+                tag = latest()
+                if not tag:
+                    print("У вас актуальная версия Flow " + __version__)
+                    return
+                if not args.yes:
+                    print(f"Доступна версия {tag}. Для установки выполните flow update --yes")
+                    return
+                version = apply_release(tag)
+            print(f"Flow {version} установлен. Заново откройте интерфейс. Уже открытый просмотр продолжит работу.")
         elif command in ("pause", "resume", "cancel"):
             if not args.sources:
                 raise FlowError("Укажите ID задания")
@@ -239,7 +246,9 @@ def main():
             else:
                 from .ui import FlowApp
 
-                FlowApp(sources, upload).run()
+                if FlowApp(sources, upload).run() == "relaunch":
+                    launcher = str(Path.home() / ".local/bin/flow")
+                    os.execv(launcher, [launcher])
     except KeyboardInterrupt:
         print("\nFlow закрыт. Фоновая очередь сохраняется.", file=sys.stderr)
     except Exception as e:

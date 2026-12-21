@@ -49,6 +49,7 @@ from .capacity import capacity_snapshot, capacity_label
 from . import encoding_status as encoding
 from .watch_view import WatchBrowser
 from .help_view import HelpView
+from .update_view import UpdatePanel
 
 
 class FormScroll(VerticalScroll):
@@ -688,6 +689,7 @@ SETTING_LABELS = {
     "notifications": "Уведомления macOS",
     "background": "Продолжать работу после закрытия интерфейса",
     "autostart": "Автозапуск очереди при входе в macOS",
+    "check_updates": "Проверять новые версии на GitHub при запуске, не чаще раза в день",
     "naming": "Имена: {title}, {id}, {playlist}",
     "auto_cleanup": "Удалять проверенные временные файлы Flow",
     "playlist_folders": "Предлагать отдельную папку плейлиста",
@@ -810,11 +812,12 @@ class FlowApp(App):
                             prompt="Избранные и недавние папки",
                             id="favorite",
                         )
-                    yield Static("3. Проверьте результат", classes="section")
+                    yield Static("3. Что сохранится", classes="section")
                     yield Static("", id="download-summary", classes="muted")
                     yield Static("", id="version-plan", classes="muted")
-                    yield Button("Выбрать версии…", id="edit-versions", classes="text-action")
-                    yield Button("Аудиодорожки…", id="choose-audio-tracks", classes="text-action")
+                    with Horizontal(id="format-actions"):
+                        yield Button("Выбрать версии…", id="edit-versions", classes="text-action")
+                        yield Button("Аудиодорожки…", id="choose-audio-tracks", classes="text-action")
                     with Collapsible(title="Качество и способ скачивания", id="download-options", collapsed=True):
                         with Horizontal(classes="row"):
                             yield Select(
@@ -908,7 +911,6 @@ class FlowApp(App):
                         )
                     yield Static("", id="torrent-preview", classes="muted")
                     yield Input(id="torrent-indices", classes="hidden")
-                    yield Button("Показать список до загрузки", id="analyze")
                     with Collapsible(title="Список видео и проверка совпадений", id="selection", collapsed=True):
                         with Horizontal(classes="buttons"):
                             yield Button("Отметить нескачанные", id="select-missing")
@@ -922,6 +924,7 @@ class FlowApp(App):
                 with Horizontal(id="primary-actions"):
                     yield Button("Начать загрузку", variant="primary", id="enqueue")
                     yield Button("Отмена", id="stop-analysis")
+                    yield Button("Показать список до загрузки", id="analyze")
             with TabPane("Очередь", id="queue"):
                 yield Static(
                     "«В очередь» — ждать и продолжить автоматически. «Продолжить» / «Запустить сейчас» — запуск сейчас, в том числе параллельно.", id="queue-status"
@@ -962,6 +965,7 @@ class FlowApp(App):
                     yield Static("Flow · ваши правила загрузки", classes="section")
                     yield Button("Быстрая настройка…", id="setup-open", variant="primary")
                     yield Static("Папка загрузки, Google Диск и индикатор свободного места", classes="muted")
+                    yield UpdatePanel()
                     groups = {
                         "Загрузки и место": (
                             "quality",
@@ -974,7 +978,7 @@ class FlowApp(App):
                             "temp_limit_gib",
                             "auto_cleanup",
                         ),
-                        "Фоновая работа": ("background", "autostart", "notifications"),
+                        "Фоновая работа": ("background", "autostart", "notifications", "check_updates"),
                         "Видео, аудио и имена": (
                             "audio_only",
                             "audio_format",
@@ -1031,10 +1035,6 @@ class FlowApp(App):
                             yield Button("Уведомление · тест", id="notify-test")
                             yield Button("Запустить очередь", id="start-worker")
                         yield Static("", id="diagnostics")
-                    yield Static(
-                        "Обновление Flow: flow update. Обновления внешних инструментов выполняются отдельно, чтобы не менять работающую среду неожиданно.",
-                        classes="muted",
-                    )
                 yield Button("Сохранить настройки", id="save-settings", variant="primary")
             with TabPane("Помощь", id="help"):
                 yield HelpView(id="help-view")
@@ -1178,7 +1178,7 @@ class FlowApp(App):
         self.query_one("#native-file", Button).label = ".torrent-файл…" if kind == "torrent" else "Файл…"
         self.query_one("#upload-options").display = kind == "upload"
         self.query_one("#download-options").display = kind == "link"
-        self.query_one("#analyze").display = kind == "link"
+        self.query_one("#analyze").display = kind == "link" and not self.preparing
         self.query_one("#choose-audio-tracks").display = kind == "link" and not self.query_one("#audio-only", Checkbox).value
         self.query_one("#source-hint", Static).update(
             {
@@ -1345,7 +1345,7 @@ class FlowApp(App):
             self.results = []
             self.analysis_source = None
             self.query_one("#analysis-status", Static).update({
-                "link": "Одна ссылка запускается сразу. Для плейлиста откроется выбор серий.",
+                "link": "Нажмите «Начать загрузку». Для плейлиста откроется выбор серий.",
                 "torrent": "Перед скачиванием выберите нужные файлы.",
                 "upload": "Проверьте папку назначения перед передачей.",
             }.get(event.value, ""))
@@ -2139,6 +2139,7 @@ class FlowApp(App):
         self.analysis_phase = "Список сохранён · проверяем совпадения в новой папке…"
         self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
         self.query_one("#analyze", Button).disabled = True
+        self.query_one("#analyze").display = False
         self.query_one("#stop-analysis", Button).display = True
         self.recheck_rows = rows
         self.check_destination(marker, rows, self.analysis_destination, target, self.folder_options(), self.analysis_cancel)
@@ -2214,6 +2215,7 @@ class FlowApp(App):
         self.query_one("#enqueue", Button).label = "Подготовка…"
         self.query_one("#enqueue", Button).disabled = True
         self.query_one("#analyze", Button).disabled = True
+        self.query_one("#analyze").display = False
         self.query_one("#stop-analysis", Button).display = True
         self.refresh_preparation()
         self._analyze_sources(marker, raw, self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel)
@@ -2233,6 +2235,7 @@ class FlowApp(App):
         self.query_one("#enqueue", Button).disabled = False
         self.query_one("#enqueue", Button).label = "Начать загрузку"
         self.query_one("#analyze", Button).disabled = False
+        self.query_one("#analyze").display = self.query_one("#source-kind", Select).value == "link"
         self.query_one("#stop-analysis", Button).display = False
 
     def cancel_preparation(self, message="Подготовка отменена. Загрузка не запущена."):

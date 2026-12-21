@@ -10,6 +10,7 @@ DEFAULTS = {
     "destination": str(Path.home() / "Downloads"),
     "watch_root": "gdrive:",
     "header_volume": "",
+    "check_updates": True,
     "mode": "safe",
     "parallelism": 2,
     "quality": "best",
