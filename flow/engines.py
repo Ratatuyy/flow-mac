@@ -226,71 +226,107 @@ def _download_video(source, stage, options, guard, progress):
     return media
 
 
+def direct_response(response, offset, previous):
+    """Validate the response before touching a previously downloaded prefix."""
+    response.raise_for_status()
+    headers = response.headers
+    if headers.get("content-encoding", "identity").lower() != "identity":
+        raise FlowError("Сервер изменил кодирование файла. Безопасное продолжение невозможно.")
+    raw_length = headers.get("content-length")
+    if raw_length is not None and not raw_length.isdecimal():
+        raise FlowError("Сервер вернул некорректный размер файла")
+    length = int(raw_length) if raw_length is not None else None
+    if response.status_code == 200 and "content-range" not in headers:
+        # The server ignored Range or If-Range no longer matched. Restart
+        # from its complete representation, never append it to the old part.
+        return 0, length, length
+    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", headers.get("content-range", ""), re.I)
+    if response.status_code != 206 or not match:
+        raise FlowError("Сервер вернул неверный диапазон продолжения")
+    first, last, total = map(int, match.groups())
+    if (first != offset or last < first or last >= total or
+            (length is not None and length != last - first + 1)):
+        raise FlowError("Диапазон не соответствует размеру файла. Полученные части сохранены.")
+    if offset and previous.get("total") not in (None, total):
+        raise FlowError("Изменился размер исходного файла. Создайте новое задание.")
+    return first, last + 1, total
+
+
+def direct_validator(metadata):
+    tag = metadata.get("etag")
+    return tag if tag and not tag.startswith("W/") else metadata.get("modified")
+
+
 def direct(source, stage, options, guard, progress):
     source = url(source)
     name = filename(Path(urlsplit(source).path).name or "download")
     target = stage / name
-    marker = stage / "direct-ready"
-    if target.exists() and marker.exists():
+    # Never confuse a file named after a control marker with the marker itself.
+    control = stage / ".http" if name.casefold() in ("direct-ready", "resume.json", "resume.tmp") else stage
+    control.mkdir(exist_ok=True)
+    marker = control / "direct-ready"
+    if target.is_file() and marker.is_file():
         return target
     part = stage / (name + ".part")
-    offset = part.stat().st_size if part.exists() else 0
-    resume = stage / "resume.json"
-    previous = json.loads(resume.read_text()) if resume.exists() else {}
-    validator = previous.get("etag") or previous.get("modified")
-    if not validator:
-        offset = 0
-    headers = (
-        {"Range": f"bytes={offset}-", "If-Range": validator, "Accept-Encoding": "identity"}
-        if offset
-        else {"Accept-Encoding": "identity"}
-    )
-    start = time.monotonic()
+    resume = control / "resume.json"
+    try:
+        previous = json.loads(resume.read_text())
+        if not isinstance(previous, dict):
+            previous = {}
+    except (FileNotFoundError, ValueError):
+        previous = {}
+    offset = part.stat().st_size if part.exists() and direct_validator(previous) else 0
+    if previous.get("total") is not None and offset >= previous["total"]:
+        offset = 0  # An interrupted final flush is not a receipt.
+    start, received = time.monotonic(), 0
     with httpx.Client(follow_redirects=True, timeout=30) as client:
-        with client.stream("GET", source, headers=headers) as response:
-            response.raise_for_status()
-            if offset and response.status_code != 206:
-                offset = 0
-            if offset and not response.headers.get("Content-Range", "").startswith(f"bytes {offset}-"):
-                raise FlowError("Сервер вернул неверный диапазон продолжения")
-            current_validator = response.headers.get("etag") or response.headers.get("last-modified")
-            if offset and validator != current_validator:
-                raise FlowError(
-                    "Источник изменился во время продолжения. Частичный файл сохранён; создайте новое задание."
-                )
-            resume.write_text(
-                json.dumps({"etag": response.headers.get("etag"), "modified": response.headers.get("last-modified")})
-            )
-            length = int(response.headers.get("content-length", 0))
-            total = offset + length if length else 0
-            current = offset
-            with part.open("ab" if offset else "wb") as out:
-                for chunk in response.iter_bytes(256 * 1024):
-                    guard()
-                    out.write(chunk)
-                    current += len(chunk)
-                    speed = (current - offset) / max(0.01, time.monotonic() - start)
-                    progress(
-                        current / total if total else 0,
-                        speed,
-                        (total - current) / speed if speed else 0,
-                        "downloading",
-                        downloaded=current,
-                        total=total,
-                    )
-                    limit = str(options.get("rate_limit", "")).strip()
-                    if limit:
-                        match = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmMgG]?)", limit)
-                        if not match:
-                            raise FlowError("Лимит скорости: число с необязательным K, M или G")
-                        rate = float(match[1]) * 1024 ** ({"": 0, "k": 1, "m": 2, "g": 3}[match[2].lower()])
-                        delay = (current - offset) / max(rate, 1) - (time.monotonic() - start)
-                        if delay > 0:
-                            time.sleep(min(delay, 0.5))
-                out.flush()
-                os.fsync(out.fileno())
-            if length and current != total:
-                raise FlowError("Прямая загрузка оборвалась до конца файла")
+        while True:
+            guard()
+            headers = {"Accept-Encoding": "identity"}
+            if offset:
+                headers.update({"Range": f"bytes={offset}-", "If-Range": direct_validator(previous)})
+            with client.stream("GET", source, headers=headers) as response:
+                offset, end, total = direct_response(response, offset, previous)
+                metadata = {"etag": response.headers.get("etag"), "modified": response.headers.get("last-modified"),
+                            "total": total}
+                if offset and direct_validator(previous) != direct_validator(metadata):
+                    raise FlowError("Источник изменился во время продолжения. Частичный файл сохранён. Создайте новое задание.")
+                if end != total and not direct_validator(metadata):
+                    raise FlowError("Сервер отправил часть файла без метки версии. Безопасное продолжение невозможно.")
+                current = offset
+                with part.open("ab" if offset else "wb") as out:
+                    temporary = control / "resume.tmp"
+                    temporary.write_text(json.dumps(metadata))
+                    temporary.replace(resume)
+                    for chunk in response.iter_bytes(256 * 1024):
+                        guard()
+                        if end is not None and current + len(chunk) > end:
+                            raise FlowError("Сервер передал данные за пределами запрошенного диапазона")
+                        out.write(chunk)
+                        current += len(chunk)
+                        received += len(chunk)
+                        speed = received / max(0.01, time.monotonic() - start)
+                        progress(current / total if total else 0, speed,
+                                 (total - current) / speed if total and speed else 0,
+                                 "downloading", downloaded=current, total=total or 0)
+                        limit = str(options.get("rate_limit", "")).strip()
+                        if limit:
+                            match = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmMgG]?)", limit)
+                            if not match:
+                                raise FlowError("Лимит скорости: число с необязательным K, M или G")
+                            rate = float(match[1]) * 1024 ** ({"": 0, "k": 1, "m": 2, "g": 3}[match[2].lower()])
+                            delay = received / max(rate, 1) - (time.monotonic() - start)
+                            if delay > 0:
+                                time.sleep(min(delay, 0.5))
+                    out.flush()
+                    os.fsync(out.fileno())
+                if end is not None and current != end:
+                    raise ConnectionError("Прямая загрузка оборвалась до конца фрагмента")
+                if total is None or current == total:
+                    break
+                offset, previous = current, metadata
+    if part.stat().st_size != current:
+        raise FlowError("Размер временного файла изменился. Проверьте накопитель.")
     part.rename(target)
     marker.write_text("ready")
     return target
@@ -334,8 +370,10 @@ def stream_direct(source, dest, guard, progress):
         with httpx.stream(
             "GET", url(source), follow_redirects=True, timeout=30, headers={"Accept-Encoding": "identity"}
         ) as response:
-            response.raise_for_status()
-            total = int(response.headers.get("Content-Length", 0))
+            _, end, full = direct_response(response, 0, {})
+            if end != full:
+                raise FlowError("Для передачи по частям выберите надёжный режим.")
+            total = full or 0
             for chunk in response.iter_bytes(256 * 1024):
                 guard()
                 p.stdin.write(chunk)
@@ -351,6 +389,8 @@ def stream_direct(source, dest, guard, progress):
                     downloaded=count,
                     total=total,
                 )
+        if full is not None and count != full:
+            raise ConnectionError("Облачная передача прервалась до конца исходного файла")
         p.stdin.close()
         deadline = time.monotonic() + 120
         while p.poll() is None:
