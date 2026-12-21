@@ -22,6 +22,18 @@ def timeline(*entries):
     return [{"at": at, "state": state} for at, state in entries]
 
 
+@pytest.mark.parametrize("kind", ["cloud", "torrent"])
+def test_download_straight_to_selected_volume(kind):
+    clip = job("clip", "downloading", kind=kind, done=450, dest="/Volumes/Travel SSD/Movies")
+    totals = group_totals([clip], {}, now=20)
+    assert totals["target"] == "Travel SSD"
+    assert totals["received"] == 450 and not totals["staging"]
+    clip["kind"] = "video"
+    assert group_totals([clip], {}, now=20)["target"] == "Временно на Mac"
+    clip["state"] = "processing"
+    assert group_totals([clip], {}, now=20)["target"] == "Travel SSD"
+
+
 def test_group_progress_counts_destination_once_and_includes_finished_files():
     jobs = [job("first", "done"), job("second", "uploading", 2000, 100)]
     events = {"first": timeline((0, "downloading"), (5, "uploading"), (15, "verifying"), (16, "done")),

@@ -1,6 +1,7 @@
 """Destination progress and wall-time throughput for a whole playlist."""
 
 import time
+from pathlib import PurePosixPath
 from statistics import median
 from .sizes import positive
 from .safety import remote
@@ -194,6 +195,24 @@ def transfer_phase(job, events):
                  if e["state"] in phases), job["state"])
 
 
+def writes_directly(job):
+    if remote(job["dest"]):
+        return False
+    plan = job["options"].get("video_variants")
+    return job.get("kind") == "torrent" or (
+        job.get("kind") == "cloud" and (not plan or "destination" in plan.get("original", []))
+    )
+
+
+def local_target(jobs):
+    mounts = {PurePosixPath(j["dest"]).parts[2] if j["dest"].startswith("/Volumes/") and
+              len(PurePosixPath(j["dest"]).parts) >= 3 else "" for j in jobs}
+    if len(mounts) != 1:
+        return "Разные диски"
+    name = mounts.pop()
+    return (name[:15] + "…" if len(name) > 16 else name) or "На MacBook"
+
+
 def group_totals(jobs, events, now=None):
     if not jobs:
         return None
@@ -218,6 +237,8 @@ def group_totals(jobs, events, now=None):
         # Processing is local publication, but cloud processing may only be
         # merging audio/video. A download never counts as cloud delivery.
         publishing = phase in (("uploading", "verifying") if is_cloud else ("processing", "uploading", "verifying"))
+        if phase == "downloading" and writes_directly(job):
+            publishing = True
         started = complete or publishing or any(
             e["state"] == "uploading" for e in events.get(job["id"], []))
         destination_started |= started
@@ -267,12 +288,16 @@ def group_totals(jobs, events, now=None):
         fraction, eta = 1, 0
     cloud_only = all(remote(j["dest"]) for j in jobs)
     target = "В облако" if cloud_only else "В назначение"
+    if not any(remote(j["dest"]) for j in jobs):
+        target = local_target(jobs)
     if cloud_only and all(j["dest"].split(":", 1)[0].startswith("gdrive") for j in jobs):
         target = "Google Диск"
     if any(j["meta"].get("variants_total_bytes") or j.get("kind") == "variant" for j in jobs):
         target = "Версии видео"
+    if not destination_started and not all(writes_directly(j) for j in jobs):
+        target = "Временно на Mac" if not cloud_only else "На MacBook"
     return dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
                 approximate=bool(approximate and ready < len(jobs)), average=average, fraction=fraction,
-                eta=eta, elapsed=elapsed, eta_scope=scope, target=target if destination_started else "На MacBook",
+                eta=eta, elapsed=elapsed, eta_scope=scope, target=target,
                 staging=not destination_started, torrent=all(j.get("kind") == "torrent" for j in jobs),
                 cloud_total=cloud_total, cloud_unknown=cloud_unknown, delivered=cloud_delivered)

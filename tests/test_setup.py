@@ -110,8 +110,10 @@ async def test_new_user_can_skip_without_changing_existing_choices(monkeypatch):
     assert not setup_view.first_run()
     app = FlowApp()
     async with app.run_test(size=(100, 40)) as pilot:
+        assert app.check_action("add", ())
         app.open_setup()
         await pilot.pause(.2)
+        assert not app.check_action("add", ())
         await pilot.press("escape")
         await pilot.pause()
         assert config()["watch_root"] == "own:Films"

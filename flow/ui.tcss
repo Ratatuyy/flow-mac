@@ -21,7 +21,7 @@ TabPane { padding: 1 2; }
 #new-form { height: 1fr; min-height: 3; }
 #primary-actions { height: 3; margin: 0; background: $surface; }
 #primary-actions #enqueue { width: auto; min-width: 27; }
-#primary-actions #analyze { width: 1fr; max-width: 35; background: transparent; border: none; color: $primary; }
+#primary-actions #analyze { width: 1fr; max-width: 35; height: 3; content-align: center middle; background: transparent; border: none; color: $primary; }
 #primary-actions #analyze:focus, #primary-actions #analyze:hover { text-style: underline; }
 #stop-analysis { display: none; width: 10; min-width: 8; }
 #destination-summary { height: auto; min-height: 3; width: 1fr; color: $foreground; margin-bottom: 0; padding: 1 0; }
@@ -162,7 +162,7 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 #setup-status { height: auto; max-height: 3; color: $warning; }
 #setup-actions { height: 3; align-horizontal: right; }
 #setup-actions Button { width: 12; min-width: 8; }
-#setup-cancel { background: transparent; border: none; }
+#setup-cancel { height: 3; content-align: center middle; background: transparent; border: none; }
 #setup-open { width: auto; margin-bottom: 1; }
 UpdatePanel { height: auto; margin-bottom: 1; }
 #release-status { height: auto; color: $text-muted; }

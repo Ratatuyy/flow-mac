@@ -1090,8 +1090,15 @@ class FlowApp(App):
 
     @on(TabbedContent.TabActivated)
     def watch_tab(self, event):
+        self.refresh_bindings()
         if event.pane.id == 'library':
             self.query_one('#watch-browser', WatchBrowser).activate()
+
+    def check_action(self, action, parameters):
+        if action in ("add", "analyze", "toggle"):
+            return bool(len(self.screen_stack) == 1 and self.query("#tabs") and
+                        self.query_one("#tabs", TabbedContent).active == "new")
+        return super().check_action(action, parameters)
 
     def action_analyze(self):
         if self.query_one("#source-kind", Select).value != "cloud":
@@ -1536,7 +1543,18 @@ class FlowApp(App):
                 + "». Нажмите «Продолжить» после исправления; «Отменить» пропустит задание."
             )
         elif pending:
-            self.worker_status("Скачать → отправить → проверить → следующий файл.")
+            current = next((j for j in pending if j["state"] in ACTIVE), pending[0])
+            dest = destination_label(current["dest"])
+            if current["kind"] == "cloud":
+                route = "Google Диск → " + dest
+            elif current["kind"] == "upload":
+                route = "Копирование → " + dest if not current["options"].get("delete_original") else "Перемещение → " + dest
+            elif current["state"] == "downloading" and (current["kind"] in ("video", "direct")
+                                                        or remote(current["dest"])):
+                route = "Сначала на Mac → " + dest
+            else:
+                route = "Сохранить → " + dest
+            self.worker_status(route)
         else:
             self.worker_status(
                 "Обнаружен прежний статус раздачи. Проверьте состояние Transmission."
