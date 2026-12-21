@@ -135,3 +135,20 @@ def test_tool_network_timeout_is_retryable(tmp_path, monkeypatch, translated):
     perform(db.claim())
     assert db.get(jid)["state"] == "waiting_network"
     assert p.read_bytes() == b"keep"
+
+
+def test_failed_notice_does_not_requeue_completed_file(tmp_path, monkeypatch):
+    from flow.worker import Executor
+
+    original = tmp_path / 'original'
+    original.write_bytes(b'content')
+    def broken_notice(self):
+        raise TimeoutError('Notification timed out')
+
+    monkeypatch.setattr(Executor, 'completed_notice', broken_notice)
+    db = Database()
+    jid = db.add('upload', str(original), 'item', str(tmp_path / 'out'), config())
+    perform(db.claim_next())
+    assert db.get(jid)['state'] == 'done'
+    assert (tmp_path / 'out/original').read_bytes() == original.read_bytes()
+    assert db.claim_next() is None

@@ -7,7 +7,7 @@ from urllib.parse import quote
 import httpx
 
 from .drive_upload import API, Drive, remote_config
-from .safety import FlowError
+from .safety import FlowError, NetworkInterruption
 
 WINDOW = 64 * 1024**2
 SLOW_AFTER = 4
@@ -115,7 +115,7 @@ class DriveRanges:
             attempt += 1
             if attempt < 8 and stop.wait(min(.25 * 2 ** attempt, 2, max(0, deadline - time.monotonic()))):
                 raise FlowError('Просмотр завершён')
-        raise FlowError('Google Drive не отвечает на повторные запросы фрагмента. Проверьте соединение и повторите просмотр.')
+        raise NetworkInterruption('Google Drive временно не отвечает на запросы фрагмента файла.')
 
 
 def drive_ranges(path, info):

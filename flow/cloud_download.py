@@ -1,15 +1,17 @@
 """Queued cloud-to-local downloads, with verified resumable parts on the target disk."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import shutil
+import stat
 import tempfile
 import time
 from pathlib import Path
 
 from .config import GIB, HOME
-from .safety import FlowError, Lock, WaitDisk, filename, hashes, join, remote, require_volume, safe_relative, volume_identity
+from .safety import FlowError, Lock, WaitDisk, WaitSpace, filename, hashes, join, remote, require_volume, safe_relative, volume_identity
 from .storage import listing, publish_local, stat_file, transfer
 from .variants import VIDEO_SUFFIXES, selection
 from .watch_cache import WatchCache, identity
@@ -97,6 +99,21 @@ def make_directory(path, base, guard):
 
 
 def download(ex):
+    try:
+        _download(ex)
+    except OSError as error:
+        raise_disk_error(error.errno)
+        raise
+
+
+def raise_disk_error(code):
+    if code in (errno.ENXIO, errno.ENODEV, errno.ENOTCONN, errno.ESTALE):
+        raise WaitDisk('Накопитель отключился. Подключите его снова, чтобы продолжить загрузку.')
+    if code in (errno.ENOSPC, errno.EDQUOT):
+        raise WaitSpace('Недостаточно места для записи. Освободите место на накопителе.')
+
+
+def _download(ex):
     job, source, meta = ex.job, ex.job['source'], ex.job['meta']
     if not remote(source) or remote(job['dest']):
         raise FlowError('Выберите источник на Google Диске и локальную папку назначения')
@@ -129,22 +146,59 @@ def download(ex):
     else:
         total = sum(item['identity']['Size'] for item in contents if not item['directory'])
         make_directory(target, folder, ex.guard)
-        offset = 0
+        download_folder(ex, contents, target, total, plan)
+        output = str(target)
+    ex.guard()
+    ex.db.update(job['id'], output=output, bytes_done=total, bytes_total=total, bytes_approx=0)
+
+
+def local_stamp(path, size):
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(st.st_mode) and st.st_size == size:
+        return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def download_folder(ex, contents, target, total, plan):
+    job = ex.job
+    # A receipt is scoped to this job's frozen listing and one verified output.
+    # Encodes and extra local copies must still run their own delivery checks.
+    simple = not plan or plan == {'original': ['destination']}
+    receipts = dict(job['meta'].get('cloud_verified', {})) if simple else {}
+    offset = 0
+    completed = 0
+    try:
         for item in contents:
+            ex.guard()
             path = target / safe_relative(item['path'])
             make_directory(path if item['directory'] else path.parent, target, ex.guard)
             if item['directory']:
                 continue
-            remote_file = join(source, item['source'])
+            size = item['identity']['Size']
+            key = item['path']
+            if receipts.get(key) and receipts[key] == local_stamp(path, size):
+                offset += size
+                completed += 1
+                continue
+            receipts.pop(key, None)
+            remote_file = join(job['source'], item['source'])
             info = checked_file(remote_file, item['identity'])
             item_meta = {'title': path.name, 'extractor_key': 'GoogleDrive',
-                         'cloud_relative_parent': path.parent.relative_to(folder).as_posix()}
+                         'cloud_relative_parent': path.parent.relative_to(Path(job['dest'])).as_posix()}
             complete_file(ex, remote_file, info, path, offset, total, item_meta, plan)
-            offset += info['Size']
+            if simple and (stamp := local_stamp(path, size)):
+                receipts[key] = stamp
+            completed += 1
+            offset += size
             ex.progress(offset / max(1, total), downloaded=offset, total=total)
-        output = str(target)
-    ex.guard()
-    ex.db.update(job['id'], output=output, bytes_done=total, bytes_total=total, bytes_approx=0)
+    except Exception:
+        # Persist once on interruption, avoiding a full metadata rewrite per file.
+        ex.db.update_meta(job['id'], cloud_verified=receipts, cloud_completed=completed)
+        raise
+    if 'cloud_verified' in job['meta']:
+        ex.db.update_meta(job['id'], cloud_verified={}, cloud_completed=completed)
 
 
 def complete_file(ex, source, info, target, offset, total, meta, plan):
@@ -251,14 +305,12 @@ def download_file(ex, source, info, target, offset, total):
 
 
 def receive(ex, source, info, target, offset, total):
-    import errno
-
     from .drive_stream import drive_ranges
 
     size = info['Size']
     root = target.parent / ('.flow-download-' + ex.job['id'])
     volume = download_volume(ex, target)
-    manager = WatchCache(root, limit=size, reserve=int(float(ex.cfg['min_free_gib']) * GIB))
+    manager = WatchCache(root, limit=size, reserve=int(float(ex.cfg['min_free_gib']) * GIB), download=True)
     prior = manager.status(source, info)['received']
 
     phase = 'downloading'
@@ -270,10 +322,9 @@ def receive(ex, source, info, target, offset, total):
             status = manager.status(source, info)
             if status['state'] == 'error':
                 message = status.get('error', 'Не удалось скачать файл. Полученные части сохранены.')
-                if status.get('error_kind') in ('ReadTimeout', 'ConnectTimeout', 'ConnectError', 'ConnectionError', 'TimeoutError', 'ReadError', 'RemoteProtocolError', 'PoolTimeout') or 'Google Drive не отвечает' in message:
+                raise_disk_error(status.get('error_errno'))
+                if status.get('retryable'):
                     raise ConnectionError(message)
-                if status.get('error_errno') in (errno.ENXIO, errno.ENODEV, errno.ENOTCONN):
-                    raise WaitDisk('Накопитель отключился. Подключите его снова; сохранённые части останутся на нём.')
                 raise FlowError(message)
             if status['state'] == 'ready':
                 break
@@ -310,9 +361,5 @@ def receive(ex, source, info, target, offset, total):
         except OSError:
             pass
         return {'md5': state['md5']}
-    except OSError as error:
-        if error.errno in (errno.ENXIO, errno.ENODEV, errno.ENOTCONN):
-            raise WaitDisk('Накопитель отключился. Подключите его снова; сохранённые части останутся на нём.') from error
-        raise
     finally:
         manager.close()

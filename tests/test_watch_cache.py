@@ -134,3 +134,40 @@ def test_oversized_file_and_symlink_are_rejected_before_network(tmp_path):
     linked.symlink_to(cache.root, target_is_directory=True)
     with pytest.raises(FlowError, match='Небезопасная'):
         c.WatchCache(linked).ready('cloud:movie', {'Size': 100})
+
+
+def test_removal_during_thread_start_does_not_leave_permanent_preparing(tmp_path, monkeypatch):
+    import errno
+
+    cache = c.WatchCache(tmp_path / 'cache', reserve=0, download=True)
+    info = {'Size': 20}
+    original = cache.folder
+    def gone(key):
+        if threading.current_thread() is not threading.main_thread():
+            raise OSError(errno.ENXIO, 'gone')
+        return original(key)
+
+    monkeypatch.setattr(cache, 'folder', gone)
+    cache.prepare('cloud:file', info, lambda: pytest.fail('Unexpected network request'))
+    wait(cache)
+    status = cache.status('cloud:file', info)
+    assert status['state'] == 'error' and status['error_errno'] == errno.ENXIO
+
+
+def test_incomplete_chunk_is_not_recorded_and_retry_reads_only_missing_bytes(tmp_path):
+    cache = c.WatchCache(tmp_path / 'cache', reserve=0, workers=1)
+    data, reads = b'ab' * 16, []
+    info = {'Size': len(data)}
+
+    class ShortSource(Source):
+        def iter_range(self, start, length, stop):
+            yield from super().iter_range(start, length - (1 if start else 0), stop)
+
+    cache.prepare('cloud:file', info, lambda: ShortSource(data, reads))
+    wait(cache)
+    status = cache.status('cloud:file', info)
+    assert status['state'] == 'error' and status['retryable']
+    cache.prepare('cloud:file', info, lambda: Source(data, reads))
+    wait(cache)
+    assert reads == [(0, 16), (16, 15), (16, 16)]
+    assert cache.ready('cloud:file', info).read_bytes() == data

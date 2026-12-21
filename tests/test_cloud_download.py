@@ -264,3 +264,83 @@ def test_download_verifies_after_close_when_filesystem_finalizes_timestamp(fixtu
         if thread.is_alive():
             f.db.control(jid, 'pause')
             thread.join(5)
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_interrupted_folder_skips_only_unchanged_verified_outputs(fixture, monkeypatch, replace):
+    f = fixture
+    root = 'cloud:Batch'
+    rows = [{**f.info, 'Path': name, 'Name': name, 'ID': name} for name in ('a.bin', 'b.bin', 'c.bin')]
+    reads, failures = [], {'b.bin', 'c.bin'}
+    def stat(source):
+        if source == root:
+            return {'IsDir': True}
+        name = source.split('/')[-1]
+        reads.append(name)
+        if name in failures:
+            failures.remove(name)
+            raise FlowError('dial tcp: lookup example.test: no such host')
+        return next(row for row in rows if row['Name'] == name)
+
+    monkeypatch.setattr(d, 'stat_file', stat)
+    monkeypatch.setattr(d, 'listing', lambda *a, **kw: rows)
+    monkeypatch.setattr('flow.drive_stream.drive_ranges', lambda *a: Source(f.data, f.reads))
+    jid, _ = d.enqueue(f.db, root, {'Name': 'Batch', 'IsDir': True}, str(f.folder))
+    f.db.update(jid, options={**f.db.get(jid)['options'], 'retries': 1})
+    perform(f.db.claim_next())
+    job = f.db.get(jid)
+    assert job['state'] == 'waiting_network' and job['meta']['cloud_completed'] == 1
+    assert 'автоматически' in job['error']
+    first = f.folder / 'Batch/a.bin'
+    if replace:
+        first.unlink()
+        first.write_bytes(b'x' * len(f.data))
+    f.db.update(jid, next_try=0)
+    perform(f.db.claim_next())
+    job = f.db.get(jid)
+    if replace:
+        assert job['state'] == 'error' and 'Перезапись' in job['error']
+        assert first.read_bytes() == b'x' * len(f.data)
+        return
+    assert job['state'] == 'waiting_network' and job['meta']['cloud_completed'] == 2
+    f.db.update(jid, next_try=0)
+    perform(f.db.claim_next())
+    assert f.db.get(jid)['state'] == 'done'
+    assert reads == ['a.bin', 'b.bin', 'b.bin', 'c.bin', 'c.bin']
+    assert all((f.folder / 'Batch' / row['Name']).read_bytes() == f.data for row in rows)
+    assert not f.db.get(jid)['meta']['cloud_verified']
+
+
+def test_disk_wait_does_not_spend_network_retries_and_retries_are_bounded(fixture, monkeypatch):
+    import errno
+
+    f = fixture
+    jid = f.add()
+    f.db.update(jid, options={**f.db.get(jid)['options'], 'retries': 1})
+    errors = iter([OSError(errno.ENXIO, 'gone'), OSError(errno.ENOSPC, 'full'), TimeoutError(), TimeoutError()])
+    def fail(*args):
+        raise next(errors)
+
+    monkeypatch.setattr(d, 'stat_file', fail)
+    for state in ('waiting_disk', 'waiting_space', 'waiting_network', 'error'):
+        f.db.update(jid, next_try=0)
+        perform(f.db.claim_next())
+        assert f.db.get(jid)['state'] == state
+    assert 'Продолжить' in f.db.get(jid)['error']
+    assert not f.reads
+
+
+@pytest.mark.parametrize('action', ['pause', 'cancel'])
+def test_control_during_network_failure_cannot_strand_job(fixture, monkeypatch, action):
+    f = fixture
+    jid = f.add()
+    def fail(*args):
+        f.db.control(jid, action)
+        raise ConnectionError('interrupted')
+
+    monkeypatch.setattr(d, 'stat_file', fail)
+    perform(f.db.claim_next())
+    job = f.db.get(jid)
+    assert job['state'] == ('paused' if action == 'pause' else 'cancelled')
+    assert not job['control']
+    assert not job['error']

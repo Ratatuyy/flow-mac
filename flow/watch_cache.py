@@ -12,7 +12,9 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from .config import HOME
-from .safety import FlowError
+import httpx
+
+from .safety import FlowError, NetworkInterruption, WaitSpace
 
 CHUNK = 4 * 1024**2
 LIMIT = 30 * 1000**3
@@ -30,9 +32,10 @@ def identity(path, info):
 
 
 class WatchCache:
-    def __init__(self, root=None, *, limit=LIMIT, reserve=RESERVE, workers=8):
+    def __init__(self, root=None, *, limit=LIMIT, reserve=RESERVE, workers=8, download=False):
         self.root = Path(root) if root else HOME / 'watch-cache'
         self.limit, self.reserve, self.workers = limit, reserve, workers
+        self.queued_download = download
         self.lock = threading.RLock()
         self.jobs = {}
         self.closed = threading.Event()
@@ -76,7 +79,9 @@ class WatchCache:
             target = self.root / key / 'video'
             if state.get('ready') and not target.is_symlink() and target.is_file():
                 stat = target.stat()
-                if stat.st_size == info['Size'] and stat.st_mtime_ns == state.get('mtime_ns'):
+                checksum = (info.get('Hashes') or {}).get('md5')
+                if (stat.st_size == info['Size'] and stat.st_mtime_ns == state.get('mtime_ns')
+                        and (not checksum or checksum == state.get('md5'))):
                     os.utime(target.parent, None)
                     return target
         return None
@@ -106,6 +111,15 @@ class WatchCache:
                     'received': received, 'total': info['Size'], 'speed': 0, 'eta': None}
 
     def make_room(self, key, size):
+        # A download folder belongs to the queue. Never evict other partial
+        # files here, even when the playback cache would do so.
+        own = self.folder(key) / 'video'
+        allocated = own.stat().st_blocks * 512 if own.is_file() and not own.is_symlink() else 0
+        need = max(0, size - allocated)
+        if self.queued_download:
+            if shutil.disk_usage(self.root).free < need + self.reserve:
+                raise WaitSpace('Не хватает места на накопителе с учётом резерва. Полученные части сохранены.')
+            return
         if size > self.limit:
             raise FlowError('Файл больше лимита подготовки 30 ГБ. Используйте потоковый просмотр или скачайте его в выбранную папку.')
         candidates, used = [], 0
@@ -123,9 +137,6 @@ class WatchCache:
                 if not active and folder.name != self.pinned:
                     candidates.append((folder.stat().st_mtime, folder, amount))
         # Reserve the entire new file, including sparse portions not written yet.
-        own = self.folder(key) / 'video'
-        allocated = own.stat().st_blocks * 512 if own.is_file() and not own.is_symlink() else 0
-        need = max(0, size - allocated)
         for _, folder, amount in sorted(candidates):
             if used + size <= self.limit and shutil.disk_usage(self.root).free >= need + self.reserve:
                 break
@@ -146,7 +157,9 @@ class WatchCache:
             self.folder(key)
             self.make_room(key, info['Size'])
             stop = threading.Event()
-            job = {'state': 'preparing', 'received': 0, 'total': info['Size'], 'speed': 0,
+            self.jobs.pop(key, None)
+            prior = self.status(path, info)['received']
+            job = {'state': 'preparing', 'received': prior, 'total': info['Size'], 'speed': 0,
                    'eta': None, 'stop': stop}
             self.jobs[key] = job
             thread = threading.Thread(target=self.download, args=(key, info, source_factory), daemon=True)
@@ -156,8 +169,18 @@ class WatchCache:
 
     def download(self, key, info, source_factory):
         from .power import active_transfer
-        with active_transfer():
-            self._download(key, info, source_factory)
+        try:
+            with active_transfer():
+                self._download(key, info, source_factory)
+        except Exception as error:
+            # Include setup failures (e.g. unplug between prepare and thread
+            # start), otherwise the UI keeps polling 'preparing' forever.
+            job = self.jobs[key]
+            job.update(state='paused' if job['stop'].is_set() else 'error', error_kind=type(error).__name__,
+                       error_errno=getattr(error, 'errno', None),
+                       retryable=isinstance(error, (TimeoutError, ConnectionError, httpx.TransportError)),
+                       error=str(error) if isinstance(error, FlowError) else 'Не удалось получить файл. Уже проверенные части сохранены.',
+                       speed=0, eta=None)
 
     def _download(self, key, info, source_factory):
         job, folder = self.jobs[key], self.folder(key)
@@ -176,6 +199,9 @@ class WatchCache:
             if (int(remote.get('size', -1)) != info['Size'] or not isinstance(expected, str)
                     or not re.fullmatch('[a-f0-9]{32}', expected)):
                 raise FlowError('Google Drive не предоставил проверочную сумму видео')
+            checksum = (info.get('Hashes') or {}).get('md5')
+            if checksum and checksum != expected:
+                raise FlowError('Файл на Google Диске изменился. Добавьте его в очередь заново.')
             count = (info['Size'] + CHUNK - 1) // CHUNK
             saved = self.saved(key)
             done = {i for i in saved.get('done', []) if isinstance(i, int) and 0 <= i < count}
@@ -194,7 +220,10 @@ class WatchCache:
                     raise FlowError('Подготовка приостановлена')
                 start = i * CHUNK
                 offset = start
-                for block in source.iter_range(start, min(CHUNK, info['Size'] - start), job['stop']):
+                length = min(CHUNK, info['Size'] - start)
+                for block in source.iter_range(start, length, job['stop']):
+                    if offset + len(block) > start + length:
+                        raise FlowError('Получены лишние данные фрагмента файла.')
                     view = memoryview(block)
                     while view:
                         wrote = os.pwrite(fd, view, offset)
@@ -208,6 +237,8 @@ class WatchCache:
                         speed = (job['received'] - baseline) / max(elapsed, .001)
                         job['speed'] = speed
                         job['eta'] = (info['Size'] - job['received']) / speed if speed else None
+                if offset != start + length:
+                    raise NetworkInterruption('Соединение прервалось до получения всего фрагмента.')
                 with self.lock:
                     os.fsync(fd)
                     done.add(i)
@@ -246,11 +277,6 @@ class WatchCache:
             state.update(ready=True, mtime_ns=target.stat().st_mtime_ns)
             self.save(folder, state)
             job.update(state='ready', received=info['Size'], speed=0, eta=0)
-        except Exception as error:
-            job.update(state='paused' if job['stop'].is_set() else 'error', error_kind=type(error).__name__,
-                       error_errno=getattr(error, 'errno', None),
-                       error=str(error) if isinstance(error, FlowError) else 'Не удалось подготовить видео. Уже проверенные части сохранены.',
-                       speed=0, eta=None)
         finally:
             if fd is not None:
                 os.close(fd)

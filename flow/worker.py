@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import errno
 import json
 import logging
 import logging.handlers
@@ -624,6 +625,22 @@ class Executor:
             notify("Flow · очередь готова", "Все задания успешно завершены", key="queue", cooldown=10)
 
 
+def transient_network_error(error, text):
+    if isinstance(error, httpx.HTTPStatusError):
+        code = error.response.status_code
+        return code in (408, 425, 429) or 500 <= code < 600
+    if isinstance(error, (httpx.TransportError, TimeoutError, ConnectionError)):
+        return True
+    return any(pattern in text for pattern in (
+        "timeout", "timed out", "network is unreachable", "network is down", "connection reset",
+        "connection refused", "connection aborted", "connection closed", "temporary failure",
+        "no such host", "name resolution", "server misbehaving", "unexpected eof", "broken pipe",
+        "tls handshake timeout", "quota exceeded", "ratelimit", "rate_limit", "too many requests",
+        "429 too many", "http error 429", "http error 5", "502 bad gateway", "503 service unavailable",
+        "504 gateway timeout",
+    ))
+
+
 def perform(job):
     db = Database()
     try:
@@ -645,34 +662,40 @@ def perform(job):
 
         message = redacted(str(e))
         technical = message
-        attempts = db.get(job["id"])["attempts"]
+        current = db.get(job["id"])
+        if not current or current['state'] not in ACTIVE:
+            # A cleanup/notification failure cannot undo a committed transfer.
+            logging.warning("job=%s after transfer: %s", job["id"], technical)
+            return
+        meta = current['meta']
+        retry = dict(meta.get('network_retry', {})) if current['attempts'] > 1 else {}
+        completed = meta.get('cloud_completed', 0)
+        if completed > retry.get('completed', 0):
+            retry = {'completed': completed}
+        attempts = retry.get('failures', 0)
         limit = int(job["options"].get("retries", config()["retries"]))
-        if isinstance(e, WaitDisk):
+        code = getattr(e, 'errno', None)
+        if isinstance(e, WaitDisk) or code in (errno.ENXIO, errno.ENODEV, errno.ESTALE):
             state = "waiting_disk"
-        elif isinstance(e, WaitSpace):
+            if not isinstance(e, WaitDisk):
+                message = "Накопитель недоступен. Проверьте подключение."
+        elif isinstance(e, WaitSpace) or code in (errno.ENOSPC, errno.EDQUOT):
             state = "waiting_space"
+            if not isinstance(e, WaitSpace):
+                message = "Не хватает места для записи. Освободите место на накопителе."
         elif any(s in message.lower() for s in ("storagequotaexceeded", "storage quota has been exceeded")):
             state = "waiting_space"
-        elif isinstance(e, (httpx.HTTPError, TimeoutError, ConnectionError)) or any(
-            s in message.lower()
-            for s in (
-                "timeout",
-                "timed out",
-                "network",
-                "connection",
-                "temporary",
-                "no such host",
-                "quota exceeded",
-                "ratelimit",
-                "rate_limit",
-                "too many requests",
-                "429",
-            )
-        ):
+        elif transient_network_error(e, message.lower()):
+            attempts += 1
+            retry['failures'] = attempts
             state = "waiting_network" if attempts <= limit else "error"
+            if job['kind'] == 'cloud':
+                message = ("Прервалась связь с Google Диском. Проверенные данные сохранены. "
+                           + ("Flow продолжит автоматически." if state == 'waiting_network'
+                              else "Попытки закончились. Проверьте сеть и нажмите «Продолжить»."))
         else:
             state = "error"
-        if any(x in message.lower() for x in ("quota exceeded", "ratelimit", "rate_limit")):
+        if state != 'waiting_space' and any(x in technical.lower() for x in ("quota exceeded", "ratelimit", "rate_limit")):
             action = (
                 "Flow повторит попытку автоматически."
                 if state == "waiting_network"
@@ -688,9 +711,13 @@ def perform(job):
             message = "Источник не предлагает выбранное качество или формат. Выберите «Лучшее» или другой формат. Временные файлы сохранены."
         elif any(s in message.lower() for s in ("clip was deleted", "video has been removed", "video is unavailable")):
             message = "Источник сообщает, что видео удалено или недоступно. Проверьте ссылку и доступ к нему на сайте."
-        delay = min(900, max(60, 10 * 2 ** min(attempts, 6)))
-        db.update(job["id"], state=state, error=message, next_try=time.time() + delay, speed=0, eta=0)
-        if job["options"].get("notifications", True):
+        delay = 60
+        if state == 'waiting_network':
+            limited = any(s in technical.lower() for s in ('429', 'quota', 'ratelimit', 'rate_limit', 'ограничил'))
+            delay = min(900, (60 if limited else 15) * 2 ** min(attempts - 1, 6))
+        if not db.fail_attempt(job['id'], state, message, time.time() + delay, retry):
+            return
+        if state != 'waiting_network' and job["options"].get("notifications", True):
             notify("Flow · требуется внимание", message[:180], key=state, cooldown=300)
         logging.warning("job=%s state=%s %s detail=%s", job["id"], state, message, technical)
 

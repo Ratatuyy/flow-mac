@@ -221,6 +221,23 @@ class Database:
                 meta.update(values)
                 c.execute("UPDATE jobs SET meta=? WHERE id=?", (json.dumps(meta), jid))
 
+    def fail_attempt(self, jid, state, message, next_try, retry):
+        """Do not strand a pause/cancel that raced with the last I/O failure."""
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT state, control, meta FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row or row['state'] not in ACTIVE:
+                return False
+            if row['control'] in ('pause', 'cancel'):
+                state = 'paused' if row['control'] == 'pause' else 'cancelled'
+                message, next_try = '', 0
+            meta = json.loads(row['meta'])
+            meta['network_retry'] = retry
+            c.execute("UPDATE jobs SET state=?, error=?, next_try=?, speed=0, eta=0, control='', meta=? WHERE id=?",
+                      (state, message, next_try, json.dumps(meta), jid))
+            c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)", (jid, time.time(), state, message))
+            return not row['control']
+
     def claim(self):
         from .variant_jobs import ordered, dependency_ready
         with self.connect() as c:

@@ -14,6 +14,10 @@ class FlowError(Exception):
     pass
 
 
+class NetworkInterruption(FlowError, ConnectionError):
+    """A temporary outage, also suitable for Flow's user-facing errors."""
+
+
 class WaitDisk(FlowError):
     pass
 

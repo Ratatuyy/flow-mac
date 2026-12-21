@@ -1465,6 +1465,11 @@ class FlowApp(App):
         self.queue_summary = ""
         if self.worker_failure:
             self.worker_status(self.worker_failure)
+        elif pending and not any(j["state"] in ACTIVE for j in pending) and (
+                waiting := next((j for j in pending if j["state"] != "paused"), None)
+        ) and waiting["state"] == "waiting_network":
+            delay = max(0, int(waiting["next_try"] - now))
+            self.worker_status(f"Ждём соединения. Автоматическая попытка через {delay} с. Очередь сохранена.")
         elif pending and not any(j["state"] in ACTIVE for j in pending) and all(
                 j["state"] in ("waiting_network", "waiting_space", "waiting_disk", "error", "paused") for j in pending):
             self.worker_status(
