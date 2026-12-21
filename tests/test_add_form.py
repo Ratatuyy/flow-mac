@@ -20,6 +20,10 @@ async def test_compact_versions_preserve_plan_and_conditional_local_folder(monke
         assert not app.query_one('#variants-local-folder').display
         assert app.query_one('#movie-folders', Checkbox).value
         assert app.query_one('#viewing-options') in app.query_one('#movie-folders').ancestors
+        assert app.variant_options() == {'split_variants': False, 'video_variants': None}
+        assert 'сжатие выключено' in str(app.query_one('#version-plan', Static).content)
+        app.query_one('#variant-dest-high', Checkbox).value = True
+        await pilot.pause()
         assert app.version_plan()['high'] == ['destination']
         assert 'сжатое до 4K' in str(app.query_one('#version-plan', Static).content)
         assert 'Копии версий на Mac не выбраны' in str(app.query_one('#version-plan', Static).content)
@@ -44,6 +48,7 @@ async def test_compact_versions_preserve_plan_and_conditional_local_folder(monke
         assert job['options']['video_variants']['high'] == ['destination']
         assert job['options']['variants_local_dir'] == str(local)
         assert job['options']['movie_folders']
+        assert app.variant_options()['video_variants'] is None
 
 
 async def test_no_version_marks_means_original_and_options_are_not_lost(monkeypatch, tmp_path):

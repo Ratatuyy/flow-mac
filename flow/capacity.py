@@ -9,24 +9,32 @@ from .process import json_run
 from .safety import remote
 
 
-def capacity_snapshot(destination, watch_root=""):
+def mounted_volumes():
+    """Only Finder volumes, never simulator images or the internal root."""
+    try:
+        output = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    volumes = []
+    for line in output.splitlines():
+        match = re.search(r" on (/Volumes/[^/]+) \(([^,)]+)", line)
+        if match and match[1].isprintable() and not Path(match[1]).name.startswith("."):
+            volumes.append(match[1])
+    return sorted(set(volumes), key=str.casefold)
+
+
+def capacity_snapshot(destination, watch_root="", volume="/Volumes/Storage"):
     result = {"mac": shutil.disk_usage(Path.home()).free, "storage": None,
               "storage_state": "disconnected", "cloud": None, "cloud_state": "none"}
     try:
-        mounts = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5, check=True).stdout
-        for line in mounts.splitlines():
-            match = re.search(r" on (.+) \(([^,)]+)", line)
-            if not match:
-                continue
-            mount, filesystem = match.groups()
-            # The requested NAS only. diskutil's "external" list can include
-            # CoreSimulator disk images and misses SMB shares entirely.
-            if Path(mount).name != "Storage" or filesystem not in ("smbfs", "nfs", "afpfs"):
-                continue
+        result["storage_label"] = Path(volume).name if volume else ""
+        if volume and volume in mounted_volumes():
             result["storage_state"] = "unavailable"
-            usage = subprocess.run(["/bin/df", "-kP", mount], capture_output=True, text=True, timeout=5, check=True)
-            result.update(storage=int(usage.stdout.splitlines()[-1].split()[3]) * 1024, storage_state="ready")
-            break
+            usage = subprocess.run(["/bin/df", "-kP", volume], capture_output=True, text=True, timeout=5, check=True)
+            row = usage.stdout.splitlines()[-1]
+            fields = re.search(r"\s(\d+)\s+\d+%\s+" + re.escape(volume) + r"\s*$", row)
+            if fields:
+                result.update(storage=int(fields[1]) * 1024, storage_state="ready")
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         pass
     cloud = next((value.split(":", 1)[0] + ":" for value in (destination, watch_root) if remote(value)), None)
@@ -52,7 +60,8 @@ def capacity_label(snapshot, active, reserve, width):
     storage_state = snapshot.get("storage_state", "loading")
     storage = free(snapshot["storage"]) if storage_state == "ready" else {
         "loading": "…", "disconnected": "не подключён", "unavailable": "недоступно"}.get(storage_state, "…")
-    items.append("Storage " + storage)
+    if name := snapshot.get("storage_label", "Storage"):
+        items.append(name + " " + storage)
     state = snapshot.get("cloud_state", "loading")
     cloud = free(snapshot["cloud"]) if state == "ready" else "…" if state == "loading" else "недоступно"
     if state != "none":

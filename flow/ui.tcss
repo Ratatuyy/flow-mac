@@ -24,7 +24,7 @@ TabPane { padding: 1 2; }
 #primary-actions #analyze { width: 22; }
 #stop-analysis { display: none; width: 10; min-width: 8; }
 #destination-summary { height: auto; min-height: 3; width: 1fr; color: $foreground; margin-bottom: 0; padding: 1 0; }
-#download-summary { margin: 0 0 1 0; }
+#download-summary { margin: 0; }
 #source-actions, #upload-options, #torrent-preview, #selection { display: none; }
 .hidden { display: none; }
 #tp-files { height: 1fr; min-height: 5; }
@@ -150,3 +150,16 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 /* A one-line overflow control, with no empty button rectangle. */
 #watch-root-toolbar #watch-tools { width: 3; min-width: 3; height: 1; min-height: 1; border: none; background: transparent; color: $text-muted; padding: 0; margin: 1 0 1 1; content-align: center middle; }
 #watch-root-toolbar #watch-tools:hover, #watch-root-toolbar #watch-tools:focus { color: $primary; background: $primary 10%; text-style: bold; }
+
+#setup-panel { width: 74; max-width: 96%; height: 29; max-height: 96%; padding: 1 2; background: $surface; border: round $primary-muted; }
+#setup-step { height: 2; color: $text-muted; }
+#setup-content { height: 1fr; }
+.setup-page { height: auto; }
+.setup-page Button { width: auto; margin: 0 0 1 0; }
+.setup-page Select { margin-top: 1; }
+#setup-location, #setup-drive-note, #setup-result { height: auto; margin: 1 0; color: $primary; }
+#setup-status { height: auto; max-height: 3; color: $warning; }
+#setup-actions { height: 3; align-horizontal: right; }
+#setup-actions Button { width: 12; min-width: 8; }
+#setup-cancel { background: transparent; border: none; }
+#setup-open { width: auto; margin-bottom: 1; }

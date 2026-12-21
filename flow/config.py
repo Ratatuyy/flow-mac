@@ -9,6 +9,7 @@ HOME = Path(os.environ.get("FLOW_HOME", Path.home() / "Library/Application Suppo
 DEFAULTS = {
     "destination": str(Path.home() / "Downloads"),
     "watch_root": "gdrive:",
+    "header_volume": "",
     "mode": "safe",
     "parallelism": 2,
     "quality": "best",
@@ -59,7 +60,10 @@ def config() -> dict:
     from .db import Database
 
     result = DEFAULTS.copy()
-    result.update(Database().setting("config", {}))
+    saved = Database().setting("config", {})
+    result.update(saved)
+    if saved and "header_volume" not in saved:
+        result["header_volume"] = "/Volumes/Storage"  # Previous installations tracked this share.
     return result
 
 
@@ -73,6 +77,12 @@ def save_config(values: dict) -> None:
 
 
 def validate_config(c: dict) -> None:
+    volume = c.get("header_volume")
+    if not isinstance(volume, str) or (volume and (
+        Path(volume).parent != Path("/Volumes") or Path(volume).name in (".", "..")
+        or str(Path(volume)) != volume or not volume.isprintable()
+    )):
+        raise ValueError("Выберите накопитель в настройках Flow")
     if c.get("torrent_transport", "tcp_first") not in ("tcp_first", "native"):
         raise ValueError("Транспорт торрентов: tcp_first или native")
     if c["mode"] not in ("safe", "fast", "stream"):
@@ -100,8 +110,8 @@ def tool(name: str) -> str:
     p = shutil.which(name)
     if p:
         return p
-    for base in (Path("/opt/homebrew/bin"), Path.home() / ".local/bin", Path("/usr/bin")):
-        if (base / name).is_file():
+    for base in (Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path.home() / ".local/bin", Path("/usr/bin")):
+        if (base / name).is_file() and os.access(base / name, os.X_OK):
             return str(base / name)
     raise RuntimeError(f"Не найден инструмент {name}. Откройте диагностику Flow.")
 

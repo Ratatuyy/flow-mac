@@ -386,6 +386,7 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
                 yield Button("Google Drive в Finder…", id="destination-drive-finder", disabled=True)
                 yield Button("Выбрать папку в облаке…", id="destination-cloud-open", disabled=True)
                 yield Static("", id="destination-cloud-status", classes="muted")
+                yield Button("Подключить Google Диск…", id="destination-setup")
             yield Button("Отмена", id="destination-cancel")
 
     def on_mount(self):
@@ -417,8 +418,9 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
         self.query_one("#destination-cloud-open", Button).label = "Облачный список папок…"
         self.query_one("#destination-drive-finder", Button).disabled = not clouds
         self.query_one("#destination-cloud-status", Static).update(
-            error or ("Сначала подключите облако в rclone." if not clouds else "")
+            error or ("Подключите Диск или выберите локальную папку." if not clouds else "")
         )
+        self.query_one("#destination-setup").display = not clouds
 
     @on(Button.Pressed)
     def button(self, event):
@@ -434,6 +436,8 @@ class DestinationPicker(ModalScreen[tuple[str, str]]):
             if cloud != Select.BLANK:
                 start = self.current if self.current.startswith(str(cloud)) else str(cloud)
                 self.dismiss(("drive-finder" if action == "destination-drive-finder" else "cloud", start))
+        elif action == "destination-setup":
+            self.dismiss(("setup", ""))
         elif action == "destination-cancel":
             self.dismiss(None)
 
@@ -710,6 +714,8 @@ class FlowApp(App):
         super().__init__()
         self.sources = sources or []
         self.upload_mode = upload
+        from .setup_view import first_run
+        self.show_welcome = first_run() and not self.sources
         self.audio_selections = {}
         self.cloud_source = None
         self.cloud_destination = ''
@@ -734,7 +740,8 @@ class FlowApp(App):
         self.transfer_graphs = TransferGraphs()
         self.worker_failure = ""
         self.queue_summary = ""
-        self.capacity_info = {"cloud_state": "loading"}
+        self.capacity_info = {}
+        self.connected_clouds = set()
         self.capacity_key = None
         self.register_theme(
             Theme(
@@ -773,7 +780,7 @@ class FlowApp(App):
         with TabbedContent(initial="new", id="tabs"):
             with TabPane("Добавить", id="new"):
                 with FormScroll(id="new-form"):
-                    yield Static("1. Что скачать или передать", classes="section")
+                    yield Static("1. Выберите источник", classes="section")
                     with Horizontal(id="source-type-row"):
                         yield Select(
                             [("Видео / ссылка", "link"), ("Торрент", "torrent"), ("Файл / папка", "upload"), ("Google Диск", "cloud")],
@@ -803,7 +810,10 @@ class FlowApp(App):
                             prompt="Избранные и недавние папки",
                             id="favorite",
                         )
+                    yield Static("3. Проверьте результат", classes="section")
                     yield Static("", id="download-summary", classes="muted")
+                    yield Static("", id="version-plan", classes="muted")
+                    yield Button("Выбрать версии…", id="edit-versions", classes="text-action")
                     yield Button("Аудиодорожки…", id="choose-audio-tracks", classes="text-action")
                     with Collapsible(title="Качество и способ скачивания", id="download-options", collapsed=True):
                         with Horizontal(classes="row"):
@@ -888,8 +898,6 @@ class FlowApp(App):
                         yield Checkbox("Создать отдельную папку для фильма и всех его версий", value=cfg["movie_folders"], id="movie-folders")
                         with Collapsible(title="Формат, звук и качество", collapsed=True, id="variants-format-options"):
                             yield Static("Сжатые копии: MP4/HEVC и AAC стерео. Для видео по ссылке сохраняются выбранные дорожки. Совместимый HDR сохраняется; Dolby Vision и все исходные дорожки остаются в оригинале. 2K — 2560×1440; разрешение не увеличивается. Версии создаются последовательно и требуют времени и места. Для обычных файлов без видео эти настройки не применяются.", classes="muted")
-                    yield Static("", id="version-plan", classes="muted")
-                    yield Button("Выбрать версии…", id="edit-versions", classes="text-action")
                     with Vertical(id="upload-options"):
                         yield Checkbox(
                             "Переместить: удалить оригинал только после проверки копии", id="delete-original"
@@ -952,6 +960,8 @@ class FlowApp(App):
             with TabPane("Настройки", id="settings"):
                 with VerticalScroll():
                     yield Static("Flow · ваши правила загрузки", classes="section")
+                    yield Button("Быстрая настройка…", id="setup-open", variant="primary")
+                    yield Static("Папка загрузки, Google Диск и индикатор свободного места", classes="muted")
                     groups = {
                         "Загрузки и место": (
                             "quality",
@@ -1049,8 +1059,34 @@ class FlowApp(App):
         self.refresh_source_ui()
         self.query_one("#selection").display = False
         self.storage_refresh()
+        if self.show_welcome:
+            self.call_after_refresh(self.open_setup)
         if config()["background"]:
             self.start_worker()
+
+    def open_setup(self):
+        from .setup_view import QuickSetup
+        self.push_screen(QuickSetup(), self.setup_finished)
+
+    def setup_finished(self, values):
+        if values is not None:
+            if "destination" in values:
+                self.query_one("#destination", Input).value = values["destination"]
+                self.query_one("#setting-destination", Input).value = values["destination"]
+                if not remote(values["destination"]):
+                    self.cloud_destination = values["destination"]
+            if "watch_root" in values:
+                self.query_one("#setting-watch_root", Input).value = values["watch_root"]
+                self.query_one("#library-summary", Static).update(Text(destination_label(values["watch_root"])))
+                self.query_one("#watch-browser", WatchBrowser).loaded = False
+                self.cloud_source = None
+            self.storage_refresh()
+            self.refresh_queue()
+            self.refresh_source_ui()
+            self.notify("Готово. Настройки можно изменить в любой момент.")
+        if self.show_welcome:
+            self.show_welcome = False
+            self.query_one("#sources").focus()
 
     @on(TabbedContent.TabActivated)
     def watch_tab(self, event):
@@ -1136,7 +1172,7 @@ class FlowApp(App):
         label = "Выберите папку на Mac, внешнем или сетевом диске" if cloud and not dest else destination_label(dest)
         self.query_one("#destination-summary", Static).update(Text(label))
         if cloud:
-            self.query_one("#analysis-status", Static).update("Google Диск → локальная папка")
+            self.query_one("#analysis-status", Static).update("Файл или папка с Google Диска → Mac или подключённый диск.")
             self.query_one("#enqueue", Button).disabled = self.cloud_adding
         self.query_one("#native-source-folder").display = kind in ("upload", "cloud")
         self.query_one("#native-file", Button).label = ".torrent-файл…" if kind == "torrent" else "Файл…"
@@ -1158,7 +1194,8 @@ class FlowApp(App):
                 "link": "Начать загрузку",
                 "upload": "Передать файлы",
                 "torrent": "Выбрать файлы торрента",
-                "cloud": "Начать загрузку",
+                "cloud": ("Выбрать на Google Диске…" if not self.cloud_source else
+                          "Куда сохранить…" if not self.cloud_destination else "Начать загрузку"),
             }.get(kind, "Начать загрузку")
 
     def refresh_download_summary(self):
@@ -1207,7 +1244,7 @@ class FlowApp(App):
 
     def variant_options(self):
         plan = self.version_plan()
-        if not plan:
+        if not plan or {k: v for k, v in plan.items() if v} == {"original": ["destination"]}:
             return {"split_variants": False, "video_variants": None}
         from .variants import selection
 
@@ -1234,7 +1271,9 @@ class FlowApp(App):
         labels = {"original": "оригинал", "high": "сжатое до 4K", "qhd": "сжатое 2K", "fhd": "сжатое Full HD", "small": "сжатое 720p"}
         plan = self.version_plan()
         lines = []
-        if plan:
+        if plan and {k: v for k, v in plan.items() if v} == {"original": ["destination"]}:
+            lines.append("Только оригинал · сжатие выключено")
+        elif plan:
             main = [labels[key] for key, targets in plan.items() if "destination" in targets]
             kept = [labels[key] for key, targets in plan.items() if "local" in targets]
             if main:
@@ -1246,7 +1285,8 @@ class FlowApp(App):
             if cloud and not kept:
                 lines.append("Копии версий на Mac не выбраны.")
         else:
-            lines.append("Без дополнительного сжатия: исходный файл → выбранная папка.")
+            lines.append("Без дополнительного сжатия · исходный файл" if available else
+                         "Только аудио" if self.query_one("#audio-only", Checkbox).value else "Без сжатия · потоковый режим")
             if available:
                 lines.append("Для удобного просмотра можно выбрать сжатые версии и место их хранения.")
             else:
@@ -1258,6 +1298,17 @@ class FlowApp(App):
         ):
             lines.append("Отдельный фильм и его версии — в одной папке.")
         self.query_one("#version-plan", Static).update(Text("\n".join(lines)))
+
+    def reset_versions(self):
+        """Compression, local copies and destructive moves are per submission."""
+        self.copy_profiles = {"variant-dest-original": True}
+        if self.other_profiles is not None:
+            self.other_profiles = self.copy_profiles.copy()
+        for box in self.query(".variant-row Checkbox"):
+            box.value = box.id == "variant-dest-original"
+        self.query_one("#delete-original", Checkbox).value = False
+        self.query_one("#viewing-options", Collapsible).collapsed = True
+        self.refresh_download_summary()
 
     @on(Checkbox.Changed)
     def variant_selection_changed(self, event):
@@ -1293,7 +1344,11 @@ class FlowApp(App):
                 self.cancel_preparation("Способ загрузки изменён. Проверьте источник и папку.")
             self.results = []
             self.analysis_source = None
-            self.query_one("#analysis-status", Static).update("Источник → папка → загрузка.")
+            self.query_one("#analysis-status", Static).update({
+                "link": "Одна ссылка запускается сразу. Для плейлиста откроется выбор серий.",
+                "torrent": "Перед скачиванием выберите нужные файлы.",
+                "upload": "Проверьте папку назначения перед передачей.",
+            }.get(event.value, ""))
             self.query_one("#enqueue", Button).disabled = False
             self.query_one("#analysis", DataTable).clear()
             self.query_one("#selection").display = False
@@ -1443,14 +1498,15 @@ class FlowApp(App):
             self.last_queue = snapshot
         cfg = config()
         active = sum(j["state"] not in ("done", "cancelled", "error", "paused") for j in jobs)
-        key = (cfg["destination"], cfg["watch_root"])
+        key = self.capacity_targets(cfg)
         if key != self.capacity_key:
             self.capacity_key = key
-            self.capacity_info = {"cloud_state": "loading"}
+            self.capacity_info = {"cloud_state": "loading" if any(key[:2]) else "none",
+                                  "storage_label": Path(key[2]).name if key[2] else ""}
             self.refresh_capacity()
         self.capacity_info["mac"] = shutil.disk_usage(Path.home()).free
         health = capacity_label(self.capacity_info, active, float(cfg["min_free_gib"]), self.size.width - 2)
-        self.query_one("#health", Static).update(health)
+        self.query_one("#health", Static).update(Text(health))
         self.refresh_job_summary()
         pending = [
             j
@@ -1488,10 +1544,15 @@ class FlowApp(App):
                 else "Добавьте ссылку, торрент или файл на вкладке «Добавить»."
             )
 
+    def capacity_targets(self, cfg):
+        def configured(path):
+            return path if remote(path) and path.split(":", 1)[0] + ":" in self.connected_clouds else ""
+        return (configured(cfg["destination"]), configured(cfg["watch_root"]), cfg["header_volume"])
+
     @work(thread=True, exclusive=True, group="capacity")
     def refresh_capacity(self):
         cfg = config()
-        key = (cfg["destination"], cfg["watch_root"])
+        key = self.capacity_targets(cfg)
         result = capacity_snapshot(*key)
         try:
             self.app.call_from_thread(self.capacity_ready, key, result)
@@ -1589,7 +1650,9 @@ class FlowApp(App):
     async def button(self, event):
         action = event.button.id
         try:
-            if action == "cloud-source-picker":
+            if action == "setup-open":
+                self.open_setup()
+            elif action == "cloud-source-picker":
                 self.pick_cloud_source()
             elif action == "browse" and self.query_one("#source-kind", Select).value == "cloud":
                 recent = Database().setting("watch_download_folder", str(Path.home() / "Downloads"))
@@ -1763,6 +1826,8 @@ class FlowApp(App):
         if error:
             self.notify(error, severity="error", timeout=10)
             return
+        if created:
+            self.reset_versions()
         self.start_worker()
         self.show_queue(jid)
         self.notify("Скачивание добавлено в очередь" if created else "Источник уже в очереди")
@@ -1770,7 +1835,9 @@ class FlowApp(App):
     def destination_chosen(self, choice):
         if choice:
             kind, start = choice
-            if kind == "local":
+            if kind == "setup":
+                self.open_setup()
+            elif kind == "local":
                 self.native_folder(start)
             elif kind == "drive-finder":
                 self.native_drive_folder(start)
@@ -2509,6 +2576,8 @@ class FlowApp(App):
                 added += 1
                 active.add((r["kind"], source, target))
             save_config({"destination": dest, "movie_folders": opts["movie_folders"]})
+            if added:
+                self.reset_versions()
             self.start_worker()
             self.show_queue(first_added)
             self.size_cancel.set()
@@ -2654,10 +2723,13 @@ class FlowApp(App):
     def storage_refresh(self):
         try:
             try:
-                clouds = ", ".join(remotes()) or "Для Google Диска сначала выполните rclone config."
+                names = remotes()
+                self.app.call_from_thread(setattr, self, "connected_clouds", set(names))
+                clouds = ", ".join(names) or "Подключите Google Диск в быстрой настройке."
             except (FlowError, RuntimeError, OSError):
                 clouds = "Облака недоступны. Для Google Диска проверьте rclone в диагностике."
-            disks = [str(p) for p in Path("/Volumes").iterdir() if p.is_mount()]
+            from .capacity import mounted_volumes
+            disks = mounted_volumes()
             text = (
                 "Облака: "
                 + clouds

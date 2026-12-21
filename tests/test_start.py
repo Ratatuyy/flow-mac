@@ -41,7 +41,8 @@ async def test_one_click_start_and_no_duplicate(monkeypatch, tmp_path, size):
         assert await pilot.click("#enqueue")
         await pilot.pause(0.4)
         assert len(source_jobs()) == 1
-        assert len(Database().jobs()) == 3
+        assert len(Database().jobs()) == 1
+        assert source_jobs()[0]["options"]["video_variants"] is None
         assert app.query_one("#tabs", TabbedContent).active == "queue"
         app.action_new()
         await pilot.pause()

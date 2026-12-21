@@ -19,7 +19,7 @@ PROFILES = {
     'fhd': ('Full HD · 1080p', 1920, 1080, 4_500_000),
     'small': ('Экономное · 720p', 1280, 720, 1_500_000),
 }
-DEFAULT_PROFILES = ('original', 'high', 'fhd')
+DEFAULT_PROFILES = ('original',)
 VIDEO_SUFFIXES = {'.mkv', '.mp4', '.mov', '.webm', '.m4v', '.avi', '.ts', '.mts', '.m2ts'}
 
 

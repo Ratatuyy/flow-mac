@@ -135,8 +135,8 @@ async def test_ui_defaults_and_selective_local_retention(tmp_path, monkeypatch):
         await pilot.pause(.2)
         assert not app.query('#variants-enabled')
         assert app.query_one('#variant-dest-original', Checkbox).value
-        assert app.query_one('#variant-dest-high', Checkbox).value
-        assert app.query_one('#variant-dest-fhd', Checkbox).value
+        assert not app.query_one('#variant-dest-high', Checkbox).value
+        assert not app.query_one('#variant-dest-fhd', Checkbox).value
         assert not app.query_one('#variant-dest-qhd', Checkbox).value
         app.query_one('#viewing-options', Collapsible).collapsed = False
         app.query_one('#variant-dest-high', Checkbox).value = False
