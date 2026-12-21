@@ -225,6 +225,7 @@ async def test_ready_setup_keeps_guidance_and_updates_after_recheck(monkeypatch)
         assert await pilot.click("#setup-recheck")
         await ready_setup(app, pilot, "#setup-recheck")
         assert "Homebrew не установлен" in str(ready.content)
+        assert not screen.query_one("#setup-recheck").has_class("-active")
         assert not screen.query_one("#setup-brew").display
         tools["iina"] = "missing"
         assert await pilot.click("#setup-recheck")
@@ -312,6 +313,13 @@ async def test_search_help_and_open_setup(monkeypatch):
         await pilot.pause()
         assert isinstance(app.screen, setup_view.QuickSetup)
         await pilot.press("escape")
+
+
+def test_late_tab_event_after_shutdown_does_not_refresh_bindings(monkeypatch):
+    app = FlowApp()
+    assert not app.screen_stack
+    monkeypatch.setattr(app, "refresh_bindings", lambda: pytest.fail("No screen remains to refresh"))
+    app.watch_tab(None)
 
 
 def test_trial_does_not_inherit_cloud_connections(monkeypatch, tmp_path):

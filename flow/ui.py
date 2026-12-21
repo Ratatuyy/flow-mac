@@ -969,6 +969,9 @@ class FlowApp(App):
 
     @on(TabbedContent.TabActivated)
     def watch_tab(self, event):
+        # A pending tab activation can arrive after Textual has popped the last screen.
+        if not self.screen_stack:
+            return
         self.refresh_bindings()
         if event.pane.id == 'library':
             self.query_one('#watch-browser', WatchBrowser).activate()

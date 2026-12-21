@@ -147,8 +147,7 @@ private struct SpeedGraph: View {
     var body: some View {
         let samples = job.graph
         let selected = Sample.nearest(to: model.chartAge, in: samples)
-        let accent = scheme == .dark ? Color(red: 0.36, green: 0.83, blue: 0.75) : Color(red: 0.02, green: 0.49, blue: 0.47)
-        VStack(spacing: 3) {
+        VStack(spacing: 5) {
             HStack(spacing: 4) {
                 Text(selected?.clock ?? model.tr("За минуту", "Last minute"))
                     .foregroundStyle(selected == nil ? Color.secondary : Color.primary)
@@ -172,8 +171,7 @@ private struct SpeedGraph: View {
                     var line = Path()
                     var first: CGPoint?
                     var last: CGPoint?
-                    let stroke = GraphicsContext.Shading.linearGradient(
-                        Gradient(colors: [accent, tint, tint, accent]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
+                    let stroke = GraphicsContext.Shading.color(tint)
                     func finish() {
                         guard let start = first, let end = last else { return }
                         var fill = line
@@ -181,19 +179,19 @@ private struct SpeedGraph: View {
                         fill.addLine(to: CGPoint(x: start.x, y: size.height))
                         fill.closeSubpath()
                         ctx.fill(fill, with: .linearGradient(Gradient(stops: [
-                            .init(color: tint.opacity(0.34), location: 0),
-                            .init(color: accent.opacity(0.15), location: 0.42),
-                            .init(color: accent.opacity(0.035), location: 0.82),
-                            .init(color: accent.opacity(0), location: 1)]),
+                            .init(color: tint.opacity(0.28), location: 0),
+                            .init(color: tint.opacity(0.14), location: 0.42),
+                            .init(color: tint.opacity(0.035), location: 0.82),
+                            .init(color: tint.opacity(0), location: 1)]),
                             startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
                         // A narrow wash follows the curve, fading into the area below it.
                         ctx.drawLayer { layer in
                             layer.clip(to: fill)
-                            layer.opacity = 0.26
+                            layer.opacity = 0.13
                             layer.addFilter(.blur(radius: 4.5))
                             layer.stroke(line, with: stroke, lineWidth: 10)
                         }
-                        ctx.stroke(line, with: stroke, style: .init(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                        ctx.stroke(line, with: stroke, style: .init(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
                     }
                     var prev: Double?
                     for sample in samples {
@@ -225,9 +223,9 @@ private struct SpeedGraph: View {
                             Path(ellipseIn: CGRect(x: point.x-r, y: point.y-r, width: r*2, height: r*2))
                         }
                         ctx.fill(dot(4), with: .color(scheme == .dark ? .white : .black))
-                        ctx.fill(dot(2.5), with: .color(scheme == .dark ? Color(red: 0.12, green: 0.35, blue: 0.3) : .white))
+                        ctx.fill(dot(2.5), with: .color(scheme == .dark ? Color(white: 0.18) : .white))
                     } else if let last {
-                        ctx.fill(Path(ellipseIn: CGRect(x: last.x-2, y: last.y-2, width: 4, height: 4)), with: .color(accent))
+                        ctx.fill(Path(ellipseIn: CGRect(x: last.x-2, y: last.y-2, width: 4, height: 4)), with: .color(tint))
                     }
                 }
                 .contentShape(Rectangle())
@@ -237,7 +235,7 @@ private struct SpeedGraph: View {
                     } else { model.chartAge = nil }
                 }
                 .onDisappear { model.chartAge = nil }
-            }.frame(height: 51)
+            }.frame(height: 60)
         }
     }
 }
@@ -348,13 +346,13 @@ private struct Dashboard: View {
     @ObservedObject var model: Model
     @Environment(\.colorScheme) private var scheme
     var tint: Color {
-        scheme == .dark ? Color(red: 0.73, green: 0.88, blue: 0.63) : Color(red: 0.18, green: 0.44, blue: 0.25)
+        scheme == .dark ? Color(red: 0.76, green: 0.87, blue: 0.63) : Color(red: 0.18, green: 0.44, blue: 0.25)
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 7) {
-                Mark().fill(tint).frame(width: 20, height: 8)
-                Text("Flow").font(.system(size: 13, weight: .semibold))
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Mark().fill(tint).frame(width: 23, height: 9)
+                Text("Flow").font(.system(size: 14, weight: .medium))
                 Spacer()
                 if model.settings {
                     Text(model.tr("Настройки", "Settings")).foregroundStyle(.secondary)
@@ -363,11 +361,10 @@ private struct Dashboard: View {
                 }
                 Button { model.settings.toggle() } label: {
                     Image(systemName: model.settings ? "chevron.backward" : "gearshape")
-                        .font(.system(size: 13)).frame(width: 23, height: 23).contentShape(Circle())
+                        .font(.system(size: 13)).frame(width: 26, height: 26).contentShape(Circle())
                 }.buttonStyle(.plain).glass()
                     .help(model.settings ? model.tr("Назад", "Back") : model.tr("Настройки", "Settings"))
             }
-            Divider()
             if model.settings {
                 Editor(model: model)
             } else {
@@ -375,51 +372,52 @@ private struct Dashboard: View {
                     Text(model.tr("Проверьте состояние очереди в Flow.", "Check the queue in Flow.")).foregroundStyle(.orange)
                 }
                 if let job = model.current {
-                    Text(job.title).font(.system(size: 13)).lineLimit(1)
+                    Text(job.title).font(.system(size: 14, weight: .regular)).lineLimit(2)
                         .truncationMode(.middle).help(job.title)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(model.prefs.sections, id: \.self) { key in
                         if !model.prefs.hidden.contains(key) { section(key, job) }
                     }
                 } else if !model.data.problem {
-                    Text(model.tr("Очередь пуста", "The queue is empty")).foregroundStyle(.secondary)
-                        .padding(.vertical, 4)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(model.tr("Очередь пуста", "The queue is empty")).font(.system(size: 14, weight: .medium))
+                        Text(model.tr("Здесь появятся скорость и прогресс загрузки.", "Speed and progress will appear here."))
+                            .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.vertical, 5)
                 }
                 Divider()
-                VStack(spacing: 0) {
-                    MenuRow { model.send("add") } content: {
-                        symbol("plus")
-                        Text(model.tr("Добавить…", "Add…"))
-                    }
-                    MenuRow { model.send("queue") } content: {
-                        symbol("list.bullet")
-                        Text(model.tr("Открыть очередь", "Open queue"))
-                        Spacer()
-                        if model.data.count > 0 {
-                            Text(String(model.data.count)).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                    }
+                HStack(spacing: 10) {
+                    Button { model.send("add") } label: {
+                        Label(model.tr("Добавить", "Add"), systemImage: "plus")
+                            .foregroundStyle(ink)
+                            .padding(.horizontal, 13).frame(height: 29).contentShape(Capsule())
+                    }.buttonStyle(.plain).glass()
+                    Spacer()
+                    Button { model.send("queue") } label: {
+                        HStack(spacing: 6) {
+                            Text(model.tr("Открыть очередь", "Open queue"))
+                            Image(systemName: "arrow.up.forward").font(.system(size: 11))
+                        }.frame(height: 29).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(tint)
                 }
             }
         }
-        .font(.system(size: 13)).padding(.horizontal, 14).padding(.vertical, 10)
-        .frame(width: 306).fixedSize(horizontal: false, vertical: true)
+        .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
+        .frame(width: 334).fixedSize(horizontal: false, vertical: true)
     }
-    func symbol(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 12)).frame(width: 16)
-    }
+    var ink: Color { scheme == .dark ? Color(white: 0.94) : Color(white: 0.09) }
 
     @ViewBuilder func section(_ key: String, _ job: Item) -> some View {
         switch key {
         case "progress":
-            VStack(spacing: 5) {
+            VStack(spacing: 7) {
                 if let fraction = job.fraction {
                     GeometryReader { area in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.secondary.opacity(0.20))
                             Capsule().fill(tint).frame(width: area.size.width * fraction)
                         }
-                    }.frame(height: 4)
+                    }.frame(height: 5)
                 }
                 HStack {
                     Text(job.amount).foregroundStyle(.secondary)
@@ -441,8 +439,8 @@ private struct Dashboard: View {
         case "upcoming":
             if model.data.items.count > 1 {
                 VStack(alignment: .leading, spacing: 0) {
-                    Divider().padding(.bottom, 6)
-                    Text(model.label("upcoming")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    Divider().padding(.bottom, 9)
+                    Text(model.label("upcoming") + " · " + String(model.data.count - 1)).font(.system(size: 12)).foregroundStyle(.secondary).padding(.bottom, 3)
                     ForEach(Array(model.data.items.filter { $0.id != job.id }.prefix(3))) { other in
                         MenuRow { model.selected = other.id } content: {
                             Text(other.title).truncationMode(.middle)
@@ -455,13 +453,12 @@ private struct Dashboard: View {
             }
         case "controls":
             if !job.action.isEmpty {
-                VStack(spacing: 3) {
-                    Divider()
-                    MenuRow { model.send(job.action, item: job) } content: {
-                        symbol(job.action == "pause" ? "pause.fill" : "play.fill")
+                Button { model.send(job.action, item: job) } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: job.action == "pause" ? "pause.fill" : "play.fill").font(.system(size: 11))
                         Text(job.action == "pause" ? model.tr("Приостановить", "Pause") : model.tr("Продолжить", "Resume"))
-                    }
-                }
+                    }.foregroundStyle(ink).frame(maxWidth: .infinity).frame(height: 31).contentShape(Capsule())
+                }.buttonStyle(.plain).glass()
             }
         default: EmptyView()
         }

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 import subprocess
@@ -239,7 +240,10 @@ async def test_finder_button_keeps_cloud_transfer_destination(tmp_path, monkeypa
     app = FlowApp()
     async with app.run_test(size=(100, 40)) as pilot:
         app.destination_chosen(("drive-finder", "gdrive-flow:"))
-        await pilot.pause(0.2)
+        # The Finder worker posts the selection back to the UI thread.
+        async with asyncio.timeout(5):
+            while config()["destination"] != "gdrive-flow:Own folder":
+                await pilot.pause(0.05)
         assert starts == [str(native)]
         assert app.query_one("#destination", Input).value == "gdrive-flow:Own folder"
         assert config()["destination"] == "gdrive-flow:Own folder"

@@ -17,9 +17,9 @@ import SwiftUI
     let cg = context.cgContext
     cg.setBlendMode(.destinationOver)
     let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua,.aqua]) == .darkAqua
-    cg.setFillColor(NSColor(white: dark ? 0.185 : 0.96, alpha: 1).cgColor)
-    cg.fill(CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
-    let bounds = CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+    cg.setFillColor(NSColor(white: dark ? 0.15 : 0.96, alpha: 1).cgColor)
+    let bounds = cg.convertToUserSpace(CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+    cg.fill(bounds)
     let radius = 16 * bounds.width / b.width
     let edges = CGMutablePath()
     edges.addRect(bounds)
@@ -61,11 +61,11 @@ import SwiftUI
             exit(1)
         }
         capture(host, "monitor")
-        precondition(host.view.bounds.width <= 310 && host.view.bounds.height <= 365)
-        precondition(Sample.age(at: 0, width: 278) == 60)
-        precondition(Sample.age(at: 278, width: 278) == 0)
+        precondition(host.view.bounds.width <= 340 && host.view.bounds.height <= 425)
+        precondition(Sample.age(at: 0, width: 300) == 60)
+        precondition(Sample.age(at: 300, width: 300) == 0)
         precondition(Sample.nearest(to: 30, in: [points[0], points[59]]) == nil)
-        model.chartAge = Sample.age(at: 139, width: 278)
+        model.chartAge = Sample.age(at: 150, width: 300)
         precondition(Sample.nearest(to: model.chartAge, in: points)?.clock == "21:05:29")
         try? await Task.sleep(nanoseconds: 180_000_000)
         capture(host, "hover")

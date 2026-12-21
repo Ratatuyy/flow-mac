@@ -290,7 +290,11 @@ class QuickSetup(ModalScreen):
         if not self.accepts_results:
             return
         self.checking = False
-        self.query_one("#setup-recheck").disabled = False
+        recheck = self.query_one("#setup-recheck", Button)
+        # A fast probe can finish during Textual's click animation. While -active
+        # is set Textual silently ignores new clicks even on an enabled button.
+        recheck.remove_class("-active")
+        recheck.disabled = False
         self.activity.pause()
         self.query_one("#setup-live").display = False
         if selected:
