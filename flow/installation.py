@@ -67,7 +67,7 @@ def activate(target):
     from . import services
     base, launcher = location()
     previous = current_target(base, launcher)
-    worker = services.running("worker")
+    worker = services.running("worker") or bool(services.service_info("worker"))
     stopped = False
     switched = False
     try:
@@ -95,8 +95,11 @@ def activate(target):
     except BaseException:
         if switched and previous:
             switch_link(launcher, previous)
-        if stopped and previous and not services.running("worker"):
-            subprocess.run([str(previous), "service", "start"], cwd=base, capture_output=True, timeout=45)
+        if stopped and previous:
+            if switched:
+                services.stop_service("worker")
+            if not services.running("worker"):
+                subprocess.run([str(previous), "service", "start"], cwd=base, capture_output=True, timeout=45, check=True)
         raise
 
 

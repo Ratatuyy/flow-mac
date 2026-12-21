@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import time
@@ -28,6 +29,32 @@ def owns_services():
 
     user_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     return Path.home() == user_home and HOME == user_home / "Library/Application Support/Flow"
+
+
+def service_info(name):
+    if not owns_services():
+        return ""
+    result = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABELS[name]}"],
+                            capture_output=True, text=True, timeout=8)
+    return result.stdout if result.returncode == 0 else ""
+
+
+def wait_for_worker(attempts=100):
+    """launchctl can report success while the new process is still starting."""
+    previous = None
+    for _ in range(attempts):
+        info = service_info("worker")
+        match = re.search(r"(?m)^\s*pid = (\d+)\s*$", info)
+        pid = match[1] if match and "state = running" in info else None
+        try:
+            owner = (HOME / "worker.lock").read_text().strip()
+        except OSError:
+            owner = None
+        if pid and pid == owner == previous:
+            return
+        previous = pid if pid == owner else None
+        time.sleep(.1)
+    raise FlowError("Очередь не подтвердила запуск. Повторите запуск из настроек Flow.")
 
 
 def install_service(name, enabled=None):
@@ -75,12 +102,18 @@ def install_service(name, enabled=None):
     # Own Flow service files only; no existing third-party service is edited.
     p.write_bytes(plistlib.dumps(data))
     p.chmod(0o600)
-    subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(p)], capture_output=True)
+    domain = f"gui/{os.getuid()}"
+    if not service_info(name):
+        result = subprocess.run(["launchctl", "bootstrap", domain, str(p)], capture_output=True, timeout=12)
+        if result.returncode and not service_info(name):
+            raise FlowError("macOS не зарегистрировала службу Flow. Проверьте фоновые процессы в настройках macOS.")
     status = subprocess.run(
         ["launchctl", "kickstart", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True, text=True
     )
     if status.returncode:
         raise FlowError("Не удалось запустить службу Flow: " + status.stderr[-300:])
+    if name == "worker":
+        wait_for_worker()
 
 
 def configure_autostart(enabled):
@@ -98,15 +131,17 @@ def configure_autostart(enabled):
 def stop_service(name):
     if not owns_services():
         return False
-    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True)
-    return True
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True, timeout=12)
+    # A process may exit before launchd actually releases its registration.
+    for _ in range(100):
+        if not service_info(name):
+            return True
+        time.sleep(.1)
+    raise FlowError("Служба Flow ещё останавливается. Повторите позже.")
 
 
 def running(name):
-    if not owns_services():
-        return False
-    result = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True, text=True)
-    return result.returncode == 0 and "state = running" in result.stdout
+    return "state = running" in service_info(name)
 
 
 def ensure_worker():

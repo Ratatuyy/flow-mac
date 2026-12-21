@@ -243,7 +243,9 @@ def test_user_requested_services_are_not_background_throttled(tmp_path, monkeypa
     monkeypatch.setattr(module, "owns_services", lambda: True)
     monkeypatch.setattr(module, "service_file", lambda name: target)
     monkeypatch.setattr(module, "tool", lambda name: "/synthetic/" + name)
-    monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: Mock(returncode=0))
+    monkeypatch.setattr(module, "HOME", tmp_path)
+    (tmp_path / "worker.lock").write_text("123")
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **kw: Mock(returncode=0, stdout="state = running\npid = 123"))
     module.install_service(name, enabled=True)
     assert plistlib.loads(target.read_bytes())["ProcessType"] == "Interactive"
 

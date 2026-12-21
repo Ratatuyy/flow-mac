@@ -20,13 +20,14 @@ def parser():
         "command",
         nargs="?",
         default="",
-        help="watch, upload, status, doctor, service, config, library, update или ссылка",
+        help="watch, upload, status, doctor, service, config, library, update, uninstall или ссылка",
     )
     p.add_argument("sources", nargs="*", help="Ссылки, пути или параметры команды")
     p.add_argument("--dest", help="Папка: gdrive:Путь или локальный путь")
     p.add_argument("--enqueue", action="store_true", help="Добавить без интерфейса (для скриптов)")
     p.add_argument("--move", action="store_true", help="Удалить локальный оригинал после проверки копии")
     p.add_argument("--yes", action="store_true", help="Подтверждение удаления исходника или установки обновления")
+    p.add_argument("--dry-run", action="store_true", help="Показать план удаления Flow без изменений")
     p.add_argument("--stop", action="store_true", help="Остановить Flow Watch")
     p.add_argument("--no-open", action="store_true", help="Запустить просмотр без открытия браузера")
     p.add_argument("--json", action="store_true", help="Машиночитаемый вывод")
@@ -122,12 +123,19 @@ def main():
     os.environ["PATH"] = os.pathsep.join(paths)
     p = parser()
     args = p.parse_args()
+    if args.dry_run and args.command != "uninstall":
+        p.error("--dry-run доступен только для flow uninstall")
     if args.share and args.command != "doctor":
         p.error("--share доступен только для flow doctor")
     Database()
     try:
         command = args.command
-        if command == "worker":
+        if command == "uninstall":
+            from .uninstall import uninstall
+            if args.sources or args.enqueue or args.move:
+                raise FlowError("flow uninstall [--dry-run | --yes]")
+            uninstall(preview=args.dry_run, confirmed=args.yes)
+        elif command == "worker":
             from .worker import worker
 
             worker()
