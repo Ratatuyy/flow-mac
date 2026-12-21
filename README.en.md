@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/demo/mark.svg" width="46" alt=""> Flow 1.15.0</h1>
+<h1 align="center"><img src="docs/demo/mark.svg" width="46" alt=""> Flow 1.16.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 You need macOS, Git and access to the repository. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
 
 ```sh
-git clone --depth 1 --branch v1.15.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.16.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 **Next launch** · Run `~/.local/bin/flow`, or simply `flow` if `~/.local/bin` is in your PATH. To change languages, use the button on the welcome screen or in Settings. The command `~/.local/bin/flow language en` also selects English for the next launch.
@@ -94,6 +94,23 @@ The optional installer flag `--with-tools` adds missing command-line tools inclu
 **Google Drive to SSD** · A nine-second walkthrough in Russian. All screenshots and the recording use sample files, sizes and speeds.
 
 ![Pick videos from Drive and follow the queue](docs/demo/drive-to-ssd.gif)
+
+</details>
+
+## Flow in the macOS menu bar
+
+During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. **Add** and **Open queue** open the corresponding tab in a new Terminal window.
+
+Right-click or click the gear to choose indicators. Drag rows or use the arrows to reorder them. Hide the menu item under **Settings → Background**.
+
+Flow builds the menu helper locally on first launch. It requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
+
+<details>
+<summary><strong>Preview the menu and settings with sample downloads</strong></summary>
+
+| Current file | Customize the menu |
+| :--- | :--- |
+| ![Download speed and progress](docs/demo/menu-en.png) | ![Choose and reorder indicators](docs/demo/menu-settings-en.png) |
 
 </details>
 

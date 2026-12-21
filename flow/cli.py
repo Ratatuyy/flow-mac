@@ -21,7 +21,7 @@ def parser():
         "command",
         nargs="?",
         default="",
-        help=_t("watch, upload, status, doctor, service, config, library, language, setup-test, update, uninstall или ссылка"),
+        help=_t("watch, upload, status, doctor, service, config, library, language, setup-test, menubar, update, uninstall или ссылка"),
     )
     p.add_argument("sources", nargs="*", help=_t("Ссылки, пути или параметры команды"))
     p.add_argument("--dest", help=_t("Папка: gdrive:Путь или локальный путь"))
@@ -145,6 +145,9 @@ def main():
                 print("Language saved. Reopen Flow." if args.sources[0] == "en" else "Язык сохранён. Откройте Flow заново.")
             else:
                 raise FlowError("flow language ru | en")
+        elif command == "menubar":
+            from .menubar import command as menu_command
+            menu_command(args.sources)
         elif command == "uninstall":
             from .uninstall import uninstall
             if args.sources or args.enqueue or args.move:

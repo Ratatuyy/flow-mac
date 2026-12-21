@@ -1,4 +1,4 @@
-# Flow 1.15.0 · User guide
+# Flow 1.16.0 · User guide
 
 ## Get started
 
@@ -46,6 +46,14 @@ Transmission limits upload to 1 KB/s while downloading. Some upload is possible.
 Select a row to see details, the speed chart and any error. Pause holds the item until you act. Resume requests a start as soon as a slot is available. The Queue button restores sequential scheduling. Closing the interface can leave background jobs running.
 
 The active row describes the current stage. The summary tracks the destination as uploads begin. Remaining time depends on measured speed and known file sizes. An unknown estimate can appear later. Look in History for previous transfers.
+
+## Flow in the macOS menu bar
+
+During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. **Add** and **Open queue** open the corresponding tab in a new Terminal window.
+
+Right-click or click the gear to choose indicators. Drag rows or use the arrows to reorder them. Hide the menu item under **Settings → Background**.
+
+Flow builds the menu helper locally on first launch. It requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 
 ## Watch from Drive
 

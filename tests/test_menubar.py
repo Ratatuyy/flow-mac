@@ -1,0 +1,121 @@
+"""Exercise the companion using only the isolated queue and synthetic transfers."""
+import fcntl
+import json
+import subprocess
+import sys
+
+import pytest
+
+from flow import menubar
+from flow.config import config, save_config
+from flow.db import Database
+from flow.safety import FlowError
+
+
+def add(db, state):
+    jid = db.add("http", "https://example.invalid/a?private=1", "clip.mp4", "/dest", {})
+    db.update(jid, state=state)
+    return jid
+
+
+def test_measurements_are_recent_phase_specific_and_private():
+    db = Database()
+    add(db, "done")
+    add(db, "cancelled")
+    add(db, "paused")
+    add(db, "queued")
+    jid = add(db, "downloading")
+    db.update(jid, speed=1e7, progress_at=980)
+    db.update(jid, state="uploading")
+    db.update(jid, speed=5e6, progress_at=930)
+    db.update(jid, progress=.29, bytes_done=29_000_000, bytes_total=100_000_000, speed=2e6, progress_at=998.2)
+    db.update(jid, speed=1e6, progress_at=998.7)
+    packet = menubar.snapshot(db, 1000)
+    assert packet["count"] == 3
+    job = packet["items"][0]
+    assert job["id"] == jid and job["fraction"] == .29
+    assert job["graph"] == [{"age": pytest.approx(1.8), "value": 2e6}]
+    assert job["rate"] != "—" and job["eta"] == "1 мин 11 с"
+    assert "example.invalid" not in json.dumps(packet)
+    stale = menubar.snapshot(db, 1010)["items"][0]
+    assert stale["rate"] == stale["eta"] == "—"
+
+
+def test_companion_rechecks_pause_and_resume_inside_transaction(monkeypatch):
+    db = Database()
+    jid = add(db, "downloading")
+    before = menubar.snapshot(db)
+    pause = {"id": jid, "state": "downloading", "action": "pause"}
+    assert not menubar.dispatch(db, {**pause, "action": "cancel"}, before)
+    assert not menubar.dispatch(db, {**pause, "id": "other"}, before)
+    db.update(jid, state="uploading")
+    assert not menubar.dispatch(db, pause, before)
+    assert not db.job_control(jid)
+    assert not menubar.snapshot(db)["items"][0]["action"]
+    db.update_meta(jid, upload_resume_supported=True)
+    assert menubar.dispatch(db, {**pause, "state": "uploading"}, menubar.snapshot(db))
+    assert db.job_control(jid) == "pause"
+    db.update(jid, state="paused", control="")
+    after = menubar.snapshot(db)
+    resume = {"id": jid, "state": "paused", "action": "resume"}
+    db.update_meta(jid, upload_restart_key="confirmation-needed")
+    assert not menubar.dispatch(db, resume, after)
+    db.update_meta(jid, upload_restart_key="")
+    calls = []
+    monkeypatch.setattr("flow.services.ensure_worker", lambda: calls.append(True))
+    assert menubar.dispatch(db, resume, menubar.snapshot(db))
+    assert db.get(jid)["state"] == "queued" and calls == [True]
+    assert not menubar.dispatch(db, resume, after)
+
+
+def test_isolation_and_preferences(monkeypatch, tmp_path):
+    assert config()["menu_bar"]
+    assert not menubar.installed()
+    with pytest.raises(FlowError):
+        menubar.command(["on"])
+    monkeypatch.setattr(menubar, "installed", lambda: True)
+    monkeypatch.setattr(menubar, "LOCK", tmp_path / "lock")
+    monkeypatch.setattr(menubar, "BINARY", tmp_path / "helper")
+    menubar.BINARY.touch()
+    with menubar.LOCK.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.write(str(menubar.BINARY))
+        lock.flush()
+        assert menubar.running()
+        menubar.command(["status"])
+        menubar.command(["off"])
+        assert not menubar.enabled()
+        menubar.start_if_enabled()
+    assert not menubar.running()
+    save_config({"menu_bar": True})
+    assert menubar.enabled(Database())
+
+
+def test_native_pipe_protocol_with_synthetic_client(monkeypatch):
+    db = Database()
+    jid = add(db, "downloading")
+    monkeypatch.setattr(menubar, "installed", lambda: True)
+    client = """
+import json, sys
+job = json.loads(input())["items"][0]
+print(json.dumps({k: job[k] for k in ("id","state","action")}), flush=True)
+assert not json.loads(input())["items"][0]["action"]
+"""
+    with subprocess.Popen([sys.executable, "-c", client], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        assert not menubar.serve(db, proc)
+        assert proc.wait(timeout=5) == 0
+    assert db.job_control(jid) == "pause"
+
+
+def test_shortcuts_only_open_fixed_scripts(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(menubar, "BINARY", tmp_path / "helper")
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: calls.append(args))
+    for action in ("add", "queue"):
+        assert menubar.dispatch(Database(), {"action": action, "id": "not-a-command"}, {})
+    for queue, args in enumerate(calls):
+        assert args[:3] == ["/usr/bin/open", "-b", "com.apple.Terminal"]
+        script = (tmp_path / ("Flow Queue.command" if queue else "Flow Add.command"))
+        assert args[3] == str(script) and script.stat().st_mode & 0o777 == 0o700
+        assert "not-a-command" not in script.read_text()
+        assert ("FLOW_OPEN_QUEUE" in script.read_text()) == bool(queue)

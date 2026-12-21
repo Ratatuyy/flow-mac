@@ -10,8 +10,8 @@ Flow · downloads and cloud playback
 
 positional arguments:
   command               watch, upload, status, doctor, service, config,
-                        library, language, setup-test, update, uninstall or a
-                        URL
+                        library, language, setup-test, menubar, update,
+                        uninstall or a URL
   sources               URLs, paths or command options
 
 options:

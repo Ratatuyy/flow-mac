@@ -310,12 +310,14 @@ class Database:
             jid = head["id"]
         return self.get(jid)
 
-    def control(self, jid, action):
+    def control(self, jid, action, *, guard=None):
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             job = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
             if not job:
                 raise ValueError(_t("Задание не найдено"))
+            if guard is not None and not guard(self.decode(job)):
+                return False
             values = {}
             if action == "resume":
                 if job["state"] in (*ACTIVE, "done", "cancelled"):

@@ -30,6 +30,7 @@ DEFAULTS = {
     "temp_dir": str(HOME / "staging"),
     "notifications": True,
     "background": True,
+    "menu_bar": True,
     "autostart": True,
     "theme": "flow-dark",
     "ui_layout": "classic",

@@ -932,8 +932,13 @@ class FlowApp(App):
         self.refresh_source_ui()
         self.query_one("#selection").display = False
         self.storage_refresh()
+        from .menubar import start_if_enabled
+        start_if_enabled()
+        open_queue = os.environ.pop("FLOW_OPEN_QUEUE", "") == "1"
         if self.show_welcome:
             self.call_after_refresh(self.open_setup)
+        elif open_queue:
+            self.call_after_refresh(self.show_queue)
         if config()["background"]:
             self.start_worker()
 
@@ -2645,6 +2650,9 @@ class FlowApp(App):
         if changes.get("background"):
             from .services import ensure_worker
             ensure_worker()
+        if changes.get("menu_bar"):
+            from .menubar import start_if_enabled
+            start_if_enabled()
         self.notify(_t("Настройки сохранены"))
 
     def forget(self, jid):

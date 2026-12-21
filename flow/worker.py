@@ -743,6 +743,8 @@ def worker():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     with Lock(HOME / "worker.lock"), worker_owns_daemon():
+        from .menubar import start_if_enabled
+        start_if_enabled()
         for j in db.jobs():
             if j["kind"] == "torrent" and j["state"] in (*ACTIVE, "waiting_network", "waiting_disk", "waiting_space"):
                 db.update(j["id"], state="paused", control="", run_requested=0, speed=0, eta=0,

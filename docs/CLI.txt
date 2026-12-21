@@ -10,8 +10,8 @@ Flow · загрузки и облачная медиатека
 
 positional arguments:
   command               watch, upload, status, doctor, service, config,
-                        library, language, setup-test, update, uninstall или
-                        ссылка
+                        library, language, setup-test, menubar, update,
+                        uninstall или ссылка
   sources               Ссылки, пути или параметры команды
 
 options:

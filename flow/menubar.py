@@ -1,0 +1,295 @@
+"""A small, optional macOS companion. No HTTP listener, credentials or task URLs."""
+from __future__ import annotations
+
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import select
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+from . import i18n
+from .config import HOME, DEFAULTS, config, pretty_bytes, save_config
+from .db import ACTIVE, Database, STATES
+from .i18n import translate as _t
+from .queue_stats import transfer_eta
+from .safety import FlowError
+from .sizes import byte_progress
+from .variant_jobs import ordered, title
+
+LOCK = HOME / "menubar.lock"
+BINARY = Path(sys.prefix) / "bin" / "FlowMenu"
+LAUNCHER = Path.home() / ".local/bin/flow"
+LIMIT = 6
+
+
+def installed():
+    from .services import owns_services
+    return (sys.platform == "darwin" and owns_services()
+            and LAUNCHER.resolve() == BINARY.with_name("flow") and LAUNCHER.is_file())
+
+
+def enabled(db=None):
+    if not installed():
+        return False
+    values = db.setting("config", {}) if db else config()
+    return values.get("menu_bar", DEFAULTS["menu_bar"]) is True
+
+
+def running():
+    try:
+        with LOCK.open("r") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return f.read().strip() == str(BINARY) and BINARY.is_file()
+    except OSError:
+        pass
+    return False
+
+
+def start_if_enabled():
+    # Never block the queue on the optional UI, including the initial Swift build.
+    try:
+        if enabled() and not running():
+            subprocess.Popen([sys.executable, "-I", "-m", "flow.menubar"], cwd=HOME,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, sqlite3.Error, ValueError):
+        pass
+
+
+def command(args):
+    if args not in ([], ["status"], ["on"], ["off"]):
+        raise FlowError("flow menubar status | on | off")
+    if not installed():
+        raise FlowError(_t("Строка меню доступна в установленной версии Flow для macOS."))
+    if args == ["off"]:
+        save_config({"menu_bar": False})
+    if args == ["on"]:
+        if not enabled():
+            save_config({"menu_bar": True})
+        start_if_enabled()
+        for _ in range(160):
+            if running():
+                break
+            time.sleep(.25)
+    if not enabled():
+        print(_t("Строка меню выключена."))
+    elif running():
+        print(_t("Flow в строке меню работает."))
+    else:
+        raise FlowError(_t("Панель не запущена. Для сборки нужны macOS 13 и новее и Swift. Проверьте xcode-select --install и повторите flow menubar on."))
+
+
+def compile_menu():
+    if BINARY.is_file():
+        return
+    if int(platform.mac_ver()[0].split(".")[0]) < 13:
+        raise RuntimeError("macOS 13+")
+    subprocess.run(["/usr/bin/xcode-select", "-p"], check=True, timeout=5, capture_output=True)
+    with tempfile.TemporaryDirectory(dir=BINARY.parent) as folder:
+        out = Path(folder) / BINARY.name
+        subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library",
+                        "-target", platform.machine() + "-apple-macosx13.0",
+                        str(Path(__file__).with_name("MenuBar.swift")), "-o", str(out)],
+                       check=True, timeout=150, capture_output=True)
+        out.chmod(0o700)
+        out.replace(BINARY)
+
+
+def action_for(job):
+    if job["control"] or job["meta"].get("upload_restart_key") or job["meta"].get("torrent_download_complete"):
+        return ""
+    if job["state"] == "paused":
+        return "resume"
+    # Transfers that require confirmation are managed in the full UI.
+    if job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"):
+        return ""
+    if job["state"] in ("uploading", "downloading", "processing"):
+        return "pause"
+    return ""
+
+
+def time_text(seconds, en):
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        return "—"
+    n = math.ceil(seconds)
+    units = ("d", "h", "min", "s") if en else ("д", "ч", "мин", "с")
+    for i, (step, smaller) in enumerate(((86400, 3600), (3600, 60), (60, 1))):
+        if n >= step:
+            rest = n % step // smaller
+            return f"{n // step} {units[i]}" + (f" {rest} {units[i+1]}" if rest else "")
+    return f"{n} {units[3]}"
+
+
+def points(conn, job_id, phase, now):
+    # Keep measured peaks. Break long gaps in the chart instead of interpolating pauses.
+    rows = conn.execute("""SELECT at,MAX(speed) FROM transfer_samples
+        WHERE job_id=? AND phase=? AND at BETWEEN ? AND ? GROUP BY CAST(at AS INT) ORDER BY at""",
+                        (job_id, phase, now - 60, now))
+    return [dict(age=now-at, value=speed) for at, speed in rows if math.isfinite(speed) and speed >= 0]
+
+
+def item(db, conn, job, now):
+    from . import encoding_status as encoding
+    state = job["state"]
+    current = state in ACTIVE and 0 <= now - job["progress_at"] < 8
+    progress = job["progress"]
+    if not progress and not job["bytes_total"]:
+        progress = None
+    rate, peak, graph = "—", "—", []
+    eta = transfer_eta(job, now) if current else None
+    amount = byte_progress(job)
+    label = title(job)
+    name = job["title"].strip()
+    if "://" in name or "magnet:?" in name:
+        name = _t("Файл") if job["kind"] != "torrent" else _t("Торрент")
+    if name.startswith("/"):
+        name = Path(name).name
+    if label:
+        name = label + " · " + name
+    stage = STATES[state]
+    if encoding.is_encoding(job):
+        stage = _t("Сжатие")
+        info = encoding.status(job, db, now)
+        if info:
+            progress, amount = info["fraction"], encoding.amount_label(info)
+            rate, eta = encoding.rate_label(info["rate"], info["estimated_rate"]), info["eta"]
+        graph = points(conn, job["id"], "encoding", now)
+        if graph:
+            peak = encoding.rate_label(max(p["value"] for p in graph))
+    elif state in ("uploading", "downloading", "processing", "verifying"):
+        if current:
+            rate = pretty_bytes(max(0, job["speed"])) + _t("/с")
+        graph = points(conn, job["id"], state, now)
+        if graph:
+            peak = pretty_bytes(max(p["value"] for p in graph)) + _t("/с")
+    if progress is not None:
+        progress = min(1.0, max(0.0, progress))
+    return dict(id=job["id"], title=name[:240], stage=stage, state=state, fraction=progress,
+                amount=amount, rate=rate, eta=time_text(eta, i18n.LANGUAGE == "en"), graph=graph,
+                peak=peak, action=action_for(job))
+
+
+def snapshot(db, now=None):
+    now = time.time() if now is None else now
+    with db.connect() as conn:
+        # Read only pending jobs. Completed downloads never reappear in the status item.
+        rows = conn.execute("SELECT * FROM jobs WHERE state NOT IN ('done','cancelled','seeding')").fetchall()
+        pending = ordered([db.decode(row) for row in rows])
+        pending.sort(key=lambda j: 0 if j["state"] in ACTIVE else 2 if j["state"] == "paused" else 1)
+        items = [item(db, conn, job, now) for job in pending[:LIMIT]]
+    return dict(en=i18n.LANGUAGE == "en", count=len(pending), items=items, problem=False)
+
+
+def open_terminal(queue):
+    # Only two fixed shortcuts. Never paste URLs, paths or a job title into a shell.
+    command = BINARY.with_name("Flow Queue.command" if queue else "Flow Add.command")
+    prefix = "export FLOW_OPEN_QUEUE=1\n" if queue else ""
+    with tempfile.TemporaryDirectory(dir=command.parent) as directory:
+        tmp = Path(directory) / command.name
+        tmp.write_text('#!/bin/bash\n' + prefix + 'exec "$HOME/.local/bin/flow"\n')
+        tmp.chmod(0o700)
+        tmp.replace(command)
+    subprocess.run(["/usr/bin/open", "-b", "com.apple.Terminal", str(command)], check=True, timeout=8)
+
+
+def dispatch(db, request, sent):
+    if not isinstance(request, dict):
+        return False
+    action = request.get("action")
+    if action in ("queue", "add"):
+        open_terminal(action == "queue")
+        return True
+    if action not in ("pause", "resume"):
+        return False
+    jid, state = request.get("id"), request.get("state")
+    if not any(row["id"] == jid and row["state"] == state and row["action"] == action for row in sent["items"]):
+        return False
+
+    def eligible(job):
+        return job["state"] == state and action_for(job) == action
+
+    if db.control(jid, action, guard=eligible) is False:
+        return False
+    if action == "resume":
+        from .services import ensure_worker
+        ensure_worker()
+    return True
+
+
+def serve(db, helper):
+    last = None
+    problem = False
+    buffer = b""
+    while helper.poll() is None and enabled(db):
+        if i18n.LANGUAGE != i18n.saved_language():
+            # Import-time labels and new requests must use the same language.
+            return True
+        try:
+            payload = snapshot(db)
+        except (ValueError, OSError, sqlite3.Error, KeyError, TypeError):
+            payload = dict(en=i18n.LANGUAGE == "en", count=0, items=[], problem=True)
+        payload["problem"] |= problem
+        if last != payload:
+            helper.stdin.write(json.dumps(payload, allow_nan=False).encode() + b"\n")
+            helper.stdin.flush()
+            last = payload
+        wait = 1 if payload["items"] else 3
+        if not select.select([helper.stdout], [], [], wait)[0]:
+            continue
+        chunk = os.read(helper.stdout.fileno(), 4096)
+        if not chunk or len(buffer) > 8192:
+            break
+        buffer += chunk
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            try:
+                problem = not dispatch(db, json.loads(line), payload)
+            except (ValueError, RuntimeError, OSError, FlowError, subprocess.SubprocessError, sqlite3.Error):
+                problem = True
+    return False
+
+
+def main():
+    if not enabled():
+        return
+    with LOCK.open("a+") as lock:
+        for _ in range(45):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if running():
+                    return
+                time.sleep(.1)
+        else:
+            return
+        lock.truncate(0)
+        compile_menu()
+        if not enabled():
+            return
+        with subprocess.Popen([str(BINARY)], cwd=HOME, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
+            lock.write(str(BINARY))
+            lock.flush()
+            try:
+                restart = serve(Database(), helper)
+            finally:
+                helper.stdin.close()
+                try:
+                    helper.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    helper.terminate()
+    if restart:
+        os.execv(sys.executable, [sys.executable, "-I", "-m", "flow.menubar"])
+
+
+if __name__ == "__main__":
+    main()
