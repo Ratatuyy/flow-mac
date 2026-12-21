@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.16.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.17.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 You need macOS, Git and access to the repository. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
 
 ```sh
-git clone --depth 1 --branch v1.16.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.17.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 **Next launch** · Run `~/.local/bin/flow`, or simply `flow` if `~/.local/bin` is in your PATH. To change languages, use the button on the welcome screen or in Settings. The command `~/.local/bin/flow language en` also selects English for the next launch.
@@ -101,7 +101,7 @@ The optional installer flag `--with-tools` adds missing command-line tools inclu
 
 During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. Hover over the line to see the local time and speed of the nearest measurement. **Add** and **Open queue** open the corresponding tab in a new Terminal window.
 
-Right-click or click the gear to choose indicators. Drag rows or use the arrows to reorder them. Hide the menu item under **Settings → Background**.
+Right-click or click the gear to choose indicators. Drag rows or use the arrows to reorder them. Choose **Hide icon** to hide the panel while downloads continue. Restore it in **Settings → Background** or run `flow menubar on`.
 
 Flow builds the menu helper locally on first launch. It requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 

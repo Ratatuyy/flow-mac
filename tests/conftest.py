@@ -48,7 +48,7 @@ def isolated_db(monkeypatch, request):
 
     db = Database()
     with db.connect() as c:
-        for table in ("jobs", "events", "media", "playlists", "settings"):
+        for table in ("jobs", "events", "media", "playlists", "settings", "queue_members", "removals", "job_parts"):
             c.execute("DELETE FROM " + table)
     db.set_setting(
         "config",

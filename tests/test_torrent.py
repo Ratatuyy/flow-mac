@@ -307,3 +307,34 @@ def test_start_requires_confirmed_speed_settings(monkeypatch, limits_match, meta
         with pytest.raises(FlowError, match="не подтвердил"):
             tr.start("fixture", metadata_only=metadata_only)
         assert "torrent-start" not in calls
+
+
+def test_remove_stops_torrent_and_only_removes_its_partial(transmission, monkeypatch, tmp_path):
+    from flow.removal import drain
+    db, jid = add(tmp_path)
+    existing = tmp_path / 'other.mp4'
+    existing.write_bytes(b'keep')
+    partial = tmp_path / 'series' / 'two.mp4.part'
+    tr = transmission
+    original_call = tr.call
+    def start(tid):
+        partial.parent.mkdir(exist_ok=True)
+        partial.write_bytes(b'ow')
+        tr.running = True
+        db.control(jid, 'remove')
+        raise Interrupted('stop')
+
+    def call(method, args=None):
+        if method == 'torrent-get':
+            return {'torrents': [tr.info('fixture')]}
+        if method == 'torrent-remove':
+            assert not tr.running and args == {'ids': ['fixture'], 'delete-local-data': False}
+        return original_call(method, args)
+
+    monkeypatch.setattr(tr, 'start', start)
+    monkeypatch.setattr(tr, 'call', call)
+    perform(db.claim_next())
+    assert db.get(jid)['state'] == 'cancelled' and not tr.running
+    assert partial.exists()
+    drain(db, set())
+    assert 'torrent-remove' in tr.calls and existing.read_bytes() == b'keep' and not partial.exists()

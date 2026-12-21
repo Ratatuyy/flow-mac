@@ -115,7 +115,9 @@ saved = Path(__file__).with_name('new-drive')
 if args == ['listremotes']:
     print('existing:')
 elif args[:2] == ['config', 'create']:
-    assert args[2].startswith('flow-') and args[3:] == ['drive', 'scope=drive', 'config_is_local=true', '--no-output']
+    assert args[2].startswith('flow-') and args[3:6] == ['drive', 'scope=drive', 'config_is_local=true']
+    assert args[6].startswith('config_template=<!doctype html>') and '{{ if .OK }}' in args[6]
+    assert args[7:] == ['--no-output']
     saved.write_text(args[2])
 elif args == ['listremotes', '--json']:
     print(json.dumps([{'name': saved.read_text(), 'type': 'drive'}]))

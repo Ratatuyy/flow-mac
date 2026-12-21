@@ -141,24 +141,16 @@ def remaining_time(jobs, events, now):
 
 
 def display_group(jobs):
-    pending = [j for j in jobs if j["state"] != "cancelled" and not job_complete(j)]
-    focus = pending[0] if pending else max((j for j in jobs if j["state"] != "cancelled"),
-                                          key=lambda j: j["created"], default=None)
-    if not focus:
+    """One snapshot for the queue table and its totals. Never fall back to history."""
+    pending = [j for j in jobs if j["state"] not in ("done", "cancelled")]
+    if not pending:
         return []
-    if focus.get("kind") == "torrent":
-        torrents = [j for j in pending if j.get("kind") == "torrent"]
-        groups = {j["group_id"] for j in torrents if j["group_id"]}
-        ids = {j["id"] for j in torrents} | {focus["id"]}
-        if focus["group_id"]:
-            groups.add(focus["group_id"])
-        torrent_ids = {j["id"] for j in jobs if j.get("kind") == "torrent"
-                       and (j["id"] in ids or j["group_id"] in groups)}
-        return [j for j in jobs if j["state"] != "cancelled" and (
-            j["id"] in torrent_ids or j["options"].get("variant_parent") in torrent_ids)]
-    if focus["group_id"]:
-        return [j for j in jobs if j["group_id"] == focus["group_id"] and j["state"] != "cancelled"]
-    return pending or [focus]
+    batches = {j["batch"] for j in pending if j.get("batch")}
+    groups = {j["group_id"] for j in pending if j.get("group_id")}
+    parents = {j["options"].get("variant_parent", j["id"]) for j in pending}
+    return [j for j in jobs if j["state"] != "cancelled" and (
+        j["state"] != "done" or j.get("batch") in batches or (not j.get("batch") and j.get("group_id") in groups)
+        or j["options"].get("variant_parent", j["id"]) in parents)]
 
 
 def work_elapsed(jobs, events, now=None, *, phases=None):
@@ -230,6 +222,7 @@ def group_totals(jobs, events, now=None):
     approximate = any(j.get("bytes_approx") or j["meta"].get("_size", {}).get("approximate") or j["meta"].get("variants_size_approximate") for j in jobs)
     downloaded = delivered = cloud_total = cloud_unknown = cloud_delivered = 0
     destination_started = False
+    staged_local = 0
     for job in jobs:
         size = job_size(job)
         complete = job_complete(job)
@@ -247,6 +240,8 @@ def group_totals(jobs, events, now=None):
         staged = phase in ("processing", "uploading", "verifying") or complete
         local = size if staged else max(amount, positive(job["meta"].get("torrent_downloaded_bytes")))
         downloaded += min(size, local) if size else local
+        if not is_cloud and phase == "downloading" and not publishing and not complete:
+            staged_local += min(size, local) if size else local
         arrived = size if complete else (amount if publishing else 0)
         if job["meta"].get("variants_total_bytes") and not complete:
             receipts = job["meta"].get("variant_receipts", {})
@@ -265,9 +260,9 @@ def group_totals(jobs, events, now=None):
             cloud_total += size
             cloud_unknown += not bool(size)
             cloud_delivered += arrived
-    # Before publication starts, show useful staging progress. Once it starts,
-    # every byte and percent in the footer refers to the final destination.
-    received = delivered if destination_started else downloaded
+    # Count local downloads already received on this Mac, even after earlier
+    # files finish. Staged cloud bytes never count as delivered to Drive.
+    received = delivered + staged_local if destination_started else downloaded
     elapsed = work_elapsed(all_work_jobs, events, now)
     average = received / elapsed if received and elapsed is not None and elapsed > 0 else None
     fraction = min(received / total, 0.999 if ready < len(jobs) else 1) if total and not unknown else None
@@ -291,12 +286,14 @@ def group_totals(jobs, events, now=None):
     target = _t("В облако") if cloud_only else _t("В назначение")
     if not any(remote(j["dest"]) for j in jobs):
         target = local_target(jobs)
-    if cloud_only and all(j["dest"].split(":", 1)[0].startswith("gdrive") for j in jobs):
+    if cloud_only and all(j["dest"].split(":", 1)[0].startswith(("gdrive", "flow-")) for j in jobs):
         target = _t("Google Диск")
     if any(j["meta"].get("variants_total_bytes") or j.get("kind") == "variant" for j in jobs):
         target = _t("Версии видео")
     if not destination_started and not all(writes_directly(j) for j in jobs):
         target = _t("Временно на Mac") if not cloud_only else _t("На MacBook")
+    if staged_local and destination_started and any(remote(j["dest"]) or j["dest"].startswith("/Volumes/") for j in jobs):
+        target = _t("Включая временные")
     return dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
                 approximate=bool(approximate and ready < len(jobs)), average=average, fraction=fraction,
                 eta=eta, elapsed=elapsed, eta_scope=scope, target=target,

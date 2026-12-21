@@ -46,6 +46,8 @@ async def test_one_click_start_and_no_duplicate(monkeypatch, tmp_path, size):
         assert app.query_one("#tabs", TabbedContent).active == "queue"
         app.action_new()
         await pilot.pause()
+        assert app.query_one("#sources").text == "" and not app.results
+        assert app.query_one("#destination", Input).value == str(tmp_path)
         await pilot.click("#enqueue")
         await pilot.pause(0.4)
         assert len(source_jobs()) == 1

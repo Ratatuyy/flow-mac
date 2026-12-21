@@ -50,6 +50,8 @@ class Executor:
         self.root = safe_staging(Path(self.cfg["temp_dir"]).expanduser())
         self.stage = self.root / job["id"]
         self.stage.mkdir(parents=True, exist_ok=True, mode=0o700)
+        from .removal import register_stage
+        register_stage(self.db, self.job["id"], self.stage)
         self.last_progress = 0
         self.writing_stage = False
         self.source_volume = self.options.get("source_volume") if job["kind"] == "upload" else None
@@ -152,6 +154,7 @@ class Executor:
             identity if identity is not None else self.options.get("volume"),
             on_verify=lambda: self.state("verifying"),
             on_local_step=None if remote(dest) else local_step,
+            owner=self.job["id"],
         )
         if not remote(dest):
             self.db.update_meta(self.job["id"], local_copy_step="")
@@ -464,6 +467,7 @@ class Executor:
                 if hs is None:
                     raise FlowError(_t("Для удаления локального оригинала выберите отправку оригинала в назначение. Подготовленные версии сохранены."))
                 verify(p, final, hs)
+                self.guard()
                 remove_original(p, hs, snapshot)
             if sizes:
                 self.transfer_batch_offset += sizes[i]
@@ -516,11 +520,13 @@ class Executor:
             for f in info.get("files", []):
                 rel = safe_relative(f["name"])
                 target = directory / rel
-                if not target.resolve().is_relative_to(directory.resolve()) or target.exists():
+                part = target.with_name(target.name + ".part")
+                if (not target.resolve().is_relative_to(directory.resolve()) or target.exists()
+                        or target.is_symlink() or part.exists() or part.is_symlink()):
                     raise FlowError(
                         _t("В папке назначения уже есть файлы этого торрента. Выберите другую или пустую папку; существующие файлы сохранены.")
                     )
-            meta = {**self.job["meta"], "torrent_directory": str(directory)}
+            meta = {**self.job["meta"], "torrent_directory": str(directory), "torrent_exclusive": True}
             self.db.update(self.job["id"], meta=meta)
             self.job["meta"] = meta
         tr.pause(tid)
@@ -611,7 +617,10 @@ class Executor:
         finally:
             try:
                 tr.pause(tid)
-            except FlowError:
+                if self.db.job_control(self.job["id"]) in ("pause", "cancel"):
+                    from .removal import torrent_parts
+                    torrent_parts(self, tr, tid, directory)
+            except (FlowError, OSError, ValueError, KeyError):
                 pass
 
     def completed_notice(self):
@@ -771,6 +780,8 @@ def worker():
             while not STOP.is_set():
                 poll_daemon_request(db)
                 futures = {f: job for f, job in futures.items() if not f.done()}
+                from .removal import drain
+                drain(db, {j["id"] for j in futures.values()})
                 cfg = config()
                 sizes.poll()
                 limit = max(1, min(4, int(cfg["parallelism"])))

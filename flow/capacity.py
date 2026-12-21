@@ -19,7 +19,9 @@ def mounted_volumes():
     volumes = []
     for line in output.splitlines():
         match = re.search(r" on (/Volumes/[^/]+) \(([^,)]+)", line)
-        if match and match[1].isprintable() and not Path(match[1]).name.startswith("."):
+        if not match or "nobrowse" in line[match.end():].split(")")[0]:
+            continue
+        if match[1].isprintable() and not Path(match[1]).name.startswith("."):
             volumes.append(match[1])
     return sorted(set(volumes), key=str.casefold)
 

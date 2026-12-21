@@ -344,3 +344,27 @@ def test_control_during_network_failure_cannot_strand_job(fixture, monkeypatch, 
     assert job['state'] == ('paused' if action == 'pause' else 'cancelled')
     assert not job['control']
     assert not job['error']
+
+
+def test_remove_stops_cloud_reader_then_cleans_only_job_cache(fixture, monkeypatch):
+    from flow.removal import drain
+    f = fixture
+    jid = f.add()
+    gate = threading.Event()
+    monkeypatch.setattr('flow.drive_stream.drive_ranges', lambda *a: Source(f.data, f.reads, gate=gate))
+    thread = threading.Thread(target=perform, args=(f.db.claim(),))
+    thread.start()
+    try:
+        deadline = time.monotonic() + 8
+        while f.db.get(jid)['bytes_done'] < cache.CHUNK and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert f.db.control(jid, 'remove')
+        thread.join(5)
+        assert not thread.is_alive() and f.db.get(jid)['state'] == 'cancelled'
+        other = f.folder / '.flow-download-unrelated'
+        other.mkdir()
+        drain(Database(), set())
+        assert list(f.folder.iterdir()) == [other]
+    finally:
+        gate.set()
+        thread.join(5)

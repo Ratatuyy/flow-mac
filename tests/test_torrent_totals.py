@@ -34,18 +34,18 @@ def test_cloud_upload_counts_destination_bytes_and_uses_live_upload_eta():
     assert paused["eta"] is None and paused["elapsed"] == 20
 
 
-def test_multiple_torrents_include_separate_additions_but_exclude_history_and_videos():
+def test_multiple_torrents_include_separate_additions_and_videos_but_exclude_history():
     old = torrent("old", "done", group_id="history")
     done = torrent("done", "done", size=500, group_id="current")
     active = torrent("active", done=250, group_id="current")
     queued = torrent("queued", "queued", size=2000, group_id="other")
     video = job("video", group_id="video")
     chosen = display_group([old, done, active, queued, video])
-    assert chosen == [done, active, queued]
+    assert chosen == [done, active, queued, video]
     events = {"active": timeline((10, "downloading"))}
     totals = group_totals(chosen, events, now=20)
-    assert totals["count"] == 3 and totals["ready"] == 1
-    assert totals["received"] == 500 and totals["total"] == 3500
+    assert totals["count"] == 4 and totals["ready"] == 1
+    assert totals["received"] == 500 and totals["total"] == 4500
     assert totals["delivered"] == 500
 
 

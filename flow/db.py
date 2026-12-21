@@ -48,6 +48,10 @@ class Database:
                     priority INTEGER DEFAULT 0, created REAL NOT NULL, finished REAL, next_try REAL DEFAULT 0,
                     group_id TEXT, output TEXT DEFAULT '', control TEXT DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS removals (job_id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS job_parts (job_id TEXT, path TEXT, stamp TEXT,
+                                                     PRIMARY KEY(job_id, path));
+                CREATE TABLE IF NOT EXISTS queue_members (job_id TEXT PRIMARY KEY, batch TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, job_id TEXT, at REAL, state TEXT, message TEXT);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS media (
@@ -110,6 +114,15 @@ class Database:
     def add(self, kind, source, title, dest, options, meta=None, group_id=None):
         jid = uuid.uuid4().hex
         with self.connect() as c:
+            # A batch lives until the last job finishes, including separate additions,
+            # pauses and restarts. Do not conflate it with playlist scheduling groups.
+            c.execute("BEGIN IMMEDIATE")
+            batch = c.execute("""SELECT batch FROM queue_members JOIN jobs ON job_id=jobs.id
+                                 WHERE state NOT IN ('done','cancelled','seeding') LIMIT 1""").fetchone()
+            if not batch:
+                c.execute("""INSERT OR IGNORE INTO queue_members SELECT id, ? FROM jobs
+                             WHERE state NOT IN ('done','cancelled','seeding')""", (jid,))
+            c.execute("INSERT INTO queue_members VALUES(?,?)", (jid, batch[0] if batch else jid))
             c.execute(
                 """INSERT INTO jobs(id,kind,source,title,dest,options,meta,created,group_id)
                          VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -152,7 +165,7 @@ class Database:
 
     def jobs(self, history=False):
         with self.connect() as c:
-            q = "SELECT * FROM jobs" + (" WHERE state IN ('done','cancelled')" if history else "")
+            q = "SELECT jobs.*, batch FROM jobs LEFT JOIN queue_members ON jobs.id=job_id" + (" WHERE state IN ('done','cancelled')" if history else "")
             rows = c.execute(q).fetchall()
         from .variant_jobs import ordered
         return ordered([self.decode(r) for r in rows])
@@ -207,6 +220,8 @@ class Database:
                 "UPDATE jobs SET " + ",".join(k + "=?" for k in values) + " WHERE id=?",
                 [json.dumps(v) if k in ("meta", "options") else v for k, v in values.items()] + [jid],
             )
+            if values.get("state") == "done":
+                c.execute("DELETE FROM job_parts WHERE job_id=?", (jid,))
             if "state" in values and (previous is None or previous[0] != values["state"]):
                 c.execute(
                     "INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)",
@@ -318,6 +333,11 @@ class Database:
                 raise ValueError(_t("Задание не найдено"))
             if guard is not None and not guard(self.decode(job)):
                 return False
+            if action == "remove":
+                from .removal import request
+                return request(c, job)
+            if c.execute("SELECT 1 FROM removals WHERE job_id=?", (jid,)).fetchone():
+                return False
             values = {}
             if action == "resume":
                 if job["state"] in (*ACTIVE, "done", "cancelled"):
@@ -355,6 +375,8 @@ class Database:
                     raise ValueError(_t("Подождите завершения проверки и очистки исходника всех версий"))
                 if job["state"] not in ("done", "cancelled", "error", "paused"):
                     raise ValueError(_t("Сначала остановите задание"))
+                c.execute("DELETE FROM job_parts WHERE job_id=?", (jid,))
+                c.execute("DELETE FROM queue_members WHERE job_id=?", (jid,))
                 c.execute("DELETE FROM jobs WHERE id=?", (jid,))
                 c.execute("DELETE FROM events WHERE job_id=?", (jid,))
                 return

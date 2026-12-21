@@ -48,6 +48,33 @@ def drive_names():
     return [row["name"] + ":" for row in rows if row["type"] == "drive" and remote(row["name"] + ":")]
 
 
+def drive_page():
+    """rclone renders .OK before it exchanges the code. Confirm Drive access in Flow."""
+    from .i18n import LANGUAGE
+    from .web_language import mark_uri
+
+    page = Path(__file__).with_name("drive-auth.html").read_text()
+    for key, value in {
+        "LANG": LANGUAGE, "MARK": mark_uri().decode("ascii"),
+        "OK": _t("Вход подтверждён"),
+        "RETURN": _t("Вернитесь в Flow. Когда приложение проверит доступ, рядом с Google Диском появится галочка."),
+        "CLOSE": _t("Эту вкладку можно закрыть"),
+        "FAIL": _t("Вход не завершён"),
+        "RETRY": _t("Вернитесь в Flow и ещё раз нажмите «Подключить через Google»."),
+        "NOT_CONNECTED": _t("Новое подключение не создано"),
+    }.items():
+        page = page.replace("@" + key + "@", value)
+    return " ".join(page.splitlines())  # rclone config values must be single-line.
+
+
+def documents_folder():
+    folder = Path.home() / "Documents" / "Flow"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.is_symlink() or not folder.is_dir():
+        raise OSError("Choose a folder in Finder")
+    return str(folder)
+
+
 def connect_drive(name):
     if not name:
         # Never reconfigure an existing account, even if its name is a familiar default.
@@ -55,7 +82,7 @@ def connect_drive(name):
         if name in drive_command("listremotes").splitlines():
             raise FlowError(_t("Это имя уже используется. Обновите список."))
         drive_command("config", "create", name[:-1], "drive", "scope=drive",
-                      "config_is_local=true", "--no-output", timeout=180)
+                      "config_is_local=true", "config_template=" + drive_page(), "--no-output", timeout=180)
     if name not in drive_names():
         raise FlowError(_t("Google Диск не найден. Обновите список подключений."))
     drive_command("lsf", name, "--dirs-only", "--max-depth", "1", "--retries", "1",
@@ -83,6 +110,7 @@ class QuickSetup(ModalScreen):
         self.cfg = config()
         self.folder = self.cfg["destination"]
         self.drive = ""
+        self.previous_folder = None
         self.step = 0
         self.busy = False
         self.tools = {}
@@ -137,21 +165,26 @@ class QuickSetup(ModalScreen):
                 with Vertical(classes="setup-page", id="setup-page-0"):
                     yield Static(_t("Сюда попадёт первая загрузка. Для каждого файла папку можно менять."))
                     yield Static("", id="setup-location")
-                    yield Button(_t("Выбрать папку в Finder…"), id="setup-folder")
-                    yield Static(_t("Свободное место в верхней строке"), classes="section")
-                    yield Select([(_t("Только Mac и подключённое облако"), "off")], allow_blank=False, id="setup-volume")
-                    with Collapsible(title=_t("Как выбрать флешку или сетевой диск?")):
-                        yield Static(_t("Подключите диск и выберите на нём папку в Finder. Список ниже пути меняет только индикатор свободного места."))
-                    yield Button(_t("Обновить список дисков"), id="setup-rescan", classes="text-action")
+                    with Horizontal(id="folder-shortcuts"):
+                        yield Button(_t("Выбрать в Finder…"), id="setup-folder")
+                        yield Button(_t("Создать «Документы/Flow»"), id="setup-documents")
+                    yield Static(_t("Показывать свободное место"), classes="section")
+                    yield Static(_t("Вверху всегда видны Mac и подключённое облако. Можно добавить ещё один диск. Папка загрузки не изменится."), classes="muted")
+                    yield Select([(_t("Без дополнительного диска"), "off")], allow_blank=False, id="setup-volume")
+                    with Collapsible(title=_t("Как выбрать флешку или сетевой диск?"), id="storage-help"):
+                        yield Static(_t("Подключите диск и нажмите «Выбрать в Finder…». Чтобы видеть свободное место на нём, обновите список и выберите диск выше."))
+                        yield Button(_t("Обновить список дисков"), id="setup-rescan", classes="text-action")
                 with Vertical(classes="setup-page", id="setup-page-1"):
-                    yield Static(_t("Для загрузки и просмотра из облака. Без Диска просто нажмите «Далее»."))
+                    yield Static(_t("Для загрузки и просмотра из облака. Без Диска просто нажмите «Далее»."), id="setup-drive-intro")
                     yield Select([], prompt=_t("Уже подключённые аккаунты"), id="setup-drives")
                     yield Button(_t("Проверить и выбрать"), id="setup-verify", disabled=True)
                     yield Button(_t("Подключить через Google…"), id="setup-login", disabled=True)
-                    yield Static(_t("Вход откроется в браузере. Для чтения и записи rclone запросит доступ к Диску и сохранит подключение на Mac."))
+                    yield Static(_t("Вход откроется в браузере. Для чтения и записи rclone запросит доступ к Диску и сохранит подключение на Mac."), id="setup-consent")
                     yield Static("", id="setup-drive-note")
                     yield Button(_t("← К программам"), id="setup-to-tools", classes="text-action")
-                    yield Button(_t("Сохранять в «Мой диск»"), id="setup-use-drive", disabled=True)
+                    yield Static("", id="setup-save-hint")
+                    yield Button(_t("Сохранять в «Мой диск»"), id="setup-use-drive", classes="hidden")
+                    yield Button(_t("Выбрать другой аккаунт"), id="setup-other", classes="text-action hidden")
                     with Collapsible(title=_t("Зачем давать доступ и что делать при ошибке?")):
                         yield Static(_t("Доступ позволяет открыть ваши папки и проверить загруженные копии. "
                                      "Завершите вход в браузере и вернитесь в Flow. Если подключение уже есть, "
@@ -167,7 +200,7 @@ class QuickSetup(ModalScreen):
                 yield Button(_t("Проверить снова"), id="setup-recheck")
                 yield Static("", id="setup-spacer")
                 yield Button(_t("Позже"), id="setup-cancel")
-                yield Button(_t("Назад"), id="setup-back")
+                yield Button(_t("← Назад"), id="setup-back")
                 yield Button(_t("Далее →"), id="setup-next", variant="primary")
 
     def on_mount(self):
@@ -203,7 +236,9 @@ class QuickSetup(ModalScreen):
         self.query_one("#setup-result", Static).update(Text(
             _t("Сохранение  ·  ") + destination_label(self.folder) +
             _t("\nВидео  ·  только оригинал, сжатие выключено") +
-            (_t("\n✓  Диск проверен  ·  ") + self.drive if self.drive else _t("\nGoogle Диск  ·  подключение не проверялось"))))
+            (_t("\n✓  Google Диск подключён") if self.drive else _t("\nGoogle Диск  ·  подключение не проверялось"))))
+        if self.drive and self.step == 2:
+            self.show_connected()
         self.query_one("#setup-content").scroll_home(animate=False)
         self.status("")
 
@@ -396,8 +431,10 @@ class QuickSetup(ModalScreen):
             return
         box = self.query_one("#setup-volume", Select)
         selected = box.value if getattr(self, "volumes_loaded", False) else self.cfg["header_volume"] or "off"
-        items = [(_t("Только Mac и подключённое облако"), "off")]
-        items.extend((Text(Path(p).name), p) for p in volumes)
+        if selected == "/Volumes/Recovery" and selected not in volumes:
+            selected = "off"
+        items = [(_t("Без дополнительного диска"), "off")]
+        items.extend((Text(_t("Свободное место на {}").format(Path(p).name)), p) for p in volumes)
         if selected != "off" and selected not in volumes:
             items.append((Text(Path(selected).name + _t(" · отключён")), selected))
         box.set_options(items)
@@ -419,6 +456,18 @@ class QuickSetup(ModalScreen):
             self.query_one("#setup-verify").disabled = False
         self.query_one("#setup-drive-note", Static).update(
             _t("Нужен rclone. Вернитесь к программам, установите его или проверьте настройки.") if names is None else "")
+
+    def show_connected(self):
+        from .ui import destination_label
+
+        for widget in ("setup-drive-intro", "setup-login", "setup-verify", "setup-drives", "setup-consent", "setup-to-tools"):
+            self.query_one("#" + widget).display = False
+        self.query_one("#setup-drive-note", Static).update(Text(_t("✓  Google Диск подключён"), style="bold"))
+        self.query_one("#setup-title", Static).update(_t("Где сохранять новые загрузки?"))
+        self.query_one("#setup-save-hint", Static).update(Text(
+            _t("После «Готово» папки и видео появятся в разделе «Смотреть».\n\n«Далее» оставит загрузки здесь\n{}").format(destination_label(self.folder))))
+        self.query_one("#setup-other").display = True
+        self.query_one("#setup-use-drive").display = self.folder != self.drive
 
     def action_skip(self):
         if not self.busy:
@@ -453,18 +502,32 @@ class QuickSetup(ModalScreen):
         elif action in ("setup-to-tools", "setup-return"):
             self.step = 0
             self.show_step()
+        elif action == "setup-other":
+            if self.folder == self.drive and self.previous_folder:
+                self.folder = self.previous_folder
+            self.previous_folder = None
+            self.drive = ""
+            self.query_one("#setup-drive-note", Static).update("")
+            self.query_one("#setup-save-hint", Static).update("")
+            for widget in ("setup-drive-intro", "setup-login", "setup-consent"):
+                self.query_one("#" + widget).display = True
+            self.query_one("#setup-other").display = self.query_one("#setup-use-drive").display = False
+            self.show_step()
+            self.scan()
         elif action == "setup-rescan":
             self.scan()
-        elif action in ("setup-folder", "setup-login", "setup-verify"):
+        elif action in ("setup-folder", "setup-documents", "setup-login", "setup-verify"):
             drive = self.query_one("#setup-drives", Select).value if action == "setup-verify" else ""
             if drive == Select.BLANK:
                 return
             self.busy = True
             self.query_one("#setup-actions").disabled = True
             self.status({"setup-login": _t("Подтвердите вход в браузере. Ждём до трёх минут."),
+                         "setup-documents": _t("Готовим папку Flow…"),
                          "setup-folder": _t("Выберите папку в Finder."), "setup-verify": _t("Проверяем чтение Диска…")}[action])
             self.choose(action, drive)
         elif action == "setup-use-drive" and self.drive:
+            self.previous_folder = self.folder
             self.folder = self.drive
             self.step = 3
             self.show_step()
@@ -477,7 +540,9 @@ class QuickSetup(ModalScreen):
     @work(thread=True, group="setup-choice")
     def choose(self, action, drive):
         try:
-            if action == "setup-folder":
+            if action == "setup-documents":
+                result = documents_folder()
+            elif action == "setup-folder":
                 result = choose_folder(self.folder if not remote(self.folder) else str(Path.home() / "Downloads"))
             else:
                 result = connect_drive(drive)
@@ -493,17 +558,17 @@ class QuickSetup(ModalScreen):
         self.query_one("#setup-actions").disabled = False
         self.status("")
         if failed:
-            self.status(_t("Проверьте доступ к папке.") if action == "setup-folder" else
+            self.status(_t("Проверьте доступ к папке.") if action in ("setup-folder", "setup-documents") else
                         _t("Нет доступа к Диску. Повторите вход или нажмите «Далее» для работы без облака."))
-        elif action == "setup-folder":
+        elif action in ("setup-folder", "setup-documents"):
             if result:
                 self.folder = result
                 self.show_step()
         else:
             self.drive = result
-            self.query_one("#setup-use-drive").disabled = False
-            self.query_one("#setup-drive-note", Static).update(Text(
-                "✓  " + result[:-1] + _t(" · для просмотра. «Далее» сохранит текущую папку загрузки.")))
+            self.show_connected()
+            self.query_one("#setup-content").scroll_home(animate=False)
+            self.query_one("#setup-next").focus()
 
     def finish(self):
         selected = self.query_one("#setup-volume", Select).value

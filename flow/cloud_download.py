@@ -301,7 +301,7 @@ def download_file(ex, source, info, target, offset, total):
                             downloaded=done, total=total)
 
             return transfer(cached, str(target), ex.guard, progress, identity=download_volume(ex, target),
-                            on_verify=lambda: ex.state('verifying'))
+                            on_verify=lambda: ex.state('verifying'), owner=ex.job['id'])
         return receive(ex, source, info, target, offset, total)
 
 
@@ -364,3 +364,7 @@ def receive(ex, source, info, target, offset, total):
         return {'md5': state['md5']}
     finally:
         manager.close()
+        if not ex.writing_stage and root.exists():
+            from .removal import remember
+            part = root / identity(source, info)
+            remember(ex.db, ex.job['id'], (part / name for name in ('video', 'state.json', 'state.tmp')))

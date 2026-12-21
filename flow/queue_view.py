@@ -70,6 +70,7 @@ class QueueTotals(Static):
 
     def set_totals(self, totals, width):
         self.totals, self.layout_width = totals, width
+        self.display = totals is not None
         self.tooltip = (_t('Примерное время до конца текущей отправки. Подготовка следующих версий не включена.')
                         if totals and totals.get('eta_scope') == _t('Отправка') else
                         _t('Примерное время до конца текущего сжатия. Отправка и следующие версии не включены.')
@@ -79,7 +80,7 @@ class QueueTotals(Static):
     def render(self):
         t = self.totals
         if not t:
-            return Text(_t("Итого: очередь пуста"), style="dim")
+            return Text()
         fraction = "—" if t["fraction"] is None else f"{int(t['fraction'] * 100)}%"
         amount = compact_bytes(t["received"]) + " / " + ("≥" if t["unknown"] else "≈" if t["approximate"] else "") + compact_bytes(t["total"])
         speed = compact_bytes(t["average"]) + _t("/с") if t["average"] else "—"

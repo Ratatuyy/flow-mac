@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // The helper only receives presentation data through a private pipe.
@@ -282,6 +283,16 @@ private struct SpeedGraph: View {
     }
 }
 
+private struct Press: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduced ? 0.966 : 1)
+            .opacity(configuration.isPressed ? 0.66 : 1)
+            .animation(reduced ? nil : .easeOut(duration: 0.13), value: configuration.isPressed)
+    }
+}
+
 private struct MenuRow<Content: View>: View {
     let action: () -> Void
     @ViewBuilder let content: () -> Content
@@ -292,9 +303,9 @@ private struct MenuRow<Content: View>: View {
                 .lineLimit(1).frame(maxWidth: .infinity, minHeight: 25, alignment: .leading)
                 .padding(.horizontal, 7).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Press())
         .background(hovered ? Color.primary.opacity(0.105) : .clear, in: RoundedRectangle(cornerRadius: 6))
-        .onHover { hovered = $0 }
+        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovered = inside } }
         .padding(.horizontal, -7)
     }
 }
@@ -314,7 +325,53 @@ private extension View {
     }
 }
 
+private struct Check: ToggleStyle {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 9) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(configuration.isOn ? tint : Color.secondary.opacity(0.1))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.18)))
+                    .overlay {
+                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Color(nsColor: .windowBackgroundColor))
+                            .opacity(configuration.isOn ? 1 : 0)
+                            .scaleEffect(configuration.isOn || reduced ? 1 : 0.5)
+                    }.frame(width: 14, height: 14)
+                configuration.label
+                Spacer()
+            }.contentShape(Rectangle())
+        }.buttonStyle(Press()).animation(reduced ? nil : .easeOut(duration: 0.16), value: configuration.isOn)
+    }
+}
+
+// The row itself follows the mouse. Neighbours make room, then we persist a single move.
+struct RowMove: Equatable {
+    let from: Int, count: Int
+    let dy: CGFloat
+    static let height: CGFloat = 27
+    var offset: CGFloat { min(max(dy, -CGFloat(from)*Self.height), CGFloat(count-1-from)*Self.height) }
+    var to: Int { from + Int((offset/Self.height).rounded()) }
+    func displacement(_ index: Int) -> CGFloat {
+        if index == from { return offset }
+        if index > from && index <= to { return -Self.height }
+        if index < from && index >= to { return Self.height }
+        return 0
+    }
+    func apply(_ values: inout [String]) {
+        guard from != to, values.count == count else { return }
+        let key = values.remove(at: from)
+        values.insert(key, at: to)
+    }
+}
+
 private struct Editor: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @GestureState private var dragging: (Bool, RowMove)?
+    var motion: Animation? { reduced ? nil : .spring(response: 0.24, dampingFraction: 0.9) }
     @ObservedObject var model: Model
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -330,44 +387,57 @@ private struct Editor: View {
             Text(model.tr("Перетащите строки или используйте стрелки.", "Drag rows or use the arrows."))
                 .foregroundStyle(.secondary).font(.caption)
             if model.failure { Text(model.tr("Не удалось сохранить", "Could not save")).foregroundStyle(.red) }
-            HStack {
+            HStack(spacing: 15) {
                 Button(model.tr("Сбросить", "Reset")) {
                     model.prefs = Preferences()
                     model.persist()
                 }
+                Button(model.tr("Скрыть значок", "Hide icon")) { model.send("hide") }
+                    .foregroundStyle(.secondary)
+                    .help(model.tr("Вернуть в настройках Flow или командой flow menubar on", "Restore in Flow settings or run flow menubar on"))
                 Spacer()
-                Button(model.tr("Готово", "Done")) { model.settings = false }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-            }
+                Button { model.settings = false } label: {
+                    Text(model.tr("Готово", "Done")).padding(.horizontal, 13).frame(height: 27)
+                        .foregroundStyle(Color(nsColor: .windowBackgroundColor)).background(tint, in: Capsule())
+                }.keyboardShortcut(.defaultAction)
+            }.buttonStyle(Press())
         }
     }
     func rows(_ order: Binding<[String]>, top: Bool) -> some View {
-        List {
-            ForEach(order.wrappedValue, id: \.self) { key in
-                HStack(spacing: 9) {
-                    Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+        let keys = order.wrappedValue
+        let active = dragging?.0 == top ? dragging?.1 : nil
+        return VStack(spacing: 0) {
+            ForEach(keys, id: \.self) { key in
+                let index = keys.firstIndex(of: key) ?? 0
+                let raised = active?.from == index
+                HStack(spacing: 6) {
+                    Image(systemName: "line.3.horizontal").foregroundStyle(raised ? tint : Color.secondary)
+                        .frame(width: 18, height: RowMove.height).contentShape(Rectangle())
                     let visible = !model.prefs.hidden.contains(key)
-                    let required = top && visible && order.wrappedValue.filter { !model.prefs.hidden.contains($0) }.count == 1
-                    let choice = Binding(get: { !model.prefs.hidden.contains(key) }, set: { on in
+                    let required = top && visible && keys.filter { !model.prefs.hidden.contains($0) }.count == 1
+                    Toggle(model.label(key), isOn: Binding(get: { !model.prefs.hidden.contains(key) }, set: { on in
                         guard !required else { return }
                         if on { model.prefs.hidden.remove(key) } else { model.prefs.hidden.insert(key) }
                         model.persist()
-                    })
-                    Toggle(model.label(key), isOn: choice).toggleStyle(.checkbox).labelsHidden().disabled(required)
-                    Text(model.label(key)).onTapGesture { choice.wrappedValue.toggle() }
+                    })).toggleStyle(Check(tint: tint)).disabled(required)
                         .help(required ? model.tr("Сначала включите другой показатель", "Enable another indicator first") : model.label(key))
-                    Spacer()
                     arrow(key, order, -1)
                     arrow(key, order, 1)
-                }.frame(height: 20)
-            }.onMove { offsets, target in
-                order.wrappedValue.move(fromOffsets: offsets, toOffset: target)
-                model.persist()
+                }.frame(height: RowMove.height).padding(.horizontal, 5).contentShape(Rectangle())
+                .background(raised ? tint.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .offset(y: active?.displacement(index) ?? 0).zIndex(raised ? 1 : 0)
+                .animation(raised ? nil : motion, value: active?.to)
+                .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(top))
+                    .updating($dragging) { value, state, _ in
+                        state = (top, RowMove(from: index, count: keys.count, dy: value.translation.height))
+                    }.onEnded { value in
+                        let move = RowMove(from: index, count: keys.count, dy: value.translation.height)
+                        guard move.from != move.to else { return }
+                        withAnimation(motion) { move.apply(&order.wrappedValue) }
+                        model.persist()
+                    })
             }
-        }.listStyle(.plain).scrollContentBackground(.hidden)
-        .font(.system(size: 12.5))
-        .environment(\.defaultMinListRowHeight, 20)
-        .frame(height: CGFloat(order.wrappedValue.count * 27 + 3))
+        }.coordinateSpace(name: top).font(.system(size: 12.5)).animation(motion, value: keys)
     }
     func arrow(_ key: String, _ order: Binding<[String]>, _ step: Int) -> some View {
         let i = order.wrappedValue.firstIndex(of: key) ?? 0
@@ -379,7 +449,7 @@ private struct Editor: View {
         } label: {
             Image(systemName: step < 0 ? "chevron.up" : "chevron.down")
                 .font(.caption.bold()).frame(width: 20, height: 20).contentShape(Rectangle())
-        }.buttonStyle(.borderless).accessibilityLabel(direction + " " + model.label(key))
+        }.buttonStyle(Press()).foregroundStyle(order.wrappedValue.indices.contains(i+step) ? tint : Color.secondary.opacity(0.3)).accessibilityLabel(direction + " " + model.label(key))
             .disabled(!order.wrappedValue.indices.contains(i+step))
     }
 }
@@ -387,6 +457,7 @@ private struct Editor: View {
 private struct Dashboard: View {
     @ObservedObject var model: Model
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var tint: Color {
         scheme == .dark ? Color(red: 0.76, green: 0.87, blue: 0.63) : Color(red: 0.18, green: 0.44, blue: 0.25)
     }
@@ -404,11 +475,11 @@ private struct Dashboard: View {
                 Button { model.settings.toggle() } label: {
                     Image(systemName: model.settings ? "chevron.backward" : "gearshape")
                         .font(.system(size: 13)).frame(width: 26, height: 26).contentShape(Circle())
-                }.buttonStyle(.plain).glass()
+                }.buttonStyle(Press()).glass()
                     .help(model.settings ? model.tr("Назад", "Back") : model.tr("Настройки", "Settings"))
             }
             if model.settings {
-                Editor(model: model)
+                Editor(tint: tint, model: model).transition(.opacity)
             } else {
                 if model.data.problem || model.failure {
                     Text(model.tr("Проверьте состояние очереди в Flow.", "Check the queue in Flow.")).foregroundStyle(.orange)
@@ -433,19 +504,24 @@ private struct Dashboard: View {
                         Label(model.tr("Добавить", "Add"), systemImage: "plus")
                             .foregroundStyle(ink)
                             .padding(.horizontal, 13).frame(height: 29).contentShape(Capsule())
-                    }.buttonStyle(.plain).glass()
+                    }.buttonStyle(Press()).glass()
                     Spacer()
                     Button { model.send("queue") } label: {
                         HStack(spacing: 6) {
                             Text(model.tr("Открыть очередь", "Open queue"))
                             Image(systemName: "arrow.up.forward").font(.system(size: 11))
                         }.frame(height: 29).contentShape(Rectangle())
-                    }.buttonStyle(.plain).foregroundStyle(tint)
+                    }.buttonStyle(Press()).foregroundStyle(tint)
                 }
             }
         }
         .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
         .frame(width: 334).fixedSize(horizontal: false, vertical: true)
+        .tint(tint)
+        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: model.settings)
+        .animation(reduced ? nil : .easeInOut(duration: 0.17), value: model.current?.id)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.11)))
     }
     var ink: Color { scheme == .dark ? Color(white: 0.94) : Color(white: 0.09) }
 
@@ -458,6 +534,7 @@ private struct Dashboard: View {
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.secondary.opacity(0.20))
                             Capsule().fill(tint).frame(width: area.size.width * fraction)
+                                .animation(reduced ? nil : .easeOut(duration: 0.23), value: fraction)
                         }
                     }.frame(height: 5)
                 }
@@ -500,26 +577,71 @@ private struct Dashboard: View {
                         Image(systemName: job.action == "pause" ? "pause.fill" : "play.fill").font(.system(size: 11))
                         Text(job.action == "pause" ? model.tr("Приостановить", "Pause") : model.tr("Продолжить", "Resume"))
                     }.foregroundStyle(ink).frame(maxWidth: .infinity).frame(height: 31).contentShape(Capsule())
-                }.buttonStyle(.plain).glass()
+                }.buttonStyle(Press()).glass()
             }
         default: EmptyView()
         }
     }
 }
 
-@MainActor final class Delegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+@MainActor final class MenuPanel: NSPanel {
+    var onDismiss: () -> Void = {}
+    override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        onDismiss()
+    }
+    override func animationResizeTime(_ newFrame: NSRect) -> TimeInterval { 0.18 }
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+}
+
+@MainActor final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model(file: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("menu.json"))
-    let popover = NSPopover()
+    let panel = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 180),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private var target = NSRect.zero
+    private var outside: Any?
+    private var local: Any?
+    private var changes: AnyCancellable?
     lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     lazy var mark = FlowMark.template()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let hosting = NSHostingController(rootView: Dashboard(model: model))
-        hosting.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
-        popover.contentViewController = hosting
-        popover.behavior = .transient
-        popover.delegate = self
+        hosting.sizingOptions = [.intrinsicContentSize]
+        panel.isReleasedWhenClosed = false
+        panel.isMovable = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
+        panel.contentViewController = hosting
+        // Hovering the chart never needs a window resize. Coalesce structural changes
+        // and read the new height after SwiftUI has laid out the content.
+        changes = Publishers.MergeMany([
+            model.$data.map { _ in () }.eraseToAnyPublisher(),
+            model.$settings.map { _ in () }.eraseToAnyPublisher(),
+            model.$selected.map { _ in () }.eraseToAnyPublisher(),
+            model.$prefs.map { _ in () }.eraseToAnyPublisher(),
+            model.$failure.map { _ in () }.eraseToAnyPublisher()
+        ]).debounce(for: .milliseconds(18), scheduler: DispatchQueue.main)
+            .sink { [weak self] in
+                guard let self, self.panel.isVisible, let view = self.panel.contentView else { return }
+                view.layoutSubtreeIfNeeded()
+                self.resize(view.intrinsicContentSize)
+            }
+        #if !FLOW_SMOKE
+        let events: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: events, handler: { [weak self] event in
+            if let self, event.window !== self.panel && event.window !== self.status.button?.window {
+                self.panel.orderOut(nil)
+            }
+            return event
+        }) { local = monitor }
+        #endif
         if let button = status.button {
             button.target = self
             button.action = #selector(tapped)
@@ -557,15 +679,52 @@ private struct Dashboard: View {
     }
     func show(settings: Bool) {
         guard let button = status.button else { return }
-        if popover.isShown {
-            if settings { model.settings = true } else { popover.performClose(nil) }
+        if panel.isVisible {
+            if settings { model.settings = true } else { panel.orderOut(nil) }
             return
         }
         model.settings = settings
         model.selected = nil
         model.chartAge = nil
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        NSApp.activate(ignoringOtherApps: true)
+        guard let view = panel.contentView else { return }
+        view.layoutSubtreeIfNeeded()
+        resize(view.intrinsicContentSize, opening: true)
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.alphaValue = reduced ? 1 : 0
+        panel.makeKeyAndOrderFront(button)
+        if !reduced {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                panel.animator().alphaValue = 1
+            }
+        }
+        #if !FLOW_SMOKE
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown],
+                handler: { [weak self] _ in self?.panel.orderOut(nil) }) {
+            outside = monitor
+            panel.onDismiss = { [weak self] in
+                if let monitor = self?.outside { NSEvent.removeMonitor(monitor) }
+                self?.outside = nil
+            }
+        }
+        #endif
+    }
+    func resize(_ size: CGSize, opening: Bool = false) {
+        guard opening || panel.isVisible, let button = status.button, let window = button.window,
+              let screen = window.screen, size.width > 0, size.height > 0 else { return }
+        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        let height = ceil(size.height)
+        let x = min(max(visible.minX, (anchor.midX - size.width/2).rounded()), visible.maxX - size.width)
+        let y = max(visible.minY, min(visible.maxY, anchor.minY - 5) - height)
+        let frame = NSRect(x: x, y: y, width: size.width, height: height)
+        guard opening || target != frame else { return }
+        target = frame
+        if opening || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.setFrame(frame, display: true)
+        } else {
+            panel.setFrame(frame, display: true, animate: true)
+        }
     }
 }
 

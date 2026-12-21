@@ -87,6 +87,8 @@ def test_isolation_and_preferences(monkeypatch, tmp_path):
         lock.flush()
         assert menubar.running()
         menubar.command(["status"])
+        assert menubar.dispatch(Database(), {"action": "hide"}, {"items": []})
+        assert not menubar.enabled()
         menubar.command(["off"])
         assert not menubar.enabled()
         menubar.start_if_enabled()

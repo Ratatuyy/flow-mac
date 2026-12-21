@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import re
 import threading
 import time
 import uuid
@@ -95,6 +96,8 @@ def destination_label(path):
     if remote(path):
         name, folder = path.split(":", 1)
         title = {"gdrive": "Google Drive · gdrive", "gdrive-flow": "Google Drive"}.get(name, name)
+        if re.fullmatch("flow-[0-9a-f]{10}", name):
+            title = "Google Drive"
         return f"{title} › {folder or _t('Мой диск')}"
     expanded = str(Path(path).expanduser().absolute())
     if expanded.startswith("/Volumes/"):
@@ -142,15 +145,26 @@ def queue_title(job):
 
 
 class Confirm(ModalScreen[bool]):
-    def __init__(self, message):
+    BINDINGS = [("escape", "dismiss_no", _t("Отмена"))]
+
+    def __init__(self, message, *, destructive=False):
         super().__init__()
         self.message = message
+        self.destructive = destructive
+
+    def action_dismiss_no(self):
+        self.dismiss(False)
+
+    def on_mount(self):
+        if self.destructive:
+            self.query_one("#no").focus()
 
     def compose(self):
         with Vertical(id="dialog"):
-            yield Static(self.message)
+            yield Static(self.message, markup=False)
             with Horizontal(classes="buttons"):
-                yield Button(_t("Подтвердить"), id="yes", variant="primary")
+                yield Button(_t("Удалить") if self.destructive else _t("Подтвердить"), id="yes",
+                             variant="error" if self.destructive else "primary")
                 yield Button(_t("Отмена"), id="no")
 
     @on(Button.Pressed)
@@ -891,11 +905,13 @@ class FlowApp(App):
                         (_t("Продолжить"), "resume"),
                         (_t("В очередь"), "queue-later"),
                         (_t("Подробности"), "details"),
-                        (_t("Отменить"), "cancel"),
+                        (_t("Удалить"), "remove"),
                     ):
                         yield Button(label, id=id_)
                 with Collapsible(title=_t("Порядок очереди и сон Mac"), collapsed=True):
-                    yield Button(_t("Выше в очереди"), id="up")
+                    with Horizontal(classes="buttons"):
+                        yield Button(_t("Выше в очереди"), id="up")
+                        yield Button(_t("Отменить без очистки"), id="cancel")
                     yield Static(_t("Экран можно погасить. При закрытой крышке или принудительном сне "
                                  "передача может приостановиться до пробуждения Mac."), classes="muted", id="queue-note")
                 yield Static("", id="job-summary", classes="muted")
@@ -1211,6 +1227,37 @@ class FlowApp(App):
             lines.append(_t("Отдельный фильм и его версии — в одной папке."))
         self.query_one("#version-plan", Static).update(Text("\n".join(lines)))
 
+    def reset_submission(self):
+        """Only after insertion. Keep the source tab, destination and saved preferences."""
+        cfg = config()
+        self.size_cancel.set()
+        self.analysis_cancel.set()
+        self.analysis_marker = uuid.uuid4().hex
+        self.size_marker = self.analysis_source = self.analysis_destination = None
+        self.recheck_rows = self.previous_analysis_destination = None
+        self.results, self.previous_analysis, self.sources = [], [], []
+        self.audio_selections.clear()
+        self.cloud_source = None
+        self.query_one("#sources", TextArea).load_text("")
+        for key in ("series", "season", "episode", "filename", "format-id", "torrent-indices"):
+            self.query_one("#" + key, Input).value = ""
+        for key in ("quality", "mode", "container", "audio-format"):
+            self.query_one("#" + key, Select).value = str(cfg[key.replace("-", "_")])
+        for key in ("audio-only", "metadata", "thumbnail"):
+            self.query_one("#" + key, Checkbox).value = cfg[key.replace("-", "_")]
+        for key in ("subtitles", "audio-language"):
+            self.query_one("#" + key, Input).value = cfg[key.replace("-", "_")]
+        self.query_one("#variants-local-dir", Input).value = str(Path.home() / "Movies" / "Flow")
+        for block in self.query("#new-form Collapsible"):
+            block.collapsed = True
+        for key in ("size-summary", "row-summary", "torrent-preview", "analysis-status"):
+            self.query_one("#" + key, Static).update("")
+        self.query_one("#analysis", DataTable).clear()
+        self.query_one("#selection").display = False
+        self.reset_versions()
+        self.refresh_source_ui()
+        self.query_one("#new-form").scroll_home(animate=False)
+
     def reset_versions(self):
         """Compression, local copies and destructive moves are per submission."""
         self.copy_profiles = {"variant-dest-original": True}
@@ -1304,7 +1351,8 @@ class FlowApp(App):
             return
         db = Database()
         jobs = db.jobs()
-        from .variant_jobs import visible_queue, status as version_status
+        from .variant_jobs import status as version_status
+        group = display_group(jobs)
         for job in jobs:
             encoding.register_running(job, db)
         encodings = {j["id"]: encoding.status(j, db) for j in jobs if encoding.is_encoding(j)}
@@ -1322,6 +1370,7 @@ class FlowApp(App):
                 int(j["eta"]),
                 j["error"],
                 j["priority"],
+                j["control"],
                 j["bytes_done"],
                 j["bytes_total"],
                 j["bytes_approx"],
@@ -1338,7 +1387,7 @@ class FlowApp(App):
         ]
         if snapshot != self.last_queue:
             for selector, rows in (
-                ("#jobs", visible_queue(jobs)),
+                ("#jobs", group),
                 ("#history-table", [j for j in jobs if j["state"] in ("done", "cancelled")]),
             ):
                 table = self.query_one(selector, DataTable)
@@ -1370,20 +1419,23 @@ class FlowApp(App):
                         progress.append("─" * (5 - filled), "dim")
                         graphed = j["id"] in self.transfer_graphs.histories
                         label = Text(no_wrap=True, overflow="ellipsis")
-                        if graphed:
+                        if j["state"] == "done":
+                            label.append("✓ ", self.current_theme.primary)
+                        elif graphed:
                             icon = DOWNLOAD_ICON if j["state"] == "downloading" else UPLOAD_ICON
                             label.append(icon + " ", "bold " + self.current_theme.primary)
                             table.inline_graphs[j["id"]] = self.transfer_graphs.lines(
                                 j, self.size.width - (3 if self.size.width < 85 else 5), color=self.current_theme.primary)
                         label.append(queue_title(j))
-                        status = Text(version_status(j, by_id), no_wrap=True, overflow="ellipsis",
+                        state = _t("Останавливается") if j["control"] == "cancel" else version_status(j, by_id)
+                        status = Text(state, no_wrap=True, overflow="ellipsis",
                                       style=self.current_theme.primary if graphed else "bold" if j["error"] else "")
                         cells = [
                             label,
                             status,
                             percent_text if compact else progress,
                         ]
-                        fresh = time.time() - j.get("progress_at", 0) < 8
+                        fresh = j["state"] in ACTIVE and time.time() - j.get("progress_at", 0) < 8
                         if not compact:
                             cells.extend(
                                 [
@@ -1405,7 +1457,9 @@ class FlowApp(App):
                         cells.append(remaining_label(elapsed[j["id"]]))
                         table.add_row(*cells, key=j["id"], height=4 if graphed else 3 if compact and encoded else 1)
                     else:
-                        cells = [Text(queue_title(j)), STATES[j["state"]], Text(j["dest"])]
+                        state = _t("Остались части") if j["state"] == "cancelled" and j["error"] == _t(
+                            "Задание остановлено. Не все временные файлы удалось безопасно удалить.") else STATES[j["state"]]
+                        cells = [Text(queue_title(j)), state, Text(j["dest"])]
                         if self.size.width >= 85:
                             cells.append(
                                 size_label({"bytes": j["bytes_total"], "approximate": bool(j["bytes_approx"])})
@@ -1424,6 +1478,9 @@ class FlowApp(App):
             self.capacity_info = {"cloud_state": "loading" if any(key[:2]) else "none",
                                   "storage_label": Path(key[2]).name if key[2] else ""}
             self.refresh_capacity()
+        prefs = self.query_one(Preferences)
+        if cfg["menu_bar"] != prefs.original["menu_bar"] and prefs.query("#setting-menu_bar"):
+            prefs.remember(menu_bar=cfg["menu_bar"])
         self.capacity_info["mac"] = shutil.disk_usage(Path.home()).free
         health = capacity_label(self.capacity_info, active, float(cfg["min_free_gib"]), self.size.width - 2)
         self.query_one("#health", Static).update(Text(health))
@@ -1434,7 +1491,6 @@ class FlowApp(App):
             if j["state"] not in ("done", "cancelled", "seeding")
             and not (j["state"] == "paused" and j["kind"] == "torrent" and j["meta"].get("torrent_download_complete"))
         ]
-        group = display_group(jobs)
         totals = group_totals(group, events, now)
         current_encodes = [encodings[j['id']] for j in group if encodings.get(j['id'])]
         if totals and totals['eta'] is None and len(current_encodes) == 1 and current_encodes[0]['eta'] is not None:
@@ -1507,7 +1563,7 @@ class FlowApp(App):
             job = self.selected_job()
         except FlowError:
             job = None
-        for name in ("pause", "resume", "queue-later", "details", "cancel", "up"):
+        for name in ("pause", "resume", "queue-later", "details", "cancel", "remove", "up"):
             button = self.query_one("#" + name, Button)
             button.disabled = job is None
             if name == "details":
@@ -1533,10 +1589,10 @@ class FlowApp(App):
                     button.disabled = True
             if job and name == "pause":
                 button.disabled = job["state"] in ("paused", "done", "cancelled")
-            if job and name in ("up", "cancel") and job["state"] in ("done", "cancelled"):
+            if job and name in ("up", "cancel", "remove") and job["state"] in ("done", "cancelled"):
                 button.disabled = True
             if job and job["control"] in ("pause", "cancel"):
-                button.disabled = name in ("pause", "resume", "queue-later", "up", "cancel")
+                button.disabled = name in ("pause", "resume", "queue-later", "up", "cancel", "remove")
         text = _t("Очередь пуста. Новые задания появятся здесь после запуска.")
         if job:
             text = queue_title(job) + " · " + destination_label(job["dest"])
@@ -1563,8 +1619,10 @@ class FlowApp(App):
                                         or (job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"))))
 
     def queue_control(self, jid, action):
-        Database().control(jid, action)
-        if action in ("resume", "queue"):
+        if Database().control(jid, action) is False:
+            self.refresh_queue()
+            return
+        if action in ("resume", "queue", "remove"):
             self.start_worker()
         self.refresh_queue()
 
@@ -1654,6 +1712,14 @@ class FlowApp(App):
                 self.start_download()
             elif action == "stop-analysis":
                 self.cancel_preparation()
+            elif action == "remove":
+                job = self.selected_job()
+                message = _t("Удалить «{}» из очереди?").format(job["title"][:72])
+                message += _t("\n\nFlow остановит задание и удалит его временные файлы и недокачанные части. Исходники и готовые копии останутся. Отменить удаление нельзя.")
+                if job["options"].get("split_variants"):
+                    message += _t("\nНезавершённые версии этого файла тоже будут удалены.")
+                self.push_screen(Confirm(message, destructive=True),
+                                 lambda yes: self.queue_control(job["id"], "remove") if yes else None)
             elif action in ("pause", "resume", "queue-later", "up", "cancel"):
                 action = "queue" if action == "queue-later" else action
                 j = self.selected_job()
@@ -1779,7 +1845,7 @@ class FlowApp(App):
             self.notify(error, severity="error", timeout=10)
             return
         if created:
-            self.reset_versions()
+            self.reset_submission()
         self.start_worker()
         self.show_queue(jid)
         self.notify(_t("Скачивание добавлено в очередь") if created else _t("Источник уже в очереди"))
@@ -2579,18 +2645,9 @@ class FlowApp(App):
                 active.add((r["kind"], source, target))
             save_config({"destination": dest, "movie_folders": opts["movie_folders"]})
             if added:
-                self.reset_versions()
+                self.reset_submission()
             self.start_worker()
             self.show_queue(first_added)
-            self.size_cancel.set()
-            self.results = []
-            for key in ("series", "season", "episode", "filename"):
-                self.query_one("#" + key, Input).value = ""
-            self.query_one("#selection").display = False
-            self.analysis_source = None
-            self.query_one("#analysis", DataTable).clear()
-            self.query_one("#enqueue", Button).label = _t("Начать загрузку")
-            self.query_one("#analysis-status", Static).update(_t("Задания переданы на вкладку «Очередь»."))
             self.notify(_t('Добавлено заданий: {}').format(added) if added else _t("Эти задания уже находятся в очереди"))
         except Exception as e:
             self.query_one("#analysis-status", Static).update(Text(_t("Не удалось добавить задание: ") + str(e)))

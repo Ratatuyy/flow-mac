@@ -1,4 +1,4 @@
-# Flow 1.16.0 · User guide
+# Flow 1.17.0 · User guide
 
 ## Get started
 
@@ -6,7 +6,7 @@ Open **Quick setup** from Help or Settings. A check mark means a tool is ready. 
 
 Direct downloads and copying work with the basic install. Use yt-dlp for video sites, Deno for YouTube, FFmpeg and ffprobe for audio, video and metadata, rclone for Google Drive, IINA for playback and transmission-cli for torrents. Skip tools you do not need.
 
-Pick a folder on your Mac or a connected drive. The free space indicator is independent of the destination. Google Drive is optional. Confirm the summary on the last page. To change language later, save your preferences and use the language button in Settings. The interface reopens.
+Pick a folder on your Mac or a connected drive, or create Documents/Flow with one click. The Drive checkmark confirms access. Next keeps your chosen folder. Save to My Drive changes the destination. The free space indicator is independent of the destination. Google Drive is optional. Confirm the summary on the last page. To change language later, save your preferences and use the language button in Settings. The interface reopens.
 
 ## Download a video or file
 
@@ -45,13 +45,17 @@ Transmission limits upload to 1 KB/s while downloading. Some upload is possible.
 
 Select a row to see details, the speed chart and any error. Pause holds the item until you act. Resume requests a start as soon as a slot is available. The Queue button restores sequential scheduling. Closing the interface can leave background jobs running.
 
+Adding an item clears its source and temporary choices while keeping the folder. Completed items count towards the byte-weighted total until the queue finishes. Then only History shows the results.
+
+**Delete** asks for confirmation before stopping the transfer and removing its temporary files and partial downloads. Unfinished versions stop with their source. Flow keeps original inputs, finished copies and any parts it cannot safely identify. Check History for **Parts retained**. Use **Cancel and keep parts** under queue order to skip without cleanup.
+
 The active row describes the current stage. The summary tracks the destination as uploads begin. Remaining time depends on measured speed and known file sizes. An unknown estimate can appear later. Look in History for previous transfers.
 
 ## Flow in the macOS menu bar
 
 During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. Hover over the line to see the local time and speed of the nearest measurement. **Add** and **Open queue** open the corresponding tab in a new Terminal window.
 
-Right-click or click the gear to choose indicators. Drag rows or use the arrows to reorder them. Hide the menu item under **Settings → Background**.
+Right-click or click the gear to choose indicators. Drag rows or use the arrows to reorder them. Choose **Hide icon** to hide the panel while downloads continue. Restore it in **Settings → Background** or run `flow menubar on`.
 
 Flow builds the menu helper locally on first launch. It requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 

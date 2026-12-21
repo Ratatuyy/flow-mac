@@ -6,6 +6,7 @@ import SwiftUI
     let view = host.view
     view.layoutSubtreeIfNeeded()
     let b = view.bounds
+    precondition(abs(b.height - view.intrinsicContentSize.height) < 1, "Panel clipped its contents")
     precondition(b.width >= 300 && b.height > 100, "Empty popover")
     let bitmap = view.bitmapImageRepForCachingDisplay(in: b)!
     view.cacheDisplay(in: b, to: bitmap)
@@ -33,8 +34,13 @@ import SwiftUI
 }
 
 @MainActor func smoke(_ app: Delegate) {
-    // Clicking in another app during the test should not close the fixture.
-    app.popover.behavior = .applicationDefined
+    let drag = RowMove(from: 1, count: 4, dy: 99)
+    precondition(drag.to == 3 && drag.displacement(2) == -27 && drag.displacement(0) == 0)
+    var keys = ["a", "b", "c", "d"]
+    drag.apply(&keys)
+    precondition(keys == ["a", "c", "d", "b"])
+    RowMove(from: 3, count: 4, dy: -54).apply(&keys)
+    precondition(keys == ["a", "b", "c", "d"])
     let model = app.model
     let points = (0..<60).map { step -> Sample in
         let x = Double(step)
@@ -50,13 +56,13 @@ import SwiftUI
     model.prefs = Preferences()
     model.receive(Snapshot(items: [movie,next], count: 2))
     precondition(app.status.button?.title == "74%")
-    let host = app.popover.contentViewController!
+    let host = app.panel.contentViewController!
     Task { @MainActor in
         try? await Task.sleep(nanoseconds: 600_000_000)
         print("Menu", app.status.isVisible, app.status.button?.window?.frame ?? .zero)
         app.show(settings: false)
         try? await Task.sleep(nanoseconds: 700_000_000)
-        guard app.popover.isShown else {
+        guard app.panel.isVisible else {
             print("Popover could not open", host.view.frame, app.status.button?.window?.isVisible ?? false)
             exit(1)
         }
@@ -74,9 +80,29 @@ import SwiftUI
         try? await Task.sleep(nanoseconds: 500_000_000)
         capture(host, "editor")
         precondition(model.settings)
-        model.prefs.hidden.remove("speed")
-        model.prefs.indicators.swapAt(0,1)
-        model.persist()
+        // Send only to the fixture panel. Do not move the pointer or click the desktop.
+        let panel = app.panel
+        @MainActor func mouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
+            let point = NSPoint(x: x, y: panel.frame.height - y)
+            let e = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+                                      windowNumber:panel.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            panel.sendEvent(e)
+        }
+        mouse(.leftMouseDown,53,140)
+        mouse(.leftMouseUp,53,140)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        precondition(!model.prefs.hidden.contains("speed"), "Checkbox did not toggle")
+        mouse(.leftMouseDown,31,140)
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        for dy in [5,11,18,23,27] {
+            mouse(.leftMouseDragged,31,140 - Double(dy))
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        capture(host,"dragging")
+        mouse(.leftMouseUp,31,113)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        capture(host,"dropped")
+        precondition(model.prefs.indicators.first == "speed" && !model.prefs.hidden.contains("speed"))
         precondition(app.status.button?.title == "12,4 МБ/с  74%")
         precondition(Model(file: model.file).title(for: movie) == "12,4 МБ/с  74%")
         model.settings = false
@@ -84,7 +110,8 @@ import SwiftUI
         precondition(app.status.button?.image != nil && app.status.button?.title.isEmpty == true)
         try? await Task.sleep(nanoseconds: 500_000_000)
         capture(host, "empty")
-        app.popover.performClose(nil)
+        app.panel.cancelOperation(nil)
+        precondition(!app.panel.isVisible)
         NSApp.terminate(nil)
     }
 }

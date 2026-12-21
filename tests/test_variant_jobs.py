@@ -155,7 +155,8 @@ def test_family_footer_counts_every_version_once(tmp_path,monkeypatch):
     perform(d.claim_next())
     for _ in range(3): perform(d.claim_next())
     jobs=d.jobs();events=d.job_events([j['id'] for j in jobs])
-    totals=group_totals(display_group(jobs),events)
+    assert not display_group(jobs)
+    totals=group_totals(jobs,events)
     # Original payload 16B plus each of the three 3/4-byte synthetic encodings.
     assert totals['received']==totals['total']==16+4+3+3
     assert totals['ready']==totals['count']==4 and totals['fraction']==1
@@ -207,3 +208,12 @@ async def test_queue_rows_details_and_controls_address_the_selected_version(tmp_
         app.query_one('#resume',Button).press();await pilot.pause()
         assert d.get(child['id'])['state']=='queued' and d.get(child['id'])['run_requested']==1
         assert all(j['state']=='queued' for j in children(d,pid)[1:])
+
+
+def test_remove_parent_cancels_its_versions_and_keeps_local_input(tmp_path, monkeypatch):
+    from flow.removal import drain
+    db, jid, source = family(tmp_path, monkeypatch)
+    db.control(jid, 'remove')
+    drain(db, set())
+    assert source.exists() and all(j['state'] == 'cancelled' for j in db.jobs())
+    assert db.claim_next() is None

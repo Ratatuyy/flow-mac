@@ -21,7 +21,7 @@ TabPane { padding: 1 2; }
 #primary-actions { height: 3; margin: 0; background: $surface; }
 #primary-actions #enqueue { width: auto; min-width: 27; }
 #primary-actions #analyze { width: 1fr; max-width: 35; height: 3; content-align: center middle; background: transparent; border: none; color: $primary; }
-#primary-actions #analyze:focus, #primary-actions #analyze:hover { text-style: underline; }
+#primary-actions #analyze:focus, #primary-actions #analyze:hover, #primary-actions #analyze.-active { background: $primary 9%; color: $primary; text-style: none; border: none; }
 #stop-analysis { display: none; width: 10; min-width: 8; }
 #destination-summary { height: auto; min-height: 3; width: 1fr; color: $foreground; margin-bottom: 0; padding: 1 0; }
 #download-summary { margin: 0; }
@@ -36,6 +36,7 @@ TabPane { padding: 1 2; }
 #destination-dialog Button { width: 100%; margin-bottom: 1; }
 .buttons { height: auto; min-height: 3; layout: horizontal; margin: 1 0; }
 Button { min-width: 9; margin-right: 1; border: round $border; }
+Button:focus, Button:hover { text-style: bold; background-tint: $primary 6%; }
 Button.-primary { background: $primary; color: $background; }
 Input, Select { margin-bottom: 1; }
 #analysis { height: 15; min-height: 3; margin-top: 1; }
@@ -107,7 +108,7 @@ Collapsible { padding: 0; border: none; margin-bottom: 1; }
 #variants-format-options { margin-top: 1; }
 #version-plan { margin: 0; }
 .text-action { width: auto; min-width: 0; height: 1; min-height: 1; border: none; padding: 0; background: transparent; color: $primary; text-style: none; margin: 0 2 0 0; }
-.text-action:hover, .text-action:focus { background: transparent; text-style: underline; }
+.text-action:hover, .text-action:focus, .text-action.-active { background: $primary 9%; color: $primary; text-style: none; border: none; }
 #format-actions { height: 1; margin: 1 0; }
 #help-view { height: 1fr; }
 #help-nav, #help-levels { height: auto; min-height: 1; margin-bottom: 1; }
@@ -165,8 +166,8 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 .few-tools #setup-panel { height: 28; }
 #setup-header { height: 1; margin-bottom: 2; }
 #setup-logo { width: auto; height: 1; }
-#setup-language { margin: 0 0 0 2; text-style: underline; }
-#prefs-language { margin: 0 1; text-style: underline; }
+#setup-language { margin: 0 0 0 2; }
+#prefs-language { margin: 0 1; }
 #setup-step { width: 1fr; height: 1; text-align: right; color: $text-muted; }
 #setup-title { color: $primary; margin: 0 0 1 0; }
 #setup-programs, #setup-installed, #setup-help { height: auto; }
@@ -188,7 +189,15 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 #setup-help Collapsible Contents { padding: 0 2 0 3; }
 #setup-manual-help, #setup-start-help { margin-top: 1; }
 #setup-help CollapsibleTitle { width: 100%; color: $foreground; }
-#setup-help CollapsibleTitle:hover, #setup-help CollapsibleTitle:focus { background: $primary 12%; color: $primary; text-style: bold; }
+CollapsibleTitle:focus, CollapsibleTitle:hover, CollapsibleTitle:focus:hover,
+#setup-help CollapsibleTitle:hover, #setup-help CollapsibleTitle:focus {
+    background: $primary 9%; color: $foreground; text-style: none;
+}
+#folder-shortcuts { height: 3; margin-bottom: 1; }
+#folder-shortcuts Button { margin: 0 2 0 0; min-width: 0; }
+#storage-help { margin-top: 1; }
+#storage-help #setup-rescan { margin: 1 0 0 0; }
+#setup-save-hint { height: auto; margin-bottom: 1; }
 #setup-live { height: auto; margin: 1 0; }
 #setup-content { height: 1fr; }
 .setup-page { height: auto; }
@@ -251,7 +260,7 @@ HelpView .help-route { color: $primary; height: auto; margin: 0 0 1 0; }
     background: transparent; margin: 0 0 1 0; padding: 0 1; color: $text-muted; text-style: none;
 }
 #prefs-nav .active-pref { background: $primary 12%; color: $primary; text-style: bold; }
-#prefs-nav .prefs-link:hover, #prefs-nav .prefs-link:focus { color: $primary; text-style: underline; }
+#prefs-nav .prefs-link:hover, #prefs-nav .prefs-link:focus, #prefs-nav .prefs-link.-active { background: $primary 9%; color: $primary; text-style: none; border: none; }
 #prefs-content { width: 1fr; height: 1fr; padding-right: 1; }
 .prefs-page { height: auto; max-width: 100; }
 .prefs-title, .layout-title { margin: 0; }

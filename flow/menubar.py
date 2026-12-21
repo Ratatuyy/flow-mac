@@ -212,6 +212,9 @@ def dispatch(db, request, sent):
     if not isinstance(request, dict):
         return False
     action = request.get("action")
+    if action == "hide" and enabled(db):
+        save_config({"menu_bar": False})
+        return True
     if action in ("queue", "add"):
         open_terminal(action == "queue")
         return True

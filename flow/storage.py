@@ -192,7 +192,7 @@ def clone_local(source, target):
 
 
 def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None,
-             on_local_step=None):
+             on_local_step=None, owner=None):
     if remote(dest):
         import hashlib
         from .config import HOME
@@ -202,11 +202,11 @@ def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None
         key = hashlib.sha256(dest.encode()).hexdigest()
         with Lock(folder / key, _t("Другой файл уже отправляется в это назначение; выберите другое имя или дождитесь завершения")):
             return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify)
-    return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify, on_local_step=on_local_step)
+    return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify, on_local_step=on_local_step, owner=owner)
 
 
 def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None, *, on_verify=None,
-              on_local_step=None):
+              on_local_step=None, owner=None):
     if on_local_step:
         on_local_step("checking_source")
     expected = hashes(path, guard=guard)
@@ -269,52 +269,63 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
         target.parent.mkdir(parents=True, exist_ok=True)
         import hashlib
 
-        partial = target.with_name(
-            "." + target.name + ".flow-" + hashlib.sha256(str(path).encode()).hexdigest()[:12] + ".part"
-        )
+        digest = hashlib.sha256(str(path).encode()).hexdigest()[:12]
+        # Two jobs may copy the same source into the same directory. A pause
+        # or removal must only touch the current job's still-unpublished bytes.
+        if owner:
+            from .db import Database
+            from .removal import remember
+            partial = target.with_name(f".flow-{owner}-{digest}.part")
+        else:
+            partial = target.with_name(f".{target.name}.flow-{digest}.part")
         if partial.is_symlink():
             raise FlowError(_t("Небезопасный временный файл назначения"))
-        cloned = clone_local(path, partial)
-        offset = path.stat().st_size if cloned else 0
-        if on_local_step:
-            on_local_step("copying")
-        if partial.exists() and not cloned:
-            if not partial.is_file():
-                raise FlowError(_t("Небезопасный временный файл назначения"))
-            if partial.stat().st_size <= path.stat().st_size:
-                with path.open("rb") as src, partial.open("rb") as prior:
-                    while block := prior.read(1024**2):
-                        guard()
-                        if src.read(len(block)) != block:
-                            offset = 0
-                            break
-                        offset += len(block)
-        copied, started = offset, time.monotonic()
-        size = path.stat().st_size
-        if progress:
-            progress(copy_stats(copied, size))
-        with path.open("rb") as src, partial.open("ab" if offset else "wb") as out:
-            src.seek(offset)
-            for block in iter(lambda: src.read(1024**2), b""):
-                guard()
-                require_volume(dest, identity)
-                out.write(block)
-                copied += len(block)
-                if progress:
-                    progress(copy_stats(copied, size, (copied - offset) / max(.001, time.monotonic() - started)))
-            out.flush()
-            os.fsync(out.fileno())
-        if not cloned:
+        try:
+            cloned = clone_local(path, partial)
+            offset = path.stat().st_size if cloned else 0
             if on_local_step:
-                on_local_step("checking_partial")
-            if hashes(partial, guard=guard) != expected:
-                raise FlowError(_t("Проверка локального временного файла не пройдена"))
-        def final_copy():
-            if on_local_step:
-                on_local_step("final_copy")
-        if publish_local(partial, target, guard, identity, expected=expected, progress=progress,
-                         on_copy=final_copy, on_verify=on_verify):
-            return expected  # The exclusive fallback already verified its final file.
+                on_local_step("copying")
+            if partial.exists() and not cloned:
+                if not partial.is_file():
+                    raise FlowError(_t("Небезопасный временный файл назначения"))
+                if partial.stat().st_size <= path.stat().st_size:
+                    with path.open("rb") as src, partial.open("rb") as prior:
+                        while block := prior.read(1024**2):
+                            guard()
+                            if src.read(len(block)) != block:
+                                offset = 0
+                                break
+                            offset += len(block)
+            copied, started = offset, time.monotonic()
+            size = path.stat().st_size
+            if progress:
+                progress(copy_stats(copied, size))
+            with path.open("rb") as src, partial.open("ab" if offset else "wb") as out:
+                src.seek(offset)
+                for block in iter(lambda: src.read(1024**2), b""):
+                    guard()
+                    require_volume(dest, identity)
+                    out.write(block)
+                    copied += len(block)
+                    if progress:
+                        progress(copy_stats(copied, size, (copied - offset) / max(.001, time.monotonic() - started)))
+                out.flush()
+                os.fsync(out.fileno())
+            if not cloned:
+                if on_local_step:
+                    on_local_step("checking_partial")
+                if hashes(partial, guard=guard) != expected:
+                    raise FlowError(_t("Проверка локального временного файла не пройдена"))
+            def final_copy():
+                if on_local_step:
+                    on_local_step("final_copy")
+            if publish_local(partial, target, guard, identity, expected=expected, progress=progress,
+                             on_copy=final_copy, on_verify=on_verify):
+                return expected  # The exclusive fallback already verified its final file.
+        finally:
+            if owner and partial.exists():
+                remember(Database(), owner, [partial])
+
     guard()
     if on_verify:
         on_verify()

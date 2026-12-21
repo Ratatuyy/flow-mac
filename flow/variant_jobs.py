@@ -61,6 +61,8 @@ def create_children(c, parent):
                   (jid, 'variant', parent['source'], parent['title'], parent['dest'], json.dumps(opts),
                    json.dumps(meta), time.time(), group, parent['priority']))
         if inserted.rowcount:
+            c.execute("INSERT OR IGNORE INTO queue_members SELECT ?,batch FROM queue_members WHERE job_id=?",
+                      (jid, parent["id"]))
             c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)",
                       (jid, time.time(), 'queued', _t('Добавлена версия: ') + PROFILES[profile][0]))
 
@@ -202,14 +204,8 @@ def finish_cleanup(db, job):
 
 
 def visible_queue(jobs):
-    by_id = {j['id']: j for j in jobs}
-    active_families = set()
-    for job in jobs:
-        pid = job['options'].get('variant_parent')
-        if pid and (job['state'] not in ('done', 'cancelled') or by_id.get(pid, {}).get('state') not in ('done', 'cancelled', 'seeding')):
-            active_families.add(pid)
-    return [j for j in jobs if j['state'] not in ('done', 'cancelled') or j['id'] in active_families
-            or j['options'].get('variant_parent') in active_families]
+    from .queue_stats import display_group
+    return display_group(jobs)
 
 
 def profile_key(job):

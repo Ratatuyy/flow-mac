@@ -39,6 +39,7 @@ def test_choose_named_volume_with_spaces_and_skip_disconnected(monkeypatch):
         calls.append(args)
         if args[0] == "/sbin/mount":
             out = ("//host/M on /Volumes/Film SSD (smbfs, nodev)\n"
+                   "/dev/disk on /Volumes/Recovery (apfs, local, journaled, nobrowse)\n"
                    "/dev/disk on /Library/Developer/CoreSimulator/Volumes/Test (apfs)\n")
         else:
             out = "//host/Film SSD 1000 500 500 50% /Volumes/Film SSD\n"
@@ -68,6 +69,10 @@ def test_drive_creation_uses_new_name_and_verifies_read(monkeypatch):
     selected = setup_view.connect_drive("")
     assert selected.startswith("flow-")
     assert calls[1][:3] == ("config", "create", selected[:-1]) and "--no-output" in calls[1]
+    template = next(a for a in calls[1] if a.startswith('config_template='))
+    assert '{{ if .OK }}' in template and '{{ else }}' in template
+    assert 'data:image/svg+xml;base64,' in template and '\n' not in template
+    assert selected not in template and '<script' not in template
     assert calls[-1][:2] == ("lsf", selected)
     with pytest.raises(FlowError):
         setup_view.connect_drive("other:")
@@ -101,6 +106,13 @@ async def test_first_run_local_then_reopen_and_connect(monkeypatch, tmp_path, si
         assert setup.query_one("#setup-next").region.bottom <= size[1]
         assert await pilot.click("#setup-next")
         await pilot.pause(.15)
+        monkeypatch.setattr(setup_view.Path, "home", lambda: tmp_path)
+        assert await pilot.click("#setup-documents")
+        await pilot.pause(.2)
+        assert setup.folder == str(tmp_path / "Documents/Flow")
+        assert (tmp_path / "Documents/Flow").is_dir()
+        assert setup_view.documents_folder() == setup.folder
+        assert setup.query_one("#storage-help").region.y > setup.query_one("#setup-volume").region.bottom
         setup.query_one("#setup-folder").press()
         await pilot.pause(.2)
         setup.query_one("#setup-volume", Select).value = "/Volumes/Portable"
@@ -119,6 +131,10 @@ async def test_first_run_local_then_reopen_and_connect(monkeypatch, tmp_path, si
         app.screen.query_one("#setup-verify").press()
         await pilot.pause(.2)
         assert app.screen.drive == "personal:"
+        assert not app.screen.query_one("#setup-login").display
+        assert app.screen.query_one("#setup-use-drive").display and app.screen.query_one("#setup-other").display
+        assert "✓" in str(app.screen.query_one("#setup-drive-note").render())
+        assert "MacBook" in str(app.screen.query_one("#setup-save-hint").render())
         await pilot.click("#setup-next")
         await pilot.pause(.15)
         await pilot.click("#setup-next")

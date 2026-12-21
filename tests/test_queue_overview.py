@@ -68,13 +68,13 @@ def test_average_excludes_pauses_and_uses_union_of_parallel_work():
     assert totals["fraction"] == 1 and totals["eta"] == 0
 
 
-def test_group_does_not_mix_unrelated_history_and_retains_completed_summary():
+def test_group_does_not_mix_unrelated_history_and_clears_completed_summary():
     old = job("old", "done", group_id="old", created=0)
     first, second = job("first", "done"), job("second", "uploading")
     cancelled = job("cancelled", "cancelled")
     assert display_group([old, first, second, cancelled]) == [first, second]
     second["state"] = "done"
-    assert display_group([old, first, second, cancelled]) == [first, second]
+    assert display_group([old, first, second, cancelled]) == []
 
 
 @pytest.mark.parametrize("width", [64, 80, 120])
