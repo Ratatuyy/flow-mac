@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import time
 
@@ -123,8 +124,10 @@ async def test_watch_total_is_recursive_search_independent_and_ignores_stale_res
     app = FlowApp()
     async with app.run_test(size=(110, 40)) as pilot:
         app.query_one('#tabs', TabbedContent).active = 'library'
-        await pilot.pause(.3)
         browser = app.query_one(WatchBrowser)
+        async with asyncio.timeout(8):
+            while browser.totals is None:
+                await pilot.pause(.05)
         assert 'вся папка: 60.0 ГБ' in str(browser.query_one('#watch-status', Static).content)
         browser.query_one('#watch-search', Input).value = 'film'
         await pilot.pause()

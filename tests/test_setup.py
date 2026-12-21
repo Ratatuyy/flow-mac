@@ -208,9 +208,15 @@ async def test_ready_setup_keeps_guidance_and_updates_after_recheck(monkeypatch)
         assert not screen.query_one("#setup-brew-actions").display
         for topic in ("brew", "start"):
             help_box = screen.query_one(f"#setup-{topic}-help")
-            assert await pilot.click(f"#{help_box.id} CollapsibleTitle")
+            title = f"#{help_box.id} CollapsibleTitle"
+            await ready_setup(app, pilot, title)
+            assert await pilot.click(title)
             assert not help_box.collapsed
-            assert await pilot.click(f"#{help_box.id} CollapsibleTitle")
+            await pilot.wait_for_scheduled_animations()
+            await ready_setup(app, pilot, title)
+            assert await pilot.click(title)
+            await pilot.wait_for_scheduled_animations()
+        await ready_setup(app, pilot)
         assert await pilot.click("#setup-next")
         assert "●  ●  ○  ○" in str(progress.content)
         assert not screen.query_one("#setup-recheck").display

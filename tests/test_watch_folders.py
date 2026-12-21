@@ -117,11 +117,15 @@ async def test_embedded_folder_browser_and_metadata_updates(monkeypatch):
     async with app.run_test(size=(110, 44)) as pilot:
         assert app.query_one('#movie-folders', Checkbox).value
         app.query_one('#tabs', TabbedContent).active = 'library'
-        await pilot.pause(.4)
         view = app.query_one(WatchBrowser)
+        async with asyncio.timeout(8):
+            while not view.loaded:
+                await pilot.pause(.05)
         assert view.folder == '' and view.entries[0]['IsDir']
         view.choose()
-        await pilot.pause(.4)
+        async with asyncio.timeout(8):
+            while not view.entries or 'Info' not in view.entries[0]:
+                await pilot.pause(.05)
         assert view.folder == 'Films'
         assert view.entries[0]['Info']['width'] == 1920
         assert view.query_one('#watch-files', DataTable).row_count == 1
@@ -129,7 +133,7 @@ async def test_embedded_folder_browser_and_metadata_updates(monkeypatch):
         assert isinstance(app.screen, WatchActions)
         await pilot.press('escape')
         assert not isinstance(app.screen, WatchActions)
-        view.load_folder('');await pilot.pause(.3)
+        await view.load_folder('').wait()
         assert view.folder == ''
 
 
