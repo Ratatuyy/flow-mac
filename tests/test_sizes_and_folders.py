@@ -240,13 +240,26 @@ async def test_finder_button_keeps_cloud_transfer_destination(tmp_path, monkeypa
     app = FlowApp()
     async with app.run_test(size=(100, 40)) as pilot:
         app.destination_chosen(("drive-finder", "gdrive-flow:"))
-        # The Finder worker posts the selection back to the UI thread.
+        # The callback saves preferences before the UI receives Input.Changed.
+        # Verify both sides, including the label shown to the user.
         async with asyncio.timeout(5):
-            while config()["destination"] != "gdrive-flow:Own folder":
+            while "Own folder" not in str(app.query_one("#destination-summary", Static).content):
                 await pilot.pause(0.05)
         assert starts == [str(native)]
         assert app.query_one("#destination", Input).value == "gdrive-flow:Own folder"
         assert config()["destination"] == "gdrive-flow:Own folder"
+
+
+async def test_late_finder_result_after_close_is_ignored():
+    app = FlowApp()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        field = app.query_one("#destination", Input)
+        event = Input.Changed(field, field.value)
+        saved = config()["destination"]
+    app.destination_changed(event)
+    app.picked("cloud:closed-window")
+    assert config()["destination"] == saved
 
 
 def test_byte_counters_follow_current_transfer_stage(tmp_path):

@@ -970,7 +970,7 @@ class FlowApp(App):
     @on(TabbedContent.TabActivated)
     def watch_tab(self, event):
         # A pending tab activation can arrive after Textual has popped the last screen.
-        if not self.screen_stack:
+        if not self.is_running or not self.screen_stack:
             return
         self.refresh_bindings()
         if event.pane.id == 'library':
@@ -1688,7 +1688,7 @@ class FlowApp(App):
             self.notify(str(e), severity="error", timeout=8)
 
     def picked(self, p):
-        if p:
+        if p and self.is_running and self.screen_stack and self.query("#destination"):
             volume_identity(p)
             cfg = config()
             recent = ([p] + [x for x in cfg["recent"] if x != p])[:12]
@@ -1820,7 +1820,11 @@ class FlowApp(App):
 
     @on(Input.Changed, "#destination")
     def destination_changed(self, event):
-        if event.value != self.query_one("#destination", Input).value:
+        # Finder can finish in the same turn that Terminal closes. Textual
+        # drains queued messages while removing the form from the screen.
+        if not self.is_running or not self.screen_stack or not event.input.is_attached:
+            return
+        if event.value != event.input.value:
             return
         if self.query_one("#source-kind", Select).value == "cloud":
             return
@@ -1873,7 +1877,7 @@ class FlowApp(App):
 
     @on(Select.Changed, "#favorite")
     def favorite_changed(self, event):
-        if event.value != Select.BLANK:
+        if self.is_running and self.screen_stack and event.value != Select.BLANK:
             if self.query_one("#source-kind", Select).value == "cloud":
                 self.cloud_destination_chosen(str(event.value))
             else:
