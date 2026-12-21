@@ -162,20 +162,20 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 
 #setup-panel { width: 74; max-width: 96%; height: 32; max-height: 96%; padding: 1 3; background: $surface; border: round $primary-muted; }
 .many-tools #setup-panel { height: 36; }
-.few-tools #setup-panel { height: 26; }
+.few-tools #setup-panel { height: 28; }
 #setup-header { height: 1; margin-bottom: 2; }
 #setup-logo { width: auto; height: 1; }
 #setup-step { width: 1fr; height: 1; text-align: right; color: $text-muted; }
-#setup-title { color: $foreground; margin: 0 0 1 0; }
+#setup-title { color: $primary; margin: 0 0 1 0; }
 #setup-programs, #setup-installed, #setup-help { height: auto; }
 #setup-ready { height: auto; margin-bottom: 1; color: $text-muted; }
 #setup-tools-note { height: auto; color: $primary; margin-bottom: 1; }
 #setup-missing { height: auto; color: $foreground; margin: 0 0 1 0; }
 #setup-installed { margin-top: 1; }
-#setup-brew-actions { height: 3; align-vertical: middle; margin: 0 0 1 0; }
+#setup-brew-actions { height: auto; margin: 0 0 1 0; }
 #setup-brew-actions Button { min-width: 10; margin: 0 3 0 0; }
-#setup-brew-actions #setup-recheck { margin: 1 0 0 0; color: $text-muted; }
-#setup-brew-actions #setup-recheck:hover, #setup-brew-actions #setup-recheck:focus { color: $primary; }
+#setup-install { height: 1; min-height: 1; border: none; padding: 0 2; }
+#setup-install:focus { text-style: bold underline; }
 #setup-manual { color: $primary; margin-top: 1; }
 .setup-page .pkg { height: 1; min-height: 1; border: none; padding: 0; margin: 0 0 1 0; }
 .setup-page .pkg > .toggle--button { background: $surface; color: $text-muted; }
@@ -184,9 +184,11 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 .setup-page Collapsible, HelpView Collapsible { background: transparent; border: none; padding: 0; margin: 0; }
 .setup-page CollapsibleTitle, HelpView CollapsibleTitle { color: $primary; }
 .setup-page Collapsible Contents, HelpView Collapsible Contents { padding: 0 2 1 3; }
-#setup-help CollapsibleTitle { color: $text-muted; }
-#setup-manual-help { margin-top: 1; }
-#setup-help CollapsibleTitle:hover, #setup-help CollapsibleTitle:focus { color: $primary; }
+#setup-help Collapsible { background: $background 55%; }
+#setup-help Collapsible Contents { padding: 0 2 0 3; }
+#setup-manual-help, #setup-start-help { margin-top: 1; }
+#setup-help CollapsibleTitle { width: 100%; color: $foreground; }
+#setup-help CollapsibleTitle:hover, #setup-help CollapsibleTitle:focus { background: $primary 12%; color: $primary; text-style: bold; }
 #setup-live { height: auto; margin: 1 0; }
 #setup-content { height: 1fr; }
 .setup-page { height: auto; }
@@ -196,14 +198,19 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 #setup-status { height: auto; max-height: 3; color: $warning; }
 #setup-actions { height: 3; align-horizontal: right; }
 #setup-actions Button { width: 12; min-width: 8; margin: 0 0 0 1; }
+#setup-actions #setup-recheck { width: auto; margin: 0; }
+#setup-spacer { width: 1fr; height: 1; }
+#setup-actions Button:focus { text-style: bold; border: round $primary; }
+#setup-actions Button.-primary:focus { background: $primary; color: $background; }
 .compact-setup #setup-panel { height: 100%; max-height: 100%; padding: 0 2; }
 .compact-setup #setup-header { margin-bottom: 1; }
 .compact-setup #setup-brew-actions { margin: 0; }
-.short-setup #setup-tools-note, .short-setup #setup-installed, .short-setup #setup-manual-help { margin: 0; }
+.short-setup #setup-tools-note, .short-setup #setup-installed { margin: 0; }
+.short-setup #setup-help Collapsible { margin: 0; }
+.short-setup #setup-help { margin-top: 1; }
 .short-setup #setup-missing { margin-bottom: 0; }
 .short-setup #setup-brew-actions { margin-top: 1; }
 .short-setup .pkg-state, .short-setup .pkg { margin-bottom: 0; }
-#setup-cancel { height: 3; content-align: center middle; background: transparent; border: none; }
 #setup-open { width: auto; margin-bottom: 1; }
 UpdatePanel { height: auto; margin-bottom: 1; }
 #release-status { height: auto; color: $text-muted; }

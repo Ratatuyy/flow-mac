@@ -75,6 +75,7 @@ def package_title(package):
 class QuickSetup(ModalScreen):
     BINDINGS = [("escape", "skip", "Позже")]
     titles = ("Добро пожаловать!", "Куда сохранять файлы?", "Подключим Google Диск?", "Ваши настройки")
+    steps = ("Программы", "Папка", "Google Диск", "Итог")
 
     def __init__(self):
         super().__init__()
@@ -105,23 +106,32 @@ class QuickSetup(ModalScreen):
                         for package in PACKAGES:
                             yield PackageChoice(id="pkg-" + package, classes="pkg")
                     with Horizontal(id="setup-brew-actions"):
-                        yield Button("Установить выбранное", id="setup-install", variant="primary")
+                        yield Button("Установить", id="setup-install", variant="primary",
+                                     tooltip="Скачать и установить отмеченные программы через Homebrew")
                         yield Button("Открыть Homebrew ↗", id="setup-brew", variant="primary")
-                        yield Button("Проверить снова", id="setup-recheck", classes="text-action")
                     with Vertical(id="setup-help"):
-                        with Collapsible(title="Какие программы выбрать?"):
+                        with Collapsible(title="Зачем нужен Homebrew и что проверяет Flow?", id="setup-brew-help"):
+                            yield Static("Homebrew помогает установить недостающие программы. Галочка "
+                                         "означает, что Flow нашёл программу на Mac. Google Диск "
+                                         "подключается отдельно на шаге 3.")
+                        with Collapsible(title="Зачем Homebrew и какие программы выбрать?", id="setup-choice-help"):
+                            yield Static("С помощью Homebrew Flow установит только отмеченные программы. "
+                                         "Прямые ссылки и копирование работают и без него.")
                             for package in PACKAGES:
                                 yield Static("", id="need-" + package, classes="pkg-state")
-                            yield Static("Прямые ссылки и копирование работают сразу. Для видео с сайтов выберите "
-                                         "yt-dlp, Deno и FFmpeg. Для Google Диска нужен rclone, а для просмотра "
-                                         "в отдельном окне — IINA. Торренты требуют Transmission и сети, где разрешён P2P. "
-                                         "Нажмите «Далее», если хотите вернуться к установке позже.")
+                            yield Static("Для видео с сайтов выберите yt-dlp, Deno и FFmpeg. Для Google Диска "
+                                         "нужен rclone, для просмотра — IINA. Для торрентов нужен Transmission "
+                                         "и сеть, где разрешён P2P. «Далее» пропускает установку.")
                         with Collapsible(title="Как установить вручную?", id="setup-manual-help"):
-                            yield Static("Homebrew устанавливает программы на Mac. Если macOS запросит инструменты "
+                            yield Static("Если macOS запросит инструменты "
                                          "разработчика, подтвердите установку. Затем нажмите «Проверить снова».")
                             yield Button("Скачать IINA с сайта ↗", id="setup-iina", classes="text-action",
                                          tooltip="Переместите IINA в «Программы», затем нажмите «Проверить снова».")
                             yield Static("", id="setup-manual")
+                        with Collapsible(title="Как скачать первый файл?", id="setup-start-help"):
+                            yield Static("Нажмите «Далее» и выберите папку. Google Диск можно пропустить. "
+                                         "После настройки откройте «Добавить», вставьте ссылку и нажмите "
+                                         "«Начать загрузку». Чтобы сначала узнать размер, нажмите F5.")
                 with Vertical(classes="setup-page", id="setup-page-0"):
                     yield Static("Сюда попадёт первая загрузка. Для каждого файла папку можно менять.")
                     yield Static("", id="setup-location")
@@ -152,9 +162,11 @@ class QuickSetup(ModalScreen):
                     yield Static("Добавить  →  Размер и сведения  →  Начать загрузку\nПрогресс появится в «Очереди». Помощь — F1.", classes="muted")
             yield Static("", id="setup-status")
             with Horizontal(id="setup-actions"):
+                yield Button("Проверить снова", id="setup-recheck")
+                yield Static("", id="setup-spacer")
                 yield Button("Позже", id="setup-cancel")
                 yield Button("Назад", id="setup-back")
-                yield Button("Далее", id="setup-next", variant="primary")
+                yield Button("Далее →", id="setup-next", variant="primary")
 
     def on_mount(self):
         self.activity = self.set_interval(.2, self.draw_activity, pause=True)
@@ -170,13 +182,20 @@ class QuickSetup(ModalScreen):
     def show_step(self):
         from .ui import destination_label
 
-        self.query_one("#setup-step", Static).update(f"Шаг {self.step + 1} из 4")
+        progress = Text(f"{self.steps[self.step]}   ·   Шаг {self.step + 1} из {len(self.steps)}    ")
+        for index in range(len(self.steps)):
+            reached = index <= self.step
+            progress.append("●" if reached else "○", self.app.current_theme.primary if reached else "dim")
+            if index + 1 < len(self.steps):
+                progress.append("  ")
+        self.query_one("#setup-step", Static).update(progress)
         self.query_one("#setup-title", Static).update(self.titles[self.step])
         for i, page in enumerate(self.query(".setup-page")):
             page.display = self.step == i
         self.query_one("#setup-back").display = self.step != 0
+        self.query_one("#setup-recheck").display = self.step == 0
         self.selection_changed()
-        self.query_one("#setup-next", Button).label = "Готово" if self.step == 3 else "Далее"
+        self.query_one("#setup-next", Button).label = "Готово" if self.step == 3 else "Далее →"
         self.query_one("#setup-location", Static).update(Text(destination_label(self.folder)))
         self.query_one("#setup-result", Static).update(Text(
             "Сохранение  ·  " + destination_label(self.folder) +
@@ -186,10 +205,13 @@ class QuickSetup(ModalScreen):
         self.status("")
 
     def status(self, message):
-        self.query_one("#setup-status", Static).update(Text(message))
+        status = self.query_one("#setup-status", Static)
+        status.display = bool(message)
+        status.update(Text(message))
 
     def inspect_tools(self, selected=()):
         self.checking = True
+        self.query_one("#setup-recheck").disabled = True
         self.started_at = time.monotonic()
         self.install_plan = list(selected)
         self.install_results = {}
@@ -259,6 +281,7 @@ class QuickSetup(ModalScreen):
         if not self.is_mounted:
             return
         self.checking = False
+        self.query_one("#setup-recheck").disabled = False
         self.activity.pause()
         self.query_one("#setup-live").display = False
         if selected:
@@ -272,22 +295,30 @@ class QuickSetup(ModalScreen):
         self.set_class(brew and len(missing) >= 5, "many-tools")
         self.set_class(bool(missing) and (not brew or len(missing) <= 2), "few-tools")
         self.query_one("#setup-programs").display = True
-        self.query_one("#setup-brew-actions").display = True
+        self.query_one("#setup-brew-actions").display = bool(missing)
         self.query_one("#setup-install").display = bool(missing and brew)
         self.query_one("#setup-brew").display = not brew and bool(missing)
-        self.query_one("#setup-help").display = bool(missing)
+        self.query_one("#setup-help").display = True
+        self.query_one("#setup-brew-help").display = not missing
+        self.query_one("#setup-choice-help").display = bool(missing)
+        self.query_one("#setup-manual-help").display = bool(missing)
+        self.query_one("#setup-start-help").display = not missing
         self.query_one("#setup-iina").display = "iina" in missing
         installed = [package_title(p) for p in PACKAGES if p not in missing]
-        if brew:
-            installed.insert(0, "Homebrew")
         ready = self.query_one("#setup-ready", Static)
-        ready.display = bool(installed)
+        ready.display = bool(installed or brew)
         self.query_one("#setup-installed").display = not missing
         if missing:
+            if brew:
+                installed.insert(0, "Homebrew")
             ready.update(Text.assemble(("✓  Уже на Mac   ", self.app.current_theme.primary),
                                        ", ".join(installed)))
         else:
-            ready.update(Text("Все программы на месте. Дальше выберем папку для загрузок."))
+            brew_status = {"ok": "Homebrew готов", "missing": "Homebrew не установлен",
+                           "broken": "Homebrew не запускается"}[tools["brew"]]
+            ready.update(Text.assemble(
+                (("✓  " if brew else "") + brew_status, self.app.current_theme.primary if brew else ""),
+                "   ·   ", f"Установлено {len(installed)} из {len(PACKAGES)} программ"))
         self.query_one("#setup-missing").display = bool(missing and brew)
         self.query_one("#setup-missing", Static).update("Выберите, что добавить")
         for package, (task, _) in PACKAGES.items():
@@ -331,7 +362,7 @@ class QuickSetup(ModalScreen):
             return
         count = sum(box.value for box in self.query(PackageChoice) if box.display)
         install = self.query_one("#setup-install", Button)
-        install.label = f"Установить выбранное · {count}" if count else "Установить выбранное"
+        install.label = f"Установить · {count}"
         install.disabled = not count
         has_action = count or self.query_one("#setup-brew").display
         self.query_one("#setup-next", Button).variant = "default" if self.step == 0 and has_action else "primary"

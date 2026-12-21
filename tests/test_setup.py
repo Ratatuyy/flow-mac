@@ -173,6 +173,42 @@ def test_brew_install_only_uses_requested_packages(monkeypatch):
     assert all(args[-1] in ("-version", "--version", "version") for args in calls)
 
 
+async def test_ready_setup_keeps_guidance_and_updates_after_recheck(monkeypatch):
+    tools = dict.fromkeys(["brew", *setup_view.PACKAGES], "ok")
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    monkeypatch.setattr(setup_view, "check_tools", tools.copy)
+    app = FlowApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.open_setup()
+        screen = await ready_setup(app, pilot, "#setup-recheck")
+        progress = screen.query_one("#setup-step", Static)
+        ready = screen.query_one("#setup-ready", Static)
+        assert "Homebrew готов" in str(ready.content)
+        assert "●  ○  ○  ○" in str(progress.content)
+        assert not screen.query_one("#setup-content").max_scroll_y
+        assert not screen.query_one("#setup-brew-actions").display
+        for topic in ("brew", "start"):
+            help_box = screen.query_one(f"#setup-{topic}-help")
+            assert await pilot.click(f"#{help_box.id} CollapsibleTitle")
+            assert not help_box.collapsed
+            assert await pilot.click(f"#{help_box.id} CollapsibleTitle")
+        assert await pilot.click("#setup-next")
+        assert "●  ●  ○  ○" in str(progress.content)
+        assert not screen.query_one("#setup-recheck").display
+        assert await pilot.click("#setup-back")
+        tools["brew"] = "missing"
+        assert await pilot.click("#setup-recheck")
+        await ready_setup(app, pilot, "#setup-recheck")
+        assert "Homebrew не установлен" in str(ready.content)
+        assert not screen.query_one("#setup-brew").display
+        tools["iina"] = "missing"
+        assert await pilot.click("#setup-recheck")
+        await ready_setup(app, pilot, "#setup-brew")
+        assert screen.query_one("#setup-manual-help").display
+        assert not screen.query_one("#setup-start-help").display
+
+
 @pytest.mark.parametrize("size", [(64, 22), (92, 39)])
 async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size):
     from textual.widgets import Button
@@ -205,7 +241,11 @@ async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size)
         assert not screen.query_one("#pkg-deno").display
         assert not screen.query_one("#pkg-transmission-cli", Checkbox).value
         screen.query_one("#pkg-rclone", Checkbox).value = False
-        assert screen.query_one("#setup-install").region.bottom <= screen.query_one("#setup-content").region.bottom
+        await pilot.pause()
+        install_button = screen.query_one("#setup-install", Button)
+        assert str(install_button.label) == "Установить · 3"
+        assert install_button.region.height == 1 and install_button.region.width <= 20
+        assert screen.query_one("#setup-content").region.contains_region(install_button.region)
         assert await pilot.click("#setup-install")
         async with asyncio.timeout(5):
             while not installed or screen.checking:
