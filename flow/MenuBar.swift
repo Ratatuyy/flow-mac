@@ -287,7 +287,7 @@ private struct Press: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduced ? 0.966 : 1)
+            .scaleEffect(configuration.isPressed && !reduced ? 0.985 : 1)
             .opacity(configuration.isPressed ? 0.66 : 1)
             .animation(reduced ? nil : .easeOut(duration: 0.13), value: configuration.isPressed)
     }
@@ -343,22 +343,25 @@ private struct Check: ToggleStyle {
                 configuration.label
                 Spacer()
             }.contentShape(Rectangle())
-        }.buttonStyle(Press()).animation(reduced ? nil : .easeOut(duration: 0.16), value: configuration.isOn)
+        }.buttonStyle(.plain).animation(reduced ? nil : .easeOut(duration: 0.16), value: configuration.isOn)
     }
 }
 
-// The row itself follows the mouse. Neighbours make room, then we persist a single move.
+// Position a single copy of each row. Dragging is two-dimensional, but each
+// group has a vertical set of valid drop slots. Only the drop edits preferences.
 struct RowMove: Equatable {
     let from: Int, count: Int
-    let dy: CGFloat
+    let translation: CGSize
     static let height: CGFloat = 27
-    var offset: CGFloat { min(max(dy, -CGFloat(from)*Self.height), CGFloat(count-1-from)*Self.height) }
-    var to: Int { from + Int((offset/Self.height).rounded()) }
-    func displacement(_ index: Int) -> CGFloat {
-        if index == from { return offset }
-        if index > from && index <= to { return -Self.height }
-        if index < from && index >= to { return Self.height }
-        return 0
+    var to: Int {
+        min(count - 1, max(0, from + Int((translation.height / Self.height).rounded())))
+    }
+    func position(_ index: Int) -> CGSize {
+        let y = CGFloat(index) * Self.height
+        if index == from { return CGSize(width: translation.width, height: y + translation.height) }
+        if index > from && index <= to { return CGSize(width: 0, height: y - Self.height) }
+        if index < from && index >= to { return CGSize(width: 0, height: y + Self.height) }
+        return CGSize(width: 0, height: y)
     }
     func apply(_ values: inout [String]) {
         guard from != to, values.count == count else { return }
@@ -371,7 +374,7 @@ private struct Editor: View {
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
     @GestureState private var dragging: (Bool, RowMove)?
-    var motion: Animation? { reduced ? nil : .spring(response: 0.24, dampingFraction: 0.9) }
+    var motion: Animation? { reduced ? nil : .spring(response: 0.26, dampingFraction: 1) }
     @ObservedObject var model: Model
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -380,7 +383,7 @@ private struct Editor: View {
                 Text(model.tr("При загрузке", "During transfer")).foregroundStyle(.secondary)
                 Spacer()
                 Text(model.title(for: nil)).monospacedDigit().fontWeight(.medium)
-            }.font(.callout)
+            }.font(.callout).lineLimit(1).minimumScaleFactor(0.75)
             rows($model.prefs.indicators, top: true)
             Text(model.tr("В окне Flow", "In the popover")).font(.system(size: 12, weight: .medium))
             rows($model.prefs.sections, top: false)
@@ -397,19 +400,20 @@ private struct Editor: View {
                     .help(model.tr("Вернуть в настройках Flow или командой flow menubar on", "Restore in Flow settings or run flow menubar on"))
                 Spacer()
                 Button { model.settings = false } label: {
-                    Text(model.tr("Готово", "Done")).padding(.horizontal, 13).frame(height: 27)
-                        .foregroundStyle(Color(nsColor: .windowBackgroundColor)).background(tint, in: Capsule())
-                }.keyboardShortcut(.defaultAction)
+                    Text(model.tr("Готово", "Done")).padding(.horizontal, 14).frame(height: 27)
+                        .contentShape(Capsule())
+                }.glass().keyboardShortcut(.defaultAction)
             }.buttonStyle(Press())
         }
     }
     func rows(_ order: Binding<[String]>, top: Bool) -> some View {
         let keys = order.wrappedValue
         let active = dragging?.0 == top ? dragging?.1 : nil
-        return VStack(spacing: 0) {
+        return ZStack(alignment: .topLeading) {
             ForEach(keys, id: \.self) { key in
                 let index = keys.firstIndex(of: key) ?? 0
                 let raised = active?.from == index
+                let position = active?.position(index) ?? CGSize(width: 0, height: CGFloat(index) * RowMove.height)
                 HStack(spacing: 6) {
                     Image(systemName: "line.3.horizontal").foregroundStyle(raised ? tint : Color.secondary)
                         .frame(width: 18, height: RowMove.height).contentShape(Rectangle())
@@ -424,20 +428,32 @@ private struct Editor: View {
                     arrow(key, order, -1)
                     arrow(key, order, 1)
                 }.frame(height: RowMove.height).padding(.horizontal, 5).contentShape(Rectangle())
-                .background(raised ? tint.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                .offset(y: active?.displacement(index) ?? 0).zIndex(raised ? 1 : 0)
-                .animation(raised ? nil : motion, value: active?.to)
-                .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(top))
+                .background {
+                    if raised {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(.thickMaterial)
+                            .shadow(color: .black.opacity(0.2), radius: 5, y: 2)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(reduced ? nil : .easeOut(duration: 0.11), value: raised)
+                .offset(position).zIndex(raised ? 1 : 0)
+                .animation(raised ? nil : motion, value: position)
+                .highPriorityGesture(DragGesture(minimumDistance: 3, coordinateSpace: .named(top))
                     .updating($dragging) { value, state, _ in
-                        state = (top, RowMove(from: index, count: keys.count, dy: value.translation.height))
+                        state = (top, RowMove(from: index, count: keys.count, translation: value.translation))
                     }.onEnded { value in
-                        let move = RowMove(from: index, count: keys.count, dy: value.translation.height)
+                        let move = RowMove(from: index, count: keys.count, translation: value.translation)
                         guard move.from != move.to else { return }
-                        withAnimation(motion) { move.apply(&order.wrappedValue) }
+                        move.apply(&order.wrappedValue)
                         model.persist()
                     })
+                .accessibilitySortPriority(Double(keys.count-index))
             }
-        }.coordinateSpace(name: top).font(.system(size: 12.5)).animation(motion, value: keys)
+        }
+        .frame(height: CGFloat(keys.count) * RowMove.height, alignment: .top)
+        .coordinateSpace(name: top).font(.system(size: 12.5))
+        .zIndex(active == nil ? 0 : 1)
     }
     func arrow(_ key: String, _ order: Binding<[String]>, _ step: Int) -> some View {
         let i = order.wrappedValue.firstIndex(of: key) ?? 0
@@ -449,7 +465,7 @@ private struct Editor: View {
         } label: {
             Image(systemName: step < 0 ? "chevron.up" : "chevron.down")
                 .font(.caption.bold()).frame(width: 20, height: 20).contentShape(Rectangle())
-        }.buttonStyle(Press()).foregroundStyle(order.wrappedValue.indices.contains(i+step) ? tint : Color.secondary.opacity(0.3)).accessibilityLabel(direction + " " + model.label(key))
+        }.buttonStyle(Press()).foregroundStyle(order.wrappedValue.indices.contains(i+step) ? Color.primary.opacity(0.75) : Color.secondary.opacity(0.3)).accessibilityLabel(direction + " " + model.label(key))
             .disabled(!order.wrappedValue.indices.contains(i+step))
     }
 }
@@ -461,6 +477,13 @@ private struct Dashboard: View {
     var tint: Color {
         scheme == .dark ? Color(red: 0.76, green: 0.87, blue: 0.63) : Color(red: 0.18, green: 0.44, blue: 0.25)
     }
+    // Fade the outgoing text first so the two pages don't read through one another.
+    var pageTransition: AnyTransition {
+        if reduced { return .identity }
+        return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.145).delay(0.085)),
+                           removal: .opacity.animation(.easeIn(duration: 0.10)))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -473,55 +496,64 @@ private struct Dashboard: View {
                     Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
                 }
                 Button { model.settings.toggle() } label: {
-                    Image(systemName: model.settings ? "chevron.backward" : "gearshape")
-                        .font(.system(size: 13)).frame(width: 26, height: 26).contentShape(Circle())
+                    ZStack {
+                        Image(systemName: "gearshape").opacity(model.settings ? 0 : 1)
+                        Image(systemName: "chevron.backward").opacity(model.settings ? 1 : 0)
+                    }
+                    .animation(reduced ? nil : .easeInOut(duration: 0.15), value: model.settings)
+                    .font(.system(size: 13)).frame(width: 26, height: 26).contentShape(Circle())
                 }.buttonStyle(Press()).glass()
                     .help(model.settings ? model.tr("Назад", "Back") : model.tr("Настройки", "Settings"))
             }
-            if model.settings {
-                Editor(tint: tint, model: model).transition(.opacity)
-            } else {
-                if model.data.problem || model.failure {
-                    Text(model.tr("Проверьте состояние очереди в Flow.", "Check the queue in Flow.")).foregroundStyle(.orange)
-                }
-                if let job = model.current {
-                    Text(job.title).font(.system(size: 14, weight: .regular)).lineLimit(2)
-                        .truncationMode(.middle).help(job.title)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(model.prefs.sections, id: \.self) { key in
-                        if !model.prefs.hidden.contains(key) { section(key, job) }
-                    }
-                } else if !model.data.problem {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(model.tr("Очередь пуста", "The queue is empty")).font(.system(size: 14, weight: .medium))
-                        Text(model.tr("Здесь появятся скорость и прогресс загрузки.", "Speed and progress will appear here."))
-                            .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.vertical, 5)
-                }
-                Divider()
-                HStack(spacing: 10) {
-                    Button { model.send("add") } label: {
-                        Label(model.tr("Добавить", "Add"), systemImage: "plus")
-                            .foregroundStyle(ink)
-                            .padding(.horizontal, 13).frame(height: 29).contentShape(Capsule())
-                    }.buttonStyle(Press()).glass()
-                    Spacer()
-                    Button { model.send("queue") } label: {
-                        HStack(spacing: 6) {
-                            Text(model.tr("Открыть очередь", "Open queue"))
-                            Image(systemName: "arrow.up.forward").font(.system(size: 11))
-                        }.frame(height: 29).contentShape(Rectangle())
-                    }.buttonStyle(Press()).foregroundStyle(tint)
+            ZStack(alignment: .topLeading) {
+                if model.settings {
+                    Editor(tint: tint, model: model).transition(pageTransition)
+                } else {
+                    monitor.transition(pageTransition)
                 }
             }
+            .animation(reduced ? nil : .easeInOut(duration: 0.18), value: model.settings)
         }
         .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
         .frame(width: 334).fixedSize(horizontal: false, vertical: true)
-        .tint(tint)
-        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: model.settings)
-        .animation(reduced ? nil : .easeInOut(duration: 0.17), value: model.current?.id)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.11)))
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+    }
+
+    var monitor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if model.data.problem || model.failure {
+                Text(model.tr("Проверьте состояние очереди в Flow.", "Check the queue in Flow.")).foregroundStyle(.orange)
+            }
+            if let job = model.current {
+                Text(job.title).font(.system(size: 14, weight: .regular)).lineLimit(2)
+                    .truncationMode(.middle).help(job.title)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(model.prefs.sections, id: \.self) { key in
+                    if !model.prefs.hidden.contains(key) { section(key, job) }
+                }
+            } else if !model.data.problem {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(model.tr("Очередь пуста", "The queue is empty")).font(.system(size: 14, weight: .medium))
+                    Text(model.tr("Здесь появятся скорость и прогресс загрузки.", "Speed and progress will appear here."))
+                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(.vertical, 5)
+            }
+            Divider()
+            HStack(spacing: 10) {
+                Button { model.send("add") } label: {
+                    Label(model.tr("Добавить", "Add"), systemImage: "plus")
+                        .foregroundStyle(ink)
+                        .padding(.horizontal, 13).frame(height: 29).contentShape(Capsule())
+                }.buttonStyle(Press()).glass()
+                Spacer()
+                Button { model.send("queue") } label: {
+                    HStack(spacing: 6) {
+                        Text(model.tr("Открыть очередь", "Open queue"))
+                        Image(systemName: "arrow.up.forward").font(.system(size: 11))
+                    }.frame(height: 29).contentShape(Rectangle())
+                }.buttonStyle(Press()).foregroundStyle(ink)
+            }
+        }
     }
     var ink: Color { scheme == .dark ? Color(white: 0.94) : Color(white: 0.09) }
 
@@ -586,20 +618,151 @@ private struct Dashboard: View {
 
 @MainActor final class MenuPanel: NSPanel {
     var onDismiss: () -> Void = {}
-    override func orderOut(_ sender: Any?) {
-        super.orderOut(sender)
-        onDismiss()
-    }
-    override func animationResizeTime(_ newFrame: NSRect) -> TimeInterval { 0.18 }
+    private var closing: UUID?
+    var presented: Bool { isVisible && closing == nil }
+    private var stopResize: (() -> Void)?
+    private var startHeight: CGFloat = 0
+    private var endHeight: CGFloat = 0
+    private var started: CFTimeInterval = 0
+    private var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+    override func orderOut(_ sender: Any?) {
+        let notify = presented
+        freezeHeight()
+        super.orderOut(sender)
+        closing = nil
+        if notify { onDismiss() }
+    }
+
+    func dismiss(animated: Bool = true) {
+        guard presented else { return }
+        guard animated && !reduced else { orderOut(nil); return }
+        let id = UUID()
+        closing = id
+        ignoresMouseEvents = true
+        freezeHeight()
+        onDismiss()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.11
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            animator().alphaValue = 0
+        } completionHandler: { [weak self] in
+            // A fast second click may already have opened a new panel.
+            Task { @MainActor [weak self] in
+                if self?.closing == id { self?.orderOut(nil) }
+            }
+        }
+    }
+
+    func freezeHeight() {
+        stopResize?()
+        stopResize = nil
+        endHeight = frame.height
+    }
+
+    // Only the lower edge moves. Never let a new width of the status text
+    // move an open panel out from under the user's mouse.
+    func fit(height: CGFloat) {
+        guard presented, height > 0, height != endHeight else { return }
+        freezeHeight()
+        startHeight = frame.height
+        endHeight = height
+        guard startHeight != endHeight else { return }
+        if #available(macOS 14, *), !reduced {
+            started = CACurrentMediaTime()
+            let link = displayLink(target: self, selector: #selector(step(_:)))
+            stopResize = { link.invalidate() }
+            link.add(to: .main, forMode: .common)
+        } else {
+            setHeight(height)
+        }
+    }
+
+    @available(macOS 14, *)
+    @objc private func step(_ link: CADisplayLink) {
+        let t = max(0, min(1, (link.targetTimestamp - started) / 0.235))
+        let eased = t*t*(3 - 2*t)
+        setHeight(startHeight + (endHeight-startHeight)*eased)
+        if t >= 1 {
+            link.invalidate()
+            stopResize = nil
+        }
+    }
+
+    private func setHeight(_ height: CGFloat) {
+        let h = height.rounded()
+        guard frame.height != h else { return }
+        setFrame(NSRect(x: frame.minX, y: frame.maxY-h, width: frame.width, height: h), display: true)
+    }
+
+    func present(_ size: CGSize, below button: NSStatusBarButton) {
+        guard let window = button.window, let screen = window.screen, size.height > 0 else { return }
+        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        let x = min(max(visible.minX, (anchor.midX - size.width/2).rounded()), visible.maxX - size.width)
+        endHeight = ceil(size.height)
+        let y = max(visible.minY, min(visible.maxY, anchor.minY - 5) - endHeight)
+        setFrame(NSRect(x: x, y: y, width: size.width, height: endHeight), display: true)
+        closing = nil
+        ignoresMouseEvents = false
+        alphaValue = reduced ? 1 : 0
+        makeKeyAndOrderFront(button)
+        if !reduced {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().alphaValue = 1
+            }
+        }
+    }
+
+    // One continuous, untinted surface for both pages. Clip the window shadow
+    // to the same curve as the glass, including during intermediate frames.
+    func install(_ content: NSView) {
+        let radius: CGFloat = 22
+        let surface: NSView
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            let glass = NSGlassEffectView(frame: contentView!.bounds)
+            glass.cornerRadius = radius
+            glass.style = .regular
+            glass.contentView = content
+            surface = glass
+        } else {
+            surface = legacySurface(content)
+        }
+        #else
+        surface = legacySurface(content)
+        #endif
+        surface.wantsLayer = true
+        surface.layer?.cornerCurve = .continuous
+        surface.layer?.cornerRadius = radius
+        surface.layer?.masksToBounds = true
+        contentView = surface
+    }
+
+    private func legacySurface(_ content: NSView) -> NSView {
+        let effect = NSVisualEffectView(frame: contentView!.bounds)
+        effect.material = .popover
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        content.frame = effect.bounds
+        content.autoresizingMask = [.width, .height]
+        effect.addSubview(content)
+        return effect
+    }
 }
 
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model(file: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("menu.json"))
     let panel = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 180),
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    private var target = NSRect.zero
+    private(set) lazy var host: NSViewController = {
+        let controller = NSHostingController(rootView: Dashboard(model: model))
+        controller.sizingOptions = [.intrinsicContentSize]
+        return controller
+    }()
     private var outside: Any?
     private var local: Any?
     private var changes: AnyCancellable?
@@ -608,8 +771,6 @@ private struct Dashboard: View {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        let hosting = NSHostingController(rootView: Dashboard(model: model))
-        hosting.sizingOptions = [.intrinsicContentSize]
         panel.isReleasedWhenClosed = false
         panel.isMovable = false
         panel.isOpaque = false
@@ -618,26 +779,28 @@ private struct Dashboard: View {
         panel.hidesOnDeactivate = false
         panel.level = .popUpMenu
         panel.collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
-        panel.contentViewController = hosting
+        panel.install(host.view)
+        panel.onDismiss = { [weak self] in self?.didClose() }
         // Hovering the chart never needs a window resize. Coalesce structural changes
         // and read the new height after SwiftUI has laid out the content.
         changes = Publishers.MergeMany([
             model.$data.map { _ in () }.eraseToAnyPublisher(),
-            model.$settings.map { _ in () }.eraseToAnyPublisher(),
+            model.$settings.removeDuplicates().handleEvents(receiveOutput: { [weak self] _ in
+                self?.panel.freezeHeight()
+            }).map { _ in () }.eraseToAnyPublisher(),
             model.$selected.map { _ in () }.eraseToAnyPublisher(),
             model.$prefs.map { _ in () }.eraseToAnyPublisher(),
             model.$failure.map { _ in () }.eraseToAnyPublisher()
-        ]).debounce(for: .milliseconds(18), scheduler: DispatchQueue.main)
+        ]).debounce(for: .milliseconds(1), scheduler: DispatchQueue.main)
             .sink { [weak self] in
-                guard let self, self.panel.isVisible, let view = self.panel.contentView else { return }
-                view.layoutSubtreeIfNeeded()
-                self.resize(view.intrinsicContentSize)
+                guard let self, self.panel.presented else { return }
+                self.panel.fit(height: ceil(self.measuredSize().height))
             }
         #if !FLOW_SMOKE
         let events: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: events, handler: { [weak self] event in
-            if let self, event.window !== self.panel && event.window !== self.status.button?.window {
-                self.panel.orderOut(nil)
+            if let self, self.panel.presented, event.window !== self.panel && event.window !== self.status.button?.window {
+                self.panel.dismiss()
             }
             return event
         }) { local = monitor }
@@ -645,7 +808,13 @@ private struct Dashboard: View {
         if let button = status.button {
             button.target = self
             button.action = #selector(tapped)
-            button.sendAction(on: [.leftMouseUp,.rightMouseUp])
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            #if compiler(>=6.4)
+            if #available(macOS 27, *) {
+                status.expandedInterfaceDelegate = self
+                button.sendAction(on: [.rightMouseUp])
+            }
+            #endif
             button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         }
         model.onChange = { [weak self] in self?.update() }
@@ -663,70 +832,132 @@ private struct Dashboard: View {
         #endif
     }
 
+    private var secondaryTracking = false
+    private var selectedTitle: String?
+
+    // Right-click opens settings without a system menu-tracking session.
+    // On remote status bars highlight(_:) alone won't paint a selected state.
+    private func selectedIcon(_ title: String, font: NSFont) -> NSImage {
+        let text = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor.black])
+        let size = title.isEmpty ? mark.size : text.size()
+        // Match AppKit's different text and template-image insets to keep the
+        // item's width stable when clicking on the percentage or on the mark.
+        let width = title.isEmpty ? size.width : ceil(size.width) + 4
+        let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { [mark] rect in
+            NSColor.black.withAlphaComponent(0.18).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+            if title.isEmpty {
+                mark.draw(in: rect.insetBy(dx: 2, dy: 3.5))
+            } else {
+                text.draw(at: NSPoint(x: 2, y: ((rect.height-size.height)/2).rounded()))
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     func update() {
         guard let button = status.button else { return }
         let first = model.data.items.first
         let title = first.map { model.title(for: $0) } ?? ""
-        if button.title != title { button.title = title }
-        button.image = first == nil ? mark : nil
+        if secondaryTracking, let font = button.font {
+            if selectedTitle != title {
+                selectedTitle = title
+                button.title = ""
+                button.image = selectedIcon(title, font: font)
+            }
+        } else {
+            selectedTitle = nil
+            if button.title != title { button.title = title }
+            if first == nil && button.image !== mark { button.image = mark }
+            if first != nil && button.image != nil { button.image = nil }
+        }
         button.toolTip = first.map { "Flow · " + $0.stage + " · " + $0.progress } ?? "Flow"
         button.setAccessibilityLabel(button.toolTip ?? "Flow")
     }
     @objc func tapped() {
         let event = NSApp.currentEvent
         let right = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        if right && !panel.presented { secondaryTracking = true }
         show(settings: right)
     }
     func show(settings: Bool) {
         guard let button = status.button else { return }
-        if panel.isVisible {
-            if settings { model.settings = true } else { panel.orderOut(nil) }
+        if panel.presented {
+            if settings && !model.settings {
+                model.settings = true
+                highlightButton()
+            } else { panel.dismiss() }
             return
         }
         model.settings = settings
         model.selected = nil
         model.chartAge = nil
-        guard let view = panel.contentView else { return }
-        view.layoutSubtreeIfNeeded()
-        resize(view.intrinsicContentSize, opening: true)
-        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        panel.alphaValue = reduced ? 1 : 0
-        panel.makeKeyAndOrderFront(button)
-        if !reduced {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
-                panel.animator().alphaValue = 1
-            }
-        }
+        panel.present(measuredSize(), below: button)
+        guard panel.presented else { secondaryTracking = false; return }
+        highlightButton()
         #if !FLOW_SMOKE
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown],
-                handler: { [weak self] _ in self?.panel.orderOut(nil) }) {
-            outside = monitor
-            panel.onDismiss = { [weak self] in
-                if let monitor = self?.outside { NSEvent.removeMonitor(monitor) }
-                self?.outside = nil
-            }
+        outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
+            [weak self] event in self?.outsideClick(at: event.locationInWindow, type: event.type)
         }
         #endif
     }
-    func resize(_ size: CGSize, opening: Bool = false) {
-        guard opening || panel.isVisible, let button = status.button, let window = button.window,
-              let screen = window.screen, size.width > 0, size.height > 0 else { return }
-        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
-        let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
-        let height = ceil(size.height)
-        let x = min(max(visible.minX, (anchor.midX - size.width/2).rounded()), visible.maxX - size.width)
-        let y = max(visible.minY, min(visible.maxY, anchor.minY - 5) - height)
-        let frame = NSRect(x: x, y: y, width: size.width, height: height)
-        guard opening || target != frame else { return }
-        target = frame
-        if opening || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            panel.setFrame(frame, display: true)
-        } else {
-            panel.setFrame(frame, display: true, animate: true)
+
+    private func highlightButton() {
+        // AppKit clears a momentary button after action delivery. On older
+        // systems, keep the button selected for the lifetime of the panel.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel.presented else { return }
+            self.status.button?.highlight(true)
+            self.update()
         }
     }
+
+    private func measuredSize() -> CGSize {
+        host.view.layoutSubtreeIfNeeded()
+        return host.view.intrinsicContentSize
+    }
+
+    func outsideClick(at point: NSPoint, type: NSEvent.EventType) {
+        guard panel.presented else { return }
+        // The menu bar is hosted by another process. Its mouse-down can be
+        // observed globally *before* our button receives the matching mouse-up.
+        if status.button?.window?.frame.contains(point) == true {
+            #if compiler(>=6.4)
+            if #available(macOS 27, *), type == .leftMouseDown {
+                status.expandedInterfaceSession?.cancel()
+            }
+            #endif
+            return
+        }
+        panel.dismiss()
+    }
+
+    private func didClose() {
+        if let outside { NSEvent.removeMonitor(outside) }
+        outside = nil
+        status.button?.highlight(false)
+        secondaryTracking = false
+        status.button?.state = .off
+        update()
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) { status.expandedInterfaceSession?.cancel() }
+        #endif
+    }
 }
+
+#if compiler(>=6.4)
+@available(macOS 27, *)
+extension Delegate: @MainActor NSStatusItemExpandedInterfaceDelegate {
+    func statusItem(_ item: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
+        show(settings: NSEvent.modifierFlags.contains(.control))
+    }
+    func statusItemDidEndExpandedInterfaceSession(_ item: NSStatusItem, animated: Bool) {
+        panel.dismiss(animated: animated)
+    }
+}
+#endif
 
 @main struct FlowMenu {
     @MainActor static func main() {

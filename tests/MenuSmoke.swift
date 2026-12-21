@@ -34,12 +34,13 @@ import SwiftUI
 }
 
 @MainActor func smoke(_ app: Delegate) {
-    let drag = RowMove(from: 1, count: 4, dy: 99)
-    precondition(drag.to == 3 && drag.displacement(2) == -27 && drag.displacement(0) == 0)
+    let drag = RowMove(from: 1, count: 4, translation: CGSize(width: 13, height: 99))
+    precondition(drag.to == 3 && drag.position(2).height == 27 && drag.position(0) == .zero)
+    precondition(drag.position(1) == CGSize(width: 13, height: 126))
     var keys = ["a", "b", "c", "d"]
     drag.apply(&keys)
     precondition(keys == ["a", "c", "d", "b"])
-    RowMove(from: 3, count: 4, dy: -54).apply(&keys)
+    RowMove(from: 3, count: 4, translation: CGSize(width: 0, height: -54)).apply(&keys)
     precondition(keys == ["a", "b", "c", "d"])
     let model = app.model
     let points = (0..<60).map { step -> Sample in
@@ -56,7 +57,7 @@ import SwiftUI
     model.prefs = Preferences()
     model.receive(Snapshot(items: [movie,next], count: 2))
     precondition(app.status.button?.title == "74%")
-    let host = app.panel.contentViewController!
+    let host = app.host
     Task { @MainActor in
         try? await Task.sleep(nanoseconds: 600_000_000)
         print("Menu", app.status.isVisible, app.status.button?.window?.frame ?? .zero)
@@ -66,6 +67,17 @@ import SwiftUI
             print("Popover could not open", host.view.frame, app.status.button?.window?.isVisible ?? false)
             exit(1)
         }
+        let button = app.status.button!
+        let buttonWindow = button.window!
+        let top = app.panel.frame.maxY
+        let left = app.panel.frame.minX
+        let curve = app.panel.contentView!.layer?.cornerRadius
+        precondition(curve == 22 && button.isHighlighted)
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            precondition(app.panel.contentView is NSGlassEffectView)
+        }
+        #endif
         capture(host, "monitor")
         precondition(host.view.bounds.width <= 340 && host.view.bounds.height <= 425)
         precondition(Sample.age(at: 0, width: 300) == 60)
@@ -76,8 +88,21 @@ import SwiftUI
         try? await Task.sleep(nanoseconds: 180_000_000)
         capture(host, "hover")
         model.chartAge = nil
+        @MainActor func verifyTransition(growing: Bool) async {
+            let start = CACurrentMediaTime()
+            var height = app.panel.frame.height
+            while CACurrentMediaTime() - start < 0.44 {
+                let rect = app.panel.frame
+                precondition(rect.maxY == top && rect.minX == left, "Panel shifted")
+                precondition(app.panel.contentView!.layer?.cornerRadius == curve)
+                precondition(growing ? rect.height >= height : rect.height <= height, "Height bounced")
+                height = rect.height
+                try? await Task.sleep(nanoseconds: 7_000_000)
+            }
+            precondition(abs(height - host.view.intrinsicContentSize.height) < 1)
+        }
         app.show(settings: true)
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        await verifyTransition(growing: true)
         capture(host, "editor")
         precondition(model.settings)
         // Send only to the fixture panel. Do not move the pointer or click the desktop.
@@ -95,23 +120,56 @@ import SwiftUI
         mouse(.leftMouseDown,31,140)
         try? await Task.sleep(nanoseconds: 60_000_000)
         for dy in [5,11,18,23,27] {
-            mouse(.leftMouseDragged,31,140 - Double(dy))
+            mouse(.leftMouseDragged,31 + Double(dy)/2,140 - Double(dy))
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         capture(host,"dragging")
-        mouse(.leftMouseUp,31,113)
+        precondition(model.prefs.indicators.first == "percent", "Saved before release")
+        mouse(.leftMouseUp,44,113)
         try? await Task.sleep(nanoseconds: 300_000_000)
         capture(host,"dropped")
         precondition(model.prefs.indicators.first == "speed" && !model.prefs.hidden.contains("speed"))
         precondition(app.status.button?.title == "12,4 МБ/с  74%")
         precondition(Model(file: model.file).title(for: movie) == "12,4 МБ/с  74%")
+        // Grab a label rather than its handle. Crossing multiple slots should
+        // not toggle the checkbox, nor move anything in the other group.
+        mouse(.leftMouseDown,112,252)
+        for dy in [6,22,44,61,78] {
+            mouse(.leftMouseDragged,103,252 + Double(dy))
+            try? await Task.sleep(nanoseconds: 26_000_000)
+        }
+        mouse(.leftMouseUp,103,330)
+        try? await Task.sleep(nanoseconds: 310_000_000)
+        precondition(model.prefs.sections[3] == "progress" && !model.prefs.hidden.contains("progress"))
+        precondition(model.prefs.indicators.first == "speed")
+        precondition(panel.frame.minX == left && panel.frame.maxY == top)
         model.settings = false
         model.receive(Snapshot())
         precondition(app.status.button?.image != nil && app.status.button?.title.isEmpty == true)
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        await verifyTransition(growing: false)
         capture(host, "empty")
-        app.panel.cancelOperation(nil)
-        precondition(!app.panel.isVisible)
+        model.settings = true
+        try? await Task.sleep(nanoseconds: 85_000_000)
+        model.settings = false
+        await verifyTransition(growing: false)
+
+        // Reproduce the system-wide mouse-down followed by the button action.
+        let anchor = buttonWindow.frame
+        app.outsideClick(at: NSPoint(x: anchor.midX, y: anchor.midY), type: .leftMouseDown)
+        precondition(panel.presented)
+        app.show(settings: false)
+        precondition(!panel.presented && !button.isHighlighted)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        precondition(!panel.isVisible)
+        app.show(settings: true)
+        precondition(panel.presented && model.settings)
+        app.outsideClick(at: NSPoint(x: anchor.minX-50, y: anchor.minY-50), type: .leftMouseDown)
+        precondition(!panel.presented)
+        app.show(settings: false)
+        try? await Task.sleep(nanoseconds: 360_000_000)
+        precondition(panel.presented && !model.settings && button.isHighlighted && panel.alphaValue == 1)
+        panel.cancelOperation(nil)
+        precondition(!panel.isVisible && !button.isHighlighted)
         NSApp.terminate(nil)
     }
 }
