@@ -1,0 +1,44 @@
+usage: flow [--help] [--version] [--dest DEST] [--enqueue] [--move] [--yes]
+            [--dry-run] [--stop] [--no-open] [--json] [--offline] [--share]
+            [--root ROOT] [--mode {safe,fast,stream}] [--quality QUALITY]
+            [--container {mp4,mkv}] [--audio-languages AUDIO_LANGUAGES]
+            [--versions VERSIONS] [--keep-versions KEEP_VERSIONS]
+            [--versions-dir VERSIONS_DIR]
+            [command] [sources ...]
+
+Flow · downloads and cloud playback
+
+positional arguments:
+  command               watch, upload, status, doctor, service, config,
+                        library, language, update, uninstall or a URL
+  sources               URLs, paths or command options
+
+options:
+  --help, -h            Show help
+  --version             Show version
+  --dest DEST           Destination (gdrive:Folder or local path)
+  --enqueue             Add without the interface (for scripts)
+  --move                Remove the local original after verifying the copy
+  --yes                 Confirm removal of originals, uninstall or update
+  --dry-run             Preview uninstall without changes
+  --stop                Stop Flow Watch
+  --no-open             Start playback without opening a browser
+  --json                Machine-readable output
+  --offline             Run diagnostics without connecting to cloud storage
+  --share               Print a short diagnostic report without personal
+                        details (doctor only)
+  --root ROOT           Cloud folder for Flow Watch
+  --mode {safe,fast,stream}
+                        Processing mode
+  --quality QUALITY     best or video height
+  --container {mp4,mkv}
+                        Video container
+  --audio-languages AUDIO_LANGUAGES
+                        Preferred audio languages, e.g. en,ru
+  --versions VERSIONS   Comma-separated versions
+                        (original,high,qhd,fhd,small). Default is original
+                        only.
+  --keep-versions KEEP_VERSIONS
+                        Comma-separated versions to keep locally
+  --versions-dir VERSIONS_DIR
+                        Local folder for --keep-versions

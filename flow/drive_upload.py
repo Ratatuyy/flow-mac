@@ -18,6 +18,7 @@ import httpx
 from .config import HOME, tool
 from .process import run
 from .safety import FlowError
+from .i18n import translate as _t
 
 
 class _PrivateDriveRequests(logging.Filter):
@@ -76,7 +77,7 @@ def session_key(path, dest, expected):
 
 def session_file(key):
     if not re.fullmatch(r"[a-f0-9]{64}", key):
-        raise FlowError("Неверный идентификатор сохранённой передачи")
+        raise FlowError(_t("Неверный идентификатор сохранённой передачи"))
     folder = HOME / "credentials" / "uploads"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.chmod(0o700)
@@ -129,7 +130,7 @@ class Drive:
         run([tool("rclone"), "about", self.remote, "--json", "--retries", "1", "--max-duration", "40s"], timeout=45)
         settings = remote_config(self.remote)
         if settings is None:
-            raise FlowError("Не удалось обновить подключение Google Drive")
+            raise FlowError(_t("Не удалось обновить подключение Google Drive"))
         self.token = json.loads(settings["token"])["access_token"]
 
     def request(self, method, url, *, body=None, **kwargs):
@@ -140,24 +141,24 @@ class Drive:
                                                content=body() if body else None, **kwargs)
             except httpx.HTTPError:
                 # HTTP exception strings can contain the secret resumable URL.
-                raise ConnectionError("Соединение с Google прервано. Сессия передачи сохранена.") from None
+                raise ConnectionError(_t("Соединение с Google прервано. Сессия передачи сохранена.")) from None
             if response.status_code == 401 and attempt == 0:
                 self.refresh()
                 kwargs["headers"] = {k: v for k, v in headers.items() if k != "Authorization"}
                 continue
             if response.status_code >= 500 or response.status_code == 429:
-                raise ConnectionError("Google временно недоступен или ограничил запросы. Сессия сохранена.")
+                raise ConnectionError(_t("Google временно недоступен или ограничил запросы. Сессия сохранена."))
             if response.status_code == 403:
                 try:
                     reasons = {e.get("reason") for e in response.json().get("error", {}).get("errors", [])}
                 except (ValueError, AttributeError):
                     reasons = set()
                 if reasons & {"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded"}:
-                    raise ConnectionError("Google Drive временно ограничил запросы. Сессия сохранена.")
+                    raise ConnectionError(_t("Google Drive временно ограничил запросы. Сессия сохранена."))
             if response.status_code not in (200, 201, 204, 308, 404, 410):
-                raise FlowError(f"Google Drive отклонил передачу ({response.status_code}). Исходник сохранён.")
+                raise FlowError(_t('Google Drive отклонил передачу ({}). Исходник сохранён.').format(response.status_code))
             return response
-        raise FlowError("Google Drive требует повторной авторизации")
+        raise FlowError(_t("Google Drive требует повторной авторизации"))
 
     def metadata(self, fid):
         r = self.request("GET", API + "/drive/v3/files/" + quote(fid, safe=""),
@@ -171,7 +172,7 @@ def acknowledged(response, size):
     if not value:
         return 0
     if not match or not 0 <= int(match[1]) < size:
-        raise FlowError("Google вернул некорректную границу принятого блока; исходник сохранён")
+        raise FlowError(_t("Google вернул некорректную границу принятого блока; исходник сохранён"))
     return int(match[1]) + 1
 
 
@@ -194,7 +195,7 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
     def needs_restart(message):
         if progress:
             progress(json.dumps({"upload_restart_key": key, "upload_resume_supported": True}))
-        raise FlowError(message + " Исходник сохранён. Нажмите «Продолжить» для подтверждения отправки заново.")
+        raise FlowError(message + _t(" Исходник сохранён. Нажмите «Продолжить» для подтверждения отправки заново."))
 
     def matches(info, fid):
         return (info and info.get("id") == fid and not info.get("trashed")
@@ -205,7 +206,7 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
         saved = session_file(key)
         state = json.loads(saved.read_text()) if saved.exists() else None
         if state and state.get("account") != drive.account:
-            needs_restart("Подключение Google Drive изменилось.")
+            needs_restart(_t("Подключение Google Drive изменилось."))
         if state is None:
             parent, name = dest.rsplit("/", 1) if "/" in dest.split(":", 1)[1] else (drive.remote, dest.split(":", 1)[1])
             if parent == drive.remote:
@@ -216,12 +217,12 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
                     mkdir(parent)
                     folder = stat_file(parent)
                 if not folder or not folder.get("IsDir"):
-                    raise FlowError("Не удалось подтвердить папку Google Drive")
+                    raise FlowError(_t("Не удалось подтвердить папку Google Drive"))
                 relative = parent.split(":", 1)[1]
                 container, leaf = parent.rsplit("/", 1) if "/" in relative else (drive.remote, relative)
                 folders = [item for item in listing(container) if item.get("IsDir") and item.get("Name") == leaf]
                 if len(folders) != 1 or not folders[0].get("ID"):
-                    raise FlowError("Не удалось однозначно подтвердить ID папки Google Drive")
+                    raise FlowError(_t("Не удалось однозначно подтвердить ID папки Google Drive"))
                 parent_id = folders[0]["ID"]
             guard()
             mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
@@ -233,26 +234,26 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
                               json={"id": fid, "name": name, "mimeType": mime, "parents": [parent_id]})
             uri = r.headers.get("Location", "")
             if not valid_uri(uri):
-                raise FlowError("Google не вернул безопасный адрес продолжения загрузки")
+                raise FlowError(_t("Google не вернул безопасный адрес продолжения загрузки"))
             state = {"uri": uri, "id": fid, "account": drive.account, "ack": 0}
             save(key, state)  # durable before sending the very first byte
         if not valid_uri(state.get("uri", "")):
-            raise FlowError("Сохранённый адрес передачи недействителен; исходник сохранён")
+            raise FlowError(_t("Сохранённый адрес передачи недействителен; исходник сохранён"))
         guard()
         r = drive.request("PUT", state["uri"], headers={"Content-Length": "0", "Content-Range": f"bytes */{size}"})
         if r.status_code in (200, 201):
             if not matches(drive.metadata(state["id"]), state["id"]):
-                raise FlowError("Google не подтвердил контрольную сумму завершённой передачи")
+                raise FlowError(_t("Google не подтвердил контрольную сумму завершённой передачи"))
             emit(size, upload_resume_supported=True)
             return key
         if r.status_code in (404, 410):
             if matches(drive.metadata(state["id"]), state["id"]):
                 emit(size, upload_resume_supported=True)
                 return key  # completion response was lost, not an expired upload
-            needs_restart("Сессия загрузки Google Drive истекла.")
+            needs_restart(_t("Сессия загрузки Google Drive истекла."))
         offset = acknowledged(r, size)
         if offset < state.get("ack", 0):
-            needs_restart("Google больше не подтверждает ранее принятые байты.")
+            needs_restart(_t("Google больше не подтверждает ранее принятые байты."))
         meter = _UploadSpeed()  # Account for transmission only after session setup/probe.
         emit(offset, upload_resume_supported=True, upload_resumed_bytes=offset)
         stalled = 0
@@ -269,7 +270,7 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
                         guard()
                         data = source.read(min(256 * 1024, remaining))
                         if not data:
-                            raise FlowError("Исходник изменился во время передачи")
+                            raise FlowError(_t("Исходник изменился во время передачи"))
                         remaining -= len(data)
                         yield data
                         meter.pending += len(data)
@@ -289,13 +290,13 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
                     emit(size)
                     return key
                 if r.status_code in (404, 410):
-                    needs_restart("Сессия загрузки Google Drive истекла.")
+                    needs_restart(_t("Сессия загрузки Google Drive истекла."))
                 new_offset = acknowledged(r, size)
                 if not offset <= new_offset <= offset + length:
-                    raise FlowError("Google вернул неожиданную позицию передачи; исходник сохранён")
+                    raise FlowError(_t("Google вернул неожиданную позицию передачи; исходник сохранён"))
                 stalled = stalled + 1 if new_offset == offset else 0
                 if stalled >= 3:
-                    raise ConnectionError("Google не подтверждает следующий блок. Сессия сохранена для повторной попытки.")
+                    raise ConnectionError(_t("Google не подтверждает следующий блок. Сессия сохранена для повторной попытки."))
                 offset = new_offset
                 state["ack"] = offset
                 save(key, state)

@@ -8,6 +8,7 @@ import shutil
 import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
+from .i18n import translate as _t
 
 
 class FlowError(Exception):
@@ -36,14 +37,14 @@ def remote(path: str) -> bool:
 
 def safe_relative(value: str) -> str:
     if "\x00" in value or "\\" in value or value.startswith("/") or any(p in ("..", ".") for p in value.split("/")):
-        raise FlowError("Недопустимый путь")
+        raise FlowError(_t("Недопустимый путь"))
     return value.strip("/")
 
 
 def destination(value: str) -> str:
     value = value.strip()
     if not value or value.startswith("-"):
-        raise FlowError("Выберите папку назначения")
+        raise FlowError(_t("Выберите папку назначения"))
     if remote(value):
         name, path = value.split(":", 1)
         return name + ":" + safe_relative(path)
@@ -71,7 +72,7 @@ def safe_staging(path: Path) -> Path:
 
     p = path.expanduser().absolute()
     if synced(p) or p == Path("/") or p == Path.home() or p == HOME or not p.is_relative_to(HOME):
-        raise FlowError("Рабочая папка должна находиться внутри данных Flow, вне облачной синхронизации")
+        raise FlowError(_t("Рабочая папка должна находиться внутри данных Flow, вне облачной синхронизации"))
     return p
 
 
@@ -82,9 +83,9 @@ def volume_identity(path: str) -> dict:
     if str(p).startswith("/Volumes/"):
         mount = Path(*p.parts[:3])
         if not os.path.ismount(mount):
-            raise WaitDisk("Подключите выбранный внешний накопитель")
+            raise WaitDisk(_t("Подключите выбранный внешний накопитель"))
         if not p.resolve().is_relative_to(mount.resolve()):
-            raise WaitDisk("Путь на внешнем накопителе ведёт за его пределы")
+            raise WaitDisk(_t("Путь на внешнем накопителе ведёт за его пределы"))
         return {"mount": str(mount), "device": os.stat(mount).st_dev}
     return {}
 
@@ -97,7 +98,7 @@ def require_volume(path: str, identity: dict | None = None) -> None:
         actual.get("mount") != identity.get("mount")
         or (identity.get("device") is not None and actual.get("device") != identity.get("device"))
     ):
-        raise WaitDisk("Накопитель отключён или заменён; выберите его заново")
+        raise WaitDisk(_t("Накопитель отключён или заменён; выберите его заново"))
 
 
 def transfer_file(path: Path) -> bool:
@@ -116,11 +117,11 @@ def tree_size(path: Path, *, cancel=None, include=None) -> int:
         return 0
     for b, ds, ns in os.walk(path, followlinks=False):
         if cancel and cancel():
-            raise Interrupted("Определение размера отменено")
+            raise Interrupted(_t("Определение размера отменено"))
         ds[:] = [d for d in ds if not (Path(b) / d).is_symlink()]
         for n in ns:
             if cancel and cancel():
-                raise Interrupted("Определение размера отменено")
+                raise Interrupted(_t("Определение размера отменено"))
             try:
                 file = Path(b) / n
                 if include is None or include(file):
@@ -137,9 +138,9 @@ def space_guard(stage: Path, reserve: float, limit: float, expected=0) -> None:
     stage.mkdir(parents=True, exist_ok=True, mode=0o700)
     free = shutil.disk_usage(stage).free
     if free < reserve * GIB + expected:
-        raise WaitSpace("Недостаточно свободного места с учётом защитного резерва")
+        raise WaitSpace(_t("Недостаточно свободного места с учётом защитного резерва"))
     if tree_size(stage) + expected > limit * GIB:
-        raise WaitSpace("Достигнут лимит временной рабочей области Flow")
+        raise WaitSpace(_t("Достигнут лимит временной рабочей области Flow"))
 
 
 def hashes(path: Path, *, guard=None, algorithms=("md5", "sha1", "sha256"), progress=None) -> dict:
@@ -163,25 +164,25 @@ def hashes(path: Path, *, guard=None, algorithms=("md5", "sha1", "sha256"), prog
 def url(value: str) -> str:
     u = urlsplit(value)
     if u.scheme not in ("http", "https") or not u.netloc or u.username or u.password:
-        raise FlowError("Нужна ссылка http/https без встроенного пароля")
+        raise FlowError(_t("Нужна ссылка http/https без встроенного пароля"))
     return value
 
 
 def redacted(message: str) -> str:
-    message = re.sub(r"(?i)(?:https?://|magnet:\?)[^\s]+", "[адрес скрыт]", message)
-    message = re.sub(r"(?im)\b(?:authorization|cookie|set-cookie)\s*:\s*[^\r\n]*", "[заголовок скрыт]", message)
-    message = re.sub(r"(?i)\b(?:bearer|basic)\s+[^\s,\"]+", "[авторизация скрыта]", message)
+    message = re.sub(r"(?i)(?:https?://|magnet:\?)[^\s]+", _t("[адрес скрыт]"), message)
+    message = re.sub(r"(?im)\b(?:authorization|cookie|set-cookie)\s*:\s*[^\r\n]*", _t("[заголовок скрыт]"), message)
+    message = re.sub(r"(?i)\b(?:bearer|basic)\s+[^\s,\"]+", _t("[авторизация скрыта]"), message)
     message = re.sub(
         r"(?i)(access_token|refresh_token|client_secret|authorization|password|token)[\s\"=:]+[^\s,\"]+",
-        r"\1=[скрыто]",
+        _t(r"\1=[скрыто]"),
         message,
     )
     return message[-2500:]
 
 
 class Lock:
-    def __init__(self, path, message="Обработчик Flow уже запущен"):
-        self.message = message
+    def __init__(self, path, message=None):
+        self.message = _t("Обработчик Flow уже запущен") if message is None else message
         self.path = path
         self.file = None
 

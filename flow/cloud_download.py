@@ -15,6 +15,7 @@ from .safety import FlowError, Lock, WaitDisk, WaitSpace, filename, hashes, join
 from .storage import listing, publish_local, stat_file, transfer
 from .variants import VIDEO_SUFFIXES, selection
 from .watch_cache import WatchCache, identity
+from .i18n import translate as _t
 
 
 def download_name(name):
@@ -30,22 +31,22 @@ def cloud_identity(info):
 def folder_contents(source):
     info = stat_file(source)
     if not info or not info.get('IsDir'):
-        raise FlowError('Папка на Google Диске больше недоступна')
+        raise FlowError(_t('Папка на Google Диске больше недоступна'))
     rows = listing(source, recursive=True)
     entries = {}
     for item in rows:
         parts = safe_relative(item['Path']).split('/')
         if not all(parts):
-            raise FlowError('Google Диск вернул недопустимое имя файла')
+            raise FlowError(_t('Google Диск вернул недопустимое имя файла'))
         directory = item['IsDir']
         local = '/'.join(filename(part) for part in parts[:-1])
         name = filename(parts[-1]) if directory else download_name(parts[-1])
         relative = f'{local}/{name}' if local else name
         key = relative.casefold()
         if key in entries:
-            raise FlowError(f'В папке Google Диска совпадают имена для локального сохранения: {relative}')
+            raise FlowError(_t('В папке Google Диска совпадают имена для локального сохранения: {}').format(relative))
         if not directory and item.get('Size', -1) < 0:
-            raise FlowError(f'Файл нужно сначала экспортировать из Google Диска: {item["Name"]}')
+            raise FlowError(_t('Файл нужно сначала экспортировать из Google Диска: {}').format(item["Name"]))
         entries[key] = {'path': relative, 'source': item['Path'], 'directory': directory,
                         'identity': cloud_identity(item)}
     return sorted(entries.values(), key=lambda row: (not row['directory'], row['path']))
@@ -53,16 +54,16 @@ def folder_contents(source):
 
 def enqueue(db, source, info, folder, *, contents=None, variants=None):
     if not remote(source) or remote(folder):
-        raise FlowError('Выберите источник на Google Диске и папку на Mac или внешнем накопителе')
+        raise FlowError(_t('Выберите источник на Google Диске и папку на Mac или внешнем накопителе'))
     volume = volume_identity(folder)
     if not Path(folder).is_absolute() or not Path(folder).is_dir():
-        raise FlowError('Выберите существующую локальную папку')
+        raise FlowError(_t('Выберите существующую локальную папку'))
     is_folder = contents is not None or info.get('IsDir', False)
     name = filename(info['Name']) if is_folder else download_name(info['Name'])
     size = (sum(item['identity']['Size'] for item in contents if not item['directory'])
             if contents is not None else 0 if is_folder else info.get('Size', 0))
     if size < 0:
-        raise FlowError('Сначала экспортируйте этот файл из Google Диска')
+        raise FlowError(_t('Сначала экспортируйте этот файл из Google Диска'))
     options = {'name': name, 'volume': volume, 'expected_bytes': size, 'mode': 'safe',
                'video_variants': None, 'split_variants': False, 'delete_original': False,
                'auto_cleanup': True, 'movie_folders': False, 'audio_only': False}
@@ -94,7 +95,7 @@ def make_directory(path, base, guard):
         base = base / part
         guard()
         if base.is_symlink() or (base.exists() and not base.is_dir()):
-            raise FlowError(f'Вместо папки назначения уже существует другой объект: {base.name}')
+            raise FlowError(_t('Вместо папки назначения уже существует другой объект: {}').format(base.name))
         base.mkdir(exist_ok=True)
 
 
@@ -108,19 +109,19 @@ def download(ex):
 
 def raise_disk_error(code):
     if code in (errno.ENXIO, errno.ENODEV, errno.ENOTCONN, errno.ESTALE):
-        raise WaitDisk('Накопитель отключился. Подключите его снова, чтобы продолжить загрузку.')
+        raise WaitDisk(_t('Накопитель отключился. Подключите его снова, чтобы продолжить загрузку.'))
     if code in (errno.ENOSPC, errno.EDQUOT):
-        raise WaitSpace('Недостаточно места для записи. Освободите место на накопителе.')
+        raise WaitSpace(_t('Недостаточно места для записи. Освободите место на накопителе.'))
 
 
 def _download(ex):
     job, source, meta = ex.job, ex.job['source'], ex.job['meta']
     if not remote(source) or remote(job['dest']):
-        raise FlowError('Выберите источник на Google Диске и локальную папку назначения')
+        raise FlowError(_t('Выберите источник на Google Диске и локальную папку назначения'))
     folder = Path(job['dest'])
     ex.guard()
     if not folder.is_dir():
-        raise FlowError('Выбранная папка больше недоступна')
+        raise FlowError(_t('Выбранная папка больше недоступна'))
     contents = meta.get('cloud_contents')
     if contents is None and meta.get('cloud_folder'):
         contents = folder_contents(source)
@@ -232,9 +233,9 @@ def complete_file(ex, source, info, target, offset, total, meta, plan):
 def checked_file(source, original):
     info = stat_file(source)
     if not info or info.get('IsDir') or info.get('Size', -1) < 0:
-        raise FlowError('Облачный файл недоступен или требует экспорта')
+        raise FlowError(_t('Облачный файл недоступен или требует экспорта'))
     if any(original.get(key) is not None and original[key] != info.get(key) for key in ('Size', 'ID', 'ModTime')):
-        raise FlowError('Облачный файл изменился после добавления. Добавьте его заново; частичная копия сохранена.')
+        raise FlowError(_t('Облачный файл изменился после добавления. Добавьте его заново; частичная копия сохранена.'))
     return info
 
 
@@ -268,16 +269,16 @@ def download_file(ex, source, info, target, offset, total):
     key = hashlib.sha256(str(target).casefold().encode()).hexdigest()
     locks = HOME / 'download-locks'
     locks.mkdir(mode=0o700, exist_ok=True)
-    with Lock(locks / (key + '.lock'), 'Этот файл уже скачивается в выбранную папку.'):
+    with Lock(locks / (key + '.lock'), _t('Этот файл уже скачивается в выбранную папку.')):
         require_volume(str(target), download_volume(ex, target))
         if target.is_symlink():
-            raise FlowError('В назначении находится символическая ссылка; выберите другую папку')
+            raise FlowError(_t('В назначении находится символическая ссылка; выберите другую папку'))
         if target.exists():
             if not target.is_file() or not expected or target.stat().st_size != size:
-                raise FlowError(f'В назначении уже есть другой файл: {target.name}. Перезапись запрещена.')
+                raise FlowError(_t('В назначении уже есть другой файл: {}. Перезапись запрещена.').format(target.name))
             progress = phase_progress(ex, 'verifying', size, offset, total)
             if hashes(target, guard=ex.guard, algorithms=('md5',), progress=progress)['md5'] != expected:
-                raise FlowError(f'В назначении уже есть другой файл: {target.name}. Перезапись запрещена.')
+                raise FlowError(_t('В назначении уже есть другой файл: {}. Перезапись запрещена.').format(target.name))
             return {'md5': expected}
         if not size:
             with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.flow-empty-', delete=False) as file:
@@ -321,7 +322,7 @@ def receive(ex, source, info, target, offset, total):
             ex.guard()
             status = manager.status(source, info)
             if status['state'] == 'error':
-                message = status.get('error', 'Не удалось скачать файл. Полученные части сохранены.')
+                message = status.get('error', _t('Не удалось скачать файл. Полученные части сохранены.'))
                 raise_disk_error(status.get('error_errno'))
                 if status.get('retryable'):
                     raise ConnectionError(message)
@@ -329,7 +330,7 @@ def receive(ex, source, info, target, offset, total):
             if status['state'] == 'ready':
                 break
             if status['state'] in ('paused', 'none'):
-                raise FlowError('Не удалось подтвердить временный файл на накопителе. Полученные части сохранены.')
+                raise FlowError(_t('Не удалось подтвердить временный файл на накопителе. Полученные части сохранены.'))
             if status['state'] == 'verifying' and phase != 'verifying':
                 phase = 'verifying'
                 report = phase_progress(ex, phase, size, offset, total)
@@ -339,7 +340,7 @@ def receive(ex, source, info, target, offset, total):
         part = manager.ready(source, info)
         state = manager.saved(identity(source, info))
         if not part or not state.get('md5'):
-            raise FlowError('Проверенный временный файл изменился. Полученные части сохранены.')
+            raise FlowError(_t('Проверенный временный файл изменился. Полученные части сохранены.'))
 
         def copying():
             nonlocal report

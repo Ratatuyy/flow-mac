@@ -15,6 +15,7 @@ import httpx
 
 from .config import HOME
 from .safety import FlowError, NetworkInterruption, WaitSpace
+from .i18n import translate as _t
 
 CHUNK = 4 * 1024**2
 LIMIT = 30 * 1000**3
@@ -43,18 +44,18 @@ class WatchCache:
 
     def folder(self, key):
         if self.root.is_symlink():
-            raise FlowError('Небезопасная папка подготовки видео')
+            raise FlowError(_t('Небезопасная папка подготовки видео'))
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder = self.root / key
         if folder.is_symlink():
-            raise FlowError('Небезопасная папка подготовки видео')
+            raise FlowError(_t('Небезопасная папка подготовки видео'))
         folder.mkdir(mode=0o700, exist_ok=True)
         return folder
 
     def saved(self, key):
         folder = self.root / key
         if self.root.is_symlink() or folder.is_symlink():
-            raise FlowError('Небезопасная папка подготовки видео')
+            raise FlowError(_t('Небезопасная папка подготовки видео'))
         try:
             if (folder / 'state.json').is_symlink():
                 return {}
@@ -118,10 +119,10 @@ class WatchCache:
         need = max(0, size - allocated)
         if self.queued_download:
             if shutil.disk_usage(self.root).free < need + self.reserve:
-                raise WaitSpace('Не хватает места на накопителе с учётом резерва. Полученные части сохранены.')
+                raise WaitSpace(_t('Не хватает места на накопителе с учётом резерва. Полученные части сохранены.'))
             return
         if size > self.limit:
-            raise FlowError('Файл больше лимита подготовки 30 ГБ. Используйте потоковый просмотр или скачайте его в выбранную папку.')
+            raise FlowError(_t('Файл больше лимита подготовки 30 ГБ. Используйте потоковый просмотр или скачайте его в выбранную папку.'))
         candidates, used = [], 0
         for folder in self.root.iterdir():
             if folder.is_symlink() or not folder.is_dir() or not re.fullmatch('[a-f0-9]{64}', folder.name):
@@ -143,17 +144,17 @@ class WatchCache:
             shutil.rmtree(folder)
             used -= amount
         if used + size > self.limit or shutil.disk_usage(self.root).free < need + self.reserve:
-            raise FlowError('Для подготовки не хватает места на Mac. Освободите место; резерв 5 ГБ сохраняется.')
+            raise FlowError(_t('Для подготовки не хватает места на Mac. Освободите место; резерв 5 ГБ сохраняется.'))
 
     def prepare(self, path, info, source_factory):
         key = identity(path, info)
         with self.lock:
             if self.closed.is_set():
-                raise FlowError('Служба просмотра останавливается')
+                raise FlowError(_t('Служба просмотра останавливается'))
             if self.ready(path, info) or self.jobs.get(key, {}).get('state') in ('preparing', 'verifying'):
                 return self.status(path, info)
             if any(k != key and j['state'] in ('preparing', 'verifying') for k, j in self.jobs.items()):
-                raise FlowError('Уже подготавливается другое видео. Дождитесь завершения или приостановите его.')
+                raise FlowError(_t('Уже подготавливается другое видео. Дождитесь завершения или приостановите его.'))
             self.folder(key)
             self.make_room(key, info['Size'])
             stop = threading.Event()
@@ -179,7 +180,7 @@ class WatchCache:
             job.update(state='paused' if job['stop'].is_set() else 'error', error_kind=type(error).__name__,
                        error_errno=getattr(error, 'errno', None),
                        retryable=isinstance(error, (TimeoutError, ConnectionError, httpx.TransportError)),
-                       error=str(error) if isinstance(error, FlowError) else 'Не удалось получить файл. Уже проверенные части сохранены.',
+                       error=str(error) if isinstance(error, FlowError) else _t('Не удалось получить файл. Уже проверенные части сохранены.'),
                        speed=0, eta=None)
 
     def _download(self, key, info, source_factory):
@@ -187,10 +188,10 @@ class WatchCache:
         target, source, fd = folder / 'video', None, None
         try:
             if target.is_symlink():
-                raise FlowError('Небезопасный файл подготовки')
+                raise FlowError(_t('Небезопасный файл подготовки'))
             source = source_factory()
             if source is None:
-                raise FlowError('Подготовка пока доступна для личного подключения Google Drive')
+                raise FlowError(_t('Подготовка пока доступна для личного подключения Google Drive'))
             # A remote checksum verifies both resumed and newly downloaded bytes.
             response = source.drive.request('GET', source.url, params={'fields': 'md5Checksum,size'})
             response.raise_for_status()
@@ -198,10 +199,10 @@ class WatchCache:
             expected = remote.get('md5Checksum', '')
             if (int(remote.get('size', -1)) != info['Size'] or not isinstance(expected, str)
                     or not re.fullmatch('[a-f0-9]{32}', expected)):
-                raise FlowError('Google Drive не предоставил проверочную сумму видео')
+                raise FlowError(_t('Google Drive не предоставил проверочную сумму видео'))
             checksum = (info.get('Hashes') or {}).get('md5')
             if checksum and checksum != expected:
-                raise FlowError('Файл на Google Диске изменился. Добавьте его в очередь заново.')
+                raise FlowError(_t('Файл на Google Диске изменился. Добавьте его в очередь заново.'))
             count = (info['Size'] + CHUNK - 1) // CHUNK
             saved = self.saved(key)
             done = {i for i in saved.get('done', []) if isinstance(i, int) and 0 <= i < count}
@@ -217,13 +218,13 @@ class WatchCache:
             begin = time.monotonic()
             def fetch(i):
                 if job['stop'].is_set():
-                    raise FlowError('Подготовка приостановлена')
+                    raise FlowError(_t('Подготовка приостановлена'))
                 start = i * CHUNK
                 offset = start
                 length = min(CHUNK, info['Size'] - start)
                 for block in source.iter_range(start, length, job['stop']):
                     if offset + len(block) > start + length:
-                        raise FlowError('Получены лишние данные фрагмента файла.')
+                        raise FlowError(_t('Получены лишние данные фрагмента файла.'))
                     view = memoryview(block)
                     while view:
                         wrote = os.pwrite(fd, view, offset)
@@ -238,7 +239,7 @@ class WatchCache:
                         job['speed'] = speed
                         job['eta'] = (info['Size'] - job['received']) / speed if speed else None
                 if offset != start + length:
-                    raise NetworkInterruption('Соединение прервалось до получения всего фрагмента.')
+                    raise NetworkInterruption(_t('Соединение прервалось до получения всего фрагмента.'))
                 with self.lock:
                     os.fsync(fd)
                     done.add(i)
@@ -258,7 +259,7 @@ class WatchCache:
                     for future in pending:
                         future.cancel()
             if job['stop'].is_set():
-                raise FlowError('Подготовка приостановлена')
+                raise FlowError(_t('Подготовка приостановлена'))
             # SMB can finalize the write timestamp only when the write handle closes.
             written, fd = fd, None
             os.close(written)
@@ -267,13 +268,13 @@ class WatchCache:
             with target.open('rb') as media:
                 while block := media.read(4 * 1024**2):
                     if job['stop'].is_set():
-                        raise FlowError('Подготовка приостановлена')
+                        raise FlowError(_t('Подготовка приостановлена'))
                     digest.update(block)
                     job['verified'] += len(block)
             if digest.hexdigest() != expected:
                 state['done'] = []
                 self.save(folder, state)
-                raise FlowError('Проверка копии не совпала. Повторите подготовку; исходник на Google Drive сохранён.')
+                raise FlowError(_t('Проверка копии не совпала. Повторите подготовку; исходник на Google Drive сохранён.'))
             state.update(ready=True, mtime_ns=target.stat().st_mtime_ns)
             self.save(folder, state)
             job.update(state='ready', received=info['Size'], speed=0, eta=0)

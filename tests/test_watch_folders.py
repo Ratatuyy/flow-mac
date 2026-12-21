@@ -13,6 +13,16 @@ from flow.watch import watch_positions
 from flow.watch_catalog import cached, file_label, remember, relocate
 
 
+async def wait_for_dialog(pilot, app, expected, selector):
+    # The next modal may be posted from Finder's worker after the previous one closes.
+    for _ in range(60):
+        await pilot.pause(.05)
+        if isinstance(app.screen, expected) and app.screen.is_mounted:
+            if any(control.region.area for control in app.screen.query(selector)):
+                return
+    pytest.fail(f"{expected.__name__} did not display {selector}")
+
+
 def test_cloud_grouping_keeps_original_and_versions_together_and_episodes_intact():
     options = {'movie_folders': True}
     name = 'Movie.Title.2024.2160p.HDR.mkv'
@@ -329,7 +339,7 @@ async def test_watch_footer_and_menu_fit_compact_terminal(monkeypatch, size):
         assert app.query_one('#watch-status').region.bottom < size[1]
         assert app.query_one('#watch-open').region.bottom < app.query_one('#watch-status').region.y
         app.query_one('#watch-tools', Button).press()
-        await pilot.pause(.2)
+        await wait_for_dialog(pilot, app, WatchTools, '#tools-close')
         assert isinstance(app.screen, WatchTools)
         assert app.screen.query_one('#tools-close').region.bottom < size[1]
 
@@ -451,10 +461,12 @@ async def test_watch_download_dialog_queues_local_copy_and_overflow_is_only_thre
         assert menu.region.height==1 and menu.region.width==3
         assert not menu.styles.border_top[0] and str(menu.label)=='⋯'
         view=app.query_one(WatchBrowser)
-        app.push_screen(WatchActions(view,entry));await pilot.pause(.1)
+        await app.push_screen(WatchActions(view,entry))
+        await wait_for_dialog(pilot, app, WatchActions, '#download-video')
         assert not app.screen.query('#start-iina') and not app.screen.query('#start-web')
         assert app.screen.query_one('#play-iina',Button).variant==app.screen.query_one('#play-web',Button).variant
-        app.screen.query_one('#download-video',Button).press();await pilot.pause(.3)
+        app.screen.query_one('#download-video',Button).press()
+        await wait_for_dialog(pilot, app, WatchDownload, '#download-confirm')
         assert isinstance(app.screen,WatchDownload) and choices
         app.screen.query_one('#download-confirm',Button).press();await pilot.pause(.3)
         jobs=Database().jobs();assert len(jobs)==1

@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from .config import HOME
 from .safety import FlowError
+from .i18n import translate as _t
 
 PLAYBACK_OPTIONS = {
     'resume-playback': 'no', 'cache': 'yes', 'cache-secs': '600',
@@ -194,7 +195,7 @@ class PlayerSync:
     def open(self, root, rel, url, position):
         cli = iina_cli()
         if not cli:
-            raise FlowError('Установите IINA для просмотра с общей позицией.')
+            raise FlowError(_t('Установите IINA для просмотра с общей позицией.'))
         options = {**PLAYBACK_OPTIONS, 'force-media-title': PurePosixPath(rel).name}
         with self.lock:
             if not self.sock:
@@ -237,7 +238,7 @@ class PlayerSync:
                         *['--mpv-' + k + '=' + v for k, v in options.items()], url]
                 result = subprocess.run(args, capture_output=True, timeout=10)
                 if result.returncode:
-                    raise FlowError('Не удалось открыть IINA.')
+                    raise FlowError(_t('Не удалось открыть IINA.'))
                 deadline = time.monotonic() + 20
                 while time.monotonic() < deadline:
                     try:
@@ -246,7 +247,7 @@ class PlayerSync:
                     except OSError:
                         time.sleep(.1)
                 else:
-                    raise FlowError('IINA открылась, но сохранение позиции не подключилось. Повторите открытие.')
+                    raise FlowError(_t('IINA открылась, но сохранение позиции не подключилось. Повторите открытие.'))
                 # IPC can become ready before IINA has delivered its initial
                 # URL. A live, empty core is not a successful movie opening.
                 deadline = time.monotonic() + 2

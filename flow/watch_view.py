@@ -14,10 +14,11 @@ from .config import config, pretty_bytes
 from .safety import FlowError, join
 from .watch_catalog import file_label
 from .playback_view import PlaybackGraph, presentation
+from .i18n import translate as _t
 
 
 class WatchActions(ModalScreen):
-    BINDINGS = [('escape', 'dismiss', 'Закрыть')]
+    BINDINGS = [('escape', 'dismiss', _t('Закрыть'))]
 
     def __init__(self, browser, entry, *, monitoring=False):
         super().__init__()
@@ -31,24 +32,24 @@ class WatchActions(ModalScreen):
                 yield Static(Text(self.entry['Name'], style='bold'))
                 yield Static(Text(file_label(self.entry, self.entry.get('Info'),
                                         self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
-                yield Static('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.', id='watch-resume-hint', classes='muted')
+                yield Static(_t('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.'), id='watch-resume-hint', classes='muted')
                 with Horizontal(classes='buttons'):
-                    yield Button('В IINA', id='play-iina')
-                    yield Button('В браузере', id='play-web')
+                    yield Button(_t('В IINA'), id='play-iina')
+                    yield Button(_t('В браузере'), id='play-web')
                 with Horizontal(classes='buttons', id='watch-file-actions'):
-                    yield Button('Подготовить без остановок', id='prepare-video')
-                    yield Button('Скачать…', id='download-video', tooltip='Выбрать папку и сохранить файл')
+                    yield Button(_t('Подготовить без остановок'), id='prepare-video')
+                    yield Button(_t('Скачать…'), id='download-video', tooltip=_t('Выбрать папку и сохранить файл'))
                 with Vertical(id='watch-playback'):
-                    yield Static('Подключаем статистику IINA…', id='playback-status')
-                    yield Static('Получение видео', id='playback-rate')
+                    yield Static(_t('Подключаем статистику IINA…'), id='playback-status')
+                    yield Static(_t('Получение видео'), id='playback-rate')
                     yield PlaybackGraph(id='playback-graph')
                     with Grid(id='playback-facts'):
                         yield Static('', id='playback-left')
                         yield Static('', id='playback-right')
                     yield Static('', id='playback-detail', classes='muted')
                     yield Static('', id='playback-note', classes='muted')
-                    yield Static('Запас и данные IINA приблизительные. Чтение из облака усреднено за последние ≈3 с; ноль при полном буфере — нормальная пауза подгрузки. Закрытие окна не останавливает фильм.', classes='muted')
-            yield Button('Закрыть', id='watch-dismiss')
+                    yield Static(_t('Запас и данные IINA приблизительные. Чтение из облака усреднено за последние ≈3 с; ноль при полном буфере — нормальная пауза подгрузки. Закрытие окна не останавливает фильм.'), classes='muted')
+            yield Button(_t('Закрыть'), id='watch-dismiss')
 
     def on_mount(self):
         self.show_monitor(self.monitoring)
@@ -74,7 +75,7 @@ class WatchActions(ModalScreen):
         except Exception:
             if self.is_mounted:
                 self.app.call_from_thread(self.query_one('#playback-status', Static).update,
-                    'Статистика пока недоступна. Само воспроизведение работает независимо от этого окна.')
+                    _t('Статистика пока недоступна. Само воспроизведение работает независимо от этого окна.'))
 
     def show_playback(self, data):
         if not self.is_mounted:
@@ -103,7 +104,7 @@ class WatchActions(ModalScreen):
 
 
 class WatchDownload(ModalScreen):
-    BINDINGS = [('escape', 'dismiss', 'Отмена')]
+    BINDINGS = [('escape', 'dismiss', _t('Отмена'))]
 
     def __init__(self, browser, entry, source, folder, volume):
         super().__init__()
@@ -113,14 +114,14 @@ class WatchDownload(ModalScreen):
     def compose(self):
         from .cloud_download import download_name
         with VerticalScroll(id='dialog'):
-            yield Static('Скачать файл', classes='section')
+            yield Static(_t('Скачать файл'), classes='section')
             yield Static(Text(self.entry['Name'], style='bold'))
             yield Static(Text(file_label(self.entry, self.entry.get('Info'))))
             yield Static(Text(str(Path(self.folder) / download_name(self.entry['Name']))))
-            yield Static('Выбранный файл сохранится без сжатия и изменения качества. Оригинал на Google Drive останется. Прогресс и управление будут в «Очереди».', classes='muted')
+            yield Static(_t('Выбранный файл сохранится без сжатия и изменения качества. Оригинал на Google Drive останется. Прогресс и управление будут в «Очереди».'), classes='muted')
             with Horizontal(classes='buttons'):
-                yield Button('Скачать', id='download-confirm', variant='primary')
-                yield Button('Отмена', id='download-dismiss')
+                yield Button(_t('Скачать'), id='download-confirm', variant='primary')
+                yield Button(_t('Отмена'), id='download-dismiss')
 
     @on(Button.Pressed)
     def pressed(self, event):
@@ -139,13 +140,13 @@ class WatchDownload(ModalScreen):
             self.dismiss()
             self.app.start_worker()
             self.app.show_queue(jid)
-            self.app.notify('Скачивание добавлено в очередь' if created else 'Файл уже в очереди')
+            self.app.notify(_t('Скачивание добавлено в очередь') if created else _t('Файл уже в очереди'))
         except Exception as error:
             self.app.notify(str(error), severity='error')
 
 
 class WatchPreparation(ModalScreen):
-    BINDINGS = [('escape', 'dismiss', 'В фоне')]
+    BINDINGS = [('escape', 'dismiss', _t('В фоне'))]
 
     def __init__(self, browser, entry):
         super().__init__()
@@ -155,14 +156,14 @@ class WatchPreparation(ModalScreen):
     def compose(self):
         with VerticalScroll(id='dialog'):
             yield Static(Text(self.entry['Name'], style='bold'))
-            yield Static('Сначала файл целиком скачивается в служебный кэш на Mac и проверяется. Затем его можно смотреть без зависимости от сети, в выбранном качестве.', classes='muted')
+            yield Static(_t('Сначала файл целиком скачивается в служебный кэш на Mac и проверяется. Затем его можно смотреть без зависимости от сети, в выбранном качестве.'), classes='muted')
             yield ProgressBar(total=100, show_eta=False, id='prepare-progress')
-            yield Static('Начинаем подготовку…', id='prepare-status')
-            yield Static('Кэш ограничен 30 ГБ, старые копии удаляются автоматически. Закрытие этого окна оставляет подготовку в фоне.', classes='muted')
+            yield Static(_t('Начинаем подготовку…'), id='prepare-status')
+            yield Static(_t('Кэш ограничен 30 ГБ, старые копии удаляются автоматически. Закрытие этого окна оставляет подготовку в фоне.'), classes='muted')
             with Horizontal(classes='buttons'):
-                yield Button('В IINA', id='prepared-open', variant='primary', disabled=True)
-                yield Button('Приостановить', id='prepare-toggle')
-                yield Button('В фоне', id='prepare-hide')
+                yield Button(_t('В IINA'), id='prepared-open', variant='primary', disabled=True)
+                yield Button(_t('Приостановить'), id='prepare-toggle')
+                yield Button(_t('В фоне'), id='prepare-hide')
 
     def on_mount(self):
         self.begin()
@@ -181,7 +182,7 @@ class WatchPreparation(ModalScreen):
     def show_error(self, error):
         if self.is_mounted:
             self.query_one('#prepare-status', Static).update(Text(error))
-            self.query_one('#prepare-toggle', Button).label = 'Повторить'
+            self.query_one('#prepare-toggle', Button).label = _t('Повторить')
 
     @work(thread=True, group='prepare-status', exclusive=True)
     def refresh_status(self):
@@ -202,20 +203,20 @@ class WatchPreparation(ModalScreen):
         self.query_one('#prepare-progress', ProgressBar).update(progress=100 * received / max(1, total))
         summary = pretty_bytes(received) + ' / ' + pretty_bytes(total)
         if state == 'ready':
-            summary = 'Готово · проверка пройдена · качество исходного файла сохранено'
+            summary = _t('Готово · проверка пройдена · качество исходного файла сохранено')
         elif state == 'verifying':
-            summary += ' · проверяем контрольную сумму'
+            summary += _t(' · проверяем контрольную сумму')
         elif state == 'preparing':
-            summary += ' · ' + pretty_bytes(data.get('speed', 0)) + '/с'
+            summary += ' · ' + pretty_bytes(data.get('speed', 0)) + _t('/с')
             if data.get('eta') is not None:
-                summary += ' · осталось ≈ ' + remaining_label(data['eta'])
+                summary += _t(' · осталось ≈ ') + remaining_label(data['eta'])
         else:
-            summary += ' · ' + data.get('error', 'Приостановлено. Можно продолжить.')
+            summary += ' · ' + data.get('error', _t('Приостановлено. Можно продолжить.'))
         self.query_one('#prepare-status', Static).update(Text(summary))
         self.query_one('#prepared-open', Button).disabled = state != 'ready'
         button = self.query_one('#prepare-toggle', Button)
         button.disabled = state == 'ready'
-        button.label = 'Приостановить' if state in ('preparing', 'verifying') else 'Продолжить'
+        button.label = _t('Приостановить') if state in ('preparing', 'verifying') else _t('Продолжить')
 
     @on(Button.Pressed)
     def pressed(self, event):
@@ -224,7 +225,7 @@ class WatchPreparation(ModalScreen):
             self.dismiss()
             self.browser.open_video(self.entry['rel'])
         elif event.button.id == 'prepare-toggle':
-            self.begin(cancel=str(event.button.label) == 'Приостановить')
+            self.begin(cancel=str(event.button.label) == _t('Приостановить'))
         else:
             self.dismiss()
 
@@ -244,19 +245,19 @@ class WatchBrowser(Vertical):
 
     def compose(self):
         with Horizontal(classes='buttons'):
-            yield Button('Главная', id='watch-home')
-            yield Button('← Назад', id='watch-up')
-            yield Button('Обновить', id='watch-refresh')
-            yield Input(placeholder='Найти в папке', id='watch-search')
+            yield Button(_t('Главная'), id='watch-home')
+            yield Button(_t('← Назад'), id='watch-up')
+            yield Button(_t('Обновить'), id='watch-refresh')
+            yield Input(placeholder=_t('Найти в папке'), id='watch-search')
         yield DataTable(id='watch-files', cursor_type='row', show_header=False)
         with Horizontal(classes='buttons'):
-            yield Button('Открыть', id='watch-open', variant='primary')
-            yield Button('В IINA', id='watch-iina')
-            yield Button('В браузере', id='watch-web')
-        yield Static('Откройте папку, затем выберите видео.', id='watch-status', classes='muted')
+            yield Button(_t('Открыть'), id='watch-open', variant='primary')
+            yield Button(_t('В IINA'), id='watch-iina')
+            yield Button(_t('В браузере'), id='watch-web')
+        yield Static(_t('Откройте папку, затем выберите видео.'), id='watch-status', classes='muted')
 
     def on_mount(self):
-        self.query_one('#watch-files', DataTable).add_column('Файл', key='file')
+        self.query_one('#watch-files', DataTable).add_column(_t('Файл'), key='file')
         self.set_interval(2, self.refresh_positions)
 
     def activate(self):
@@ -274,14 +275,14 @@ class WatchBrowser(Vertical):
                                  timeout=65, trust_env=False)
         data = response.json()
         if not response.is_success:
-            raise FlowError(data.get('error', 'Не удалось открыть Google Drive'))
+            raise FlowError(data.get('error', _t('Не удалось открыть Google Drive')))
         return data
 
     @work(thread=True, group='watch-folders', exclusive=True)
     def load_folder(self, path='', refresh=False):
         self.generation += 1
         generation = self.generation
-        self.app.call_from_thread(self.query_one('#watch-status', Static).update, 'Открываем папку…')
+        self.app.call_from_thread(self.query_one('#watch-status', Static).update, _t('Открываем папку…'))
         try:
             from .watch import start
             start(open_browser=False)
@@ -303,7 +304,7 @@ class WatchBrowser(Vertical):
         except Exception as error:
             if generation == self.generation and self.is_mounted:
                 self.app.call_from_thread(self.query_one('#watch-status', Static).update,
-                                          Text('Не удалось открыть папку: ' + str(error)))
+                                          Text(_t('Не удалось открыть папку: ') + str(error)))
 
     def show_folder(self, data, generation):
         if generation != self.generation:
@@ -330,16 +331,16 @@ class WatchBrowser(Vertical):
         entries = self.entries if entries is None else entries
         files = [e for e in entries if not e['IsDir']]
         folders = len(entries) - len(files)
-        summary = f'Объектов: {len(entries)} · папок: {folders} · файлов: {len(files)}'
+        summary = _t('Объектов: {} · папок: {} · файлов: {}').format(len(entries), folders, len(files))
         totals = self.totals
         if totals and totals.get('state') == 'ready':
-            summary += f" · вся папка: {'≥ ' if totals.get('unknown') else ''}{pretty_bytes(totals['bytes'])}"
+            summary += _t(' · вся папка: {}{}').format('≥ ' if totals.get('unknown') else '', pretty_bytes(totals['bytes']))
             if totals.get('unknown'):
-                summary += f" · без размера: {totals['unknown']}"
+                summary += _t(' · без размера: {}').format(totals['unknown'])
         elif totals and totals.get('state') == 'error':
-            summary += ' · размер недоступен · «Обновить» для повтора'
+            summary += _t(' · размер недоступен · «Обновить» для повтора')
         else:
-            summary += ' · размер всей папки: считаем…'
+            summary += _t(' · размер всей папки: считаем…')
         return summary
 
     @work(thread=True, group='watch-folder-size', exclusive=True)
@@ -391,7 +392,7 @@ class WatchBrowser(Vertical):
         rebuild = new_folder or self.layout_key != layout
         if rebuild:
             table.clear(columns=True)
-            table.add_column('Файл', key='file', width=max(20, table.size.width - 4))
+            table.add_column(_t('Файл'), key='file', width=max(20, table.size.width - 4))
             self.layout_key = layout
         for index, entry in enumerate(self.shown):
             label = Text(('▱  ' if entry['IsDir'] else '▷  ') + entry['Name'] + '\n')
@@ -410,7 +411,7 @@ class WatchBrowser(Vertical):
             table.scroll_to(0, 0, animate=False, force=True)
         summary = self.folder_summary(self.shown)
         if search:
-            summary = f'Показано {len(self.shown)} из {len(self.entries)} · ' + summary
+            summary = _t('Показано {} из {} · ').format(len(self.shown), len(self.entries)) + summary
         self.query_one('#watch-status', Static).update(summary)
         self.update_buttons()
 
@@ -506,7 +507,7 @@ class WatchBrowser(Vertical):
             else:
                 self.request('/api/open-player', body={'path': rel, 'from_start': from_start})
             self.app.call_from_thread(self.app.notify,
-                                      'Открыто в браузере' if web else 'Открыто в IINA · позиция сохраняется')
+                                      _t('Открыто в браузере') if web else _t('Открыто в IINA · позиция сохраняется'))
         except Exception as error:
             self.app.call_from_thread(self.app.notify, str(error), severity='error')
         finally:
@@ -527,7 +528,7 @@ class WatchBrowser(Vertical):
             return False
         self.opening = True
         self.update_buttons()
-        self.app.notify('Открываем браузер…' if web else 'Открываем IINA. Перед просмотром подготавливается запас видео.', timeout=8)
+        self.app.notify(_t('Открываем браузер…') if web else _t('Открываем IINA. Перед просмотром подготавливается запас видео.'), timeout=8)
         return True
 
     def end_open(self):

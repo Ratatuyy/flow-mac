@@ -8,6 +8,7 @@ from .config import tool
 from .process import json_run
 from .safety import FlowError, destination, remote
 from .storage import listing
+from .i18n import translate as _t
 
 
 def folder_size(path, *, cancel=None):
@@ -18,7 +19,7 @@ def folder_size(path, *, cancel=None):
                          "--timeout", "20s", "--max-duration", "180s"], timeout=185, cancel=cancel)
         if not isinstance(data, dict) or any(not isinstance(data.get(k), int) or data[k] < 0
                                              for k in ("bytes", "count")):
-            raise FlowError("Хранилище не сообщило размер папки")
+            raise FlowError(_t("Хранилище не сообщило размер папки"))
         return {"bytes": data["bytes"], "count": data["count"], "unknown": max(0, data.get("sizeless", 0))}
     files = [f for f in listing(path, recursive=True, cancel=cancel) if not f["IsDir"]]
     return {"bytes": sum(max(0, f.get("Size", -1)) for f in files), "count": len(files),
@@ -39,7 +40,7 @@ class FolderTotals:
             if old and (old["state"] == "loading" or (not refresh and time.monotonic() - old["at"] < ttl)):
                 return dict(old)
             if self.closed.is_set():
-                return {"state": "error", "error": "Служба просмотра завершает работу"}
+                return {"state": "error", "error": _t("Служба просмотра завершает работу")}
             if len(self.values) >= 64 and path not in self.values:
                 victim = next((p for p, v in self.values.items() if v["state"] != "loading"), None)
                 if victim is None:
@@ -62,7 +63,7 @@ class FolderTotals:
                 value = {"state": "ready", **folder_size(path, cancel=self.closed.is_set)}
             except Exception:
                 # Do not expose command output, access URLs or account details in the footer.
-                value = {"state": "error", "error": "Размер недоступен · нажмите «Обновить», чтобы повторить"}
+                value = {"state": "error", "error": _t("Размер недоступен · нажмите «Обновить», чтобы повторить")}
             with self.lock:
                 self.values[path] = {**value, "at": time.monotonic()}
         with self.lock:

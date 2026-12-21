@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import tomllib
+from .i18n import translate as _t
 
 
 class InstallError(Exception):
@@ -22,7 +23,7 @@ class InstallError(Exception):
 def location():
     base = Path.home().resolve() / "Library/Application Support/Flow"
     if Path(os.environ.get("FLOW_HOME", base)) != base:
-        raise InstallError("Для установки используйте основной профиль Flow.")
+        raise InstallError(_t("Для установки используйте основной профиль Flow."))
     return base, Path.home().resolve() / ".local/bin/flow"
 
 
@@ -34,7 +35,7 @@ def current_target(base, launcher):
         ):
             return target
     if launcher.exists() or launcher.is_symlink():
-        raise InstallError("Команда flow занята другой программой. Её файл не изменён.")
+        raise InstallError(_t("Команда flow занята другой программой. Её файл не изменён."))
     return None
 
 
@@ -48,9 +49,9 @@ def idle_queue(base):
         try:
             conn.execute("BEGIN IMMEDIATE")
         except sqlite3.Error:
-            raise InstallError("Очередь занята. Повторите установку позже.") from None
+            raise InstallError(_t("Очередь занята. Повторите установку позже.")) from None
         if conn.execute("SELECT 1 FROM jobs WHERE state NOT IN ('done','cancelled','error','paused') LIMIT 1").fetchone():
-            raise InstallError("Дождитесь завершения очереди или приостановите загрузки. Затем повторите обновление.")
+            raise InstallError(_t("Дождитесь завершения очереди или приостановите загрузки. Затем повторите обновление."))
         yield
 
 
@@ -90,7 +91,7 @@ def activate(target):
                             break
                         time.sleep(.1)
                 else:
-                    raise InstallError("Служба ещё работает. Повторите позже.")
+                    raise InstallError(_t("Служба ещё работает. Повторите позже."))
             services.install_service("worker")
     except BaseException:
         if switched and previous:
@@ -111,13 +112,13 @@ def source_version(source):
             return project["version"]
     except (OSError, KeyError, ValueError, TypeError):
         pass
-    raise InstallError("Выберите папку исходников Flow с pyproject.toml и requirements.lock.")
+    raise InstallError(_t("Выберите папку исходников Flow с pyproject.toml и requirements.lock."))
 
 
 def install(source, *, expected=None, report=lambda message: None):
     version = source_version(source)
     if expected and expected != version:
-        raise InstallError("Версия в исходниках не совпадает с выпуском на GitHub.")
+        raise InstallError(_t("Версия в исходниках не совпадает с выпуском на GitHub."))
     base, launcher = location()
     base.mkdir(parents=True, mode=0o700, exist_ok=True)
     current_target(base, launcher)
@@ -125,7 +126,7 @@ def install(source, *, expected=None, report=lambda message: None):
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise InstallError("Установка Flow уже запущена.") from None
+            raise InstallError(_t("Установка Flow уже запущена.")) from None
         with idle_queue(base):
             pass
         versions = base / "versions"
@@ -142,23 +143,23 @@ def install(source, *, expected=None, report=lambda message: None):
             except (OSError, subprocess.SubprocessError):
                 raise InstallError(failure) from None
         try:
-            report(f"Готовим отдельную установку Flow {version}…")
-            run([sys.executable, "-I", "-m", "venv", str(env)], 90, "Не удалось создать окружение Python.")
-            report("Устанавливаем зависимости Python…")
+            report(_t('Готовим отдельную установку Flow {}…').format(version))
+            run([sys.executable, "-I", "-m", "venv", str(env)], 90, _t("Не удалось создать окружение Python."))
+            report(_t("Устанавливаем зависимости Python…"))
             run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "install",
                  "--no-input", "--constraint", str(source / "requirements.lock"), str(source)], 360,
-                "Не удалось установить зависимости. Проверьте доступ к PyPI и место на Mac.")
-            report("Проверяем сборку и состояние очереди…")
-            run([python, "-I", "-m", "pip", "check"], 30, "Не все зависимости установлены.")
+                _t("Не удалось установить зависимости. Проверьте доступ к PyPI и место на Mac."))
+            report(_t("Проверяем сборку и состояние очереди…"))
+            run([python, "-I", "-m", "pip", "check"], 30, _t("Не все зависимости установлены."))
             run([python, "-I", "-c", "import flow.ui,flow.worker,flow.cli,sys; "
-                 "sys.exit(flow.__version__ != sys.argv[1])", version], 30, "Новая версия не прошла проверку запуска.")
+                 "sys.exit(flow.__version__ != sys.argv[1])", version], 30, _t("Новая версия не прошла проверку запуска."))
             if not target.is_file():
-                raise InstallError("В сборке нет команды flow.")
+                raise InstallError(_t("В сборке нет команды flow."))
             with idle_queue(base):
                 pass
             run([python, "-I", "-c", "from flow.installation import activate; "
                  "from pathlib import Path; import sys; activate(Path(sys.argv[1]))", str(target)], 90,
-                "Не удалось переключить версию. Убедитесь, что очередь свободна, и повторите.")
+                _t("Не удалось переключить версию. Убедитесь, что очередь свободна, и повторите."))
         except BaseException:
             if launcher.resolve() != target:
                 shutil.rmtree(env, ignore_errors=True)

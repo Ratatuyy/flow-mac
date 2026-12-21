@@ -11,6 +11,7 @@ import tempfile
 from . import services
 from .installation import current_target, idle_queue, location
 from .safety import FlowError
+from .i18n import translate as _t
 
 
 def managed_environment(folder):
@@ -24,26 +25,26 @@ def managed_environment(folder):
 def plan(base, launcher):
     current = current_target(base, launcher)
     if not current or base.is_symlink() or (base / "versions").is_symlink():
-        raise FlowError("Установленная копия Flow не найдена. Проверьте путь к команде.")
+        raise FlowError(_t("Установленная копия Flow не найдена. Проверьте путь к команде."))
     folders = [p for p in (base / "versions").glob("*") if managed_environment(p)]
     legacy = base / "venv"
     if managed_environment(legacy):
         folders.append(legacy)
     if current.parent.parent not in folders:
-        raise FlowError("Не удалось подтвердить принадлежность установки Flow. Файлы сохранены.")
+        raise FlowError(_t("Не удалось подтвердить принадлежность установки Flow. Файлы сохранены."))
     agents = {}
     if services.owns_services():
         for name, label in services.LABELS.items():
             path = services.service_file(name)
             if not path.exists() and not path.is_symlink():
                 if services.service_info(name):
-                    raise FlowError("Найдена незнакомая регистрация службы. Удаление отменено.")
+                    raise FlowError(_t("Найдена незнакомая регистрация службы. Удаление отменено."))
                 continue
             if path.is_symlink() or not path.is_file():
-                raise FlowError("Нестандартный файл службы. Удаление отменено.")
+                raise FlowError(_t("Нестандартный файл службы. Удаление отменено."))
             data = plistlib.loads(path.read_bytes())
             if data.get("Label") != label or data.get("WorkingDirectory") != str(base):
-                raise FlowError("Служба не принадлежит этой установке. Удаление отменено.")
+                raise FlowError(_t("Служба не принадлежит этой установке. Удаление отменено."))
             agents[name] = path
     return folders, agents
 
@@ -51,26 +52,26 @@ def plan(base, launcher):
 def uninstall(*, preview=False, confirmed=False):
     base, launcher = location()
     folders, agents = plan(base, launcher)
-    print("В Корзину попадут команда flow, установки Flow и файлы его фоновых служб.")
-    print("Установок:", len(folders), " ·  служб:", len(agents))
-    print("Загрузки, история, настройки и незавершённые файлы останутся на Mac.")
-    print("Homebrew, внешние программы и подключения rclone сохранятся.")
+    print(_t("В Корзину попадут команда flow, установки Flow и файлы его фоновых служб."))
+    print(_t("Установок:"), len(folders), _t(" ·  служб:"), len(agents))
+    print(_t("Загрузки, история, настройки и незавершённые файлы останутся на Mac."))
+    print(_t("Homebrew, внешние программы и подключения rclone сохранятся."))
     if preview:
         for path in [launcher, *agents.values(), *folders]:
             print("  ", path)
         return
-    if not confirmed and (not sys.stdin.isatty() or input("Переместить Flow в Корзину? [y/N] ").lower().strip()
+    if not confirmed and (not sys.stdin.isatty() or input(_t("Переместить Flow в Корзину? [y/N] ")).lower().strip()
                           not in {"y", "yes", "д", "да"}):
-        print("Удаление отменено.")
+        print(_t("Удаление отменено."))
         return
     trash = Path.home() / ".Trash"
     if trash.is_symlink():
-        raise FlowError("Проверьте доступ к Корзине macOS.")
+        raise FlowError(_t("Проверьте доступ к Корзине macOS."))
     trash.mkdir(mode=0o700, exist_ok=True)
     with (base / "install.lock").open("a") as lock, idle_queue(base):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if plan(base, launcher) != (folders, agents):
-            raise FlowError("Состав установки изменился. Повторите проверку.")
+            raise FlowError(_t("Состав установки изменился. Повторите проверку."))
         target = Path(tempfile.mkdtemp(prefix="Flow-", dir=trash))
         moved = []
         restart = []
@@ -82,7 +83,7 @@ def uninstall(*, preview=False, confirmed=False):
             for path in [*folders, *agents.values(), launcher]:
                 dest = target / path.name
                 if os.path.lexists(dest):
-                    raise FlowError("Конфликт имён при удалении Flow.")
+                    raise FlowError(_t("Конфликт имён при удалении Flow."))
                 path.rename(dest)
                 moved.append((dest, path))
         except BaseException:
@@ -92,4 +93,4 @@ def uninstall(*, preview=False, confirmed=False):
                 if name in ("worker", "watch"):
                     services.install_service(name)
             raise
-    print("Flow перемещён в Корзину. Данные профиля сохранены.")
+    print(_t("Flow перемещён в Корзину. Данные профиля сохранены."))

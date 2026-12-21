@@ -10,6 +10,7 @@ import time
 
 from .safety import FlowError
 from .process import terminate
+from .i18n import translate as _t
 
 
 class BufferedCloudStream:
@@ -60,7 +61,7 @@ class BufferedCloudStream:
                             if self._resume(selector, produced):
                                 last = time.monotonic()
                                 continue
-                            raise FlowError("Облачный поток долго не отвечает. Повторите открытие видео.")
+                            raise FlowError(_t("Облачный поток долго не отвечает. Повторите открытие видео."))
                         continue
                     block = os.read(self.process.stdout.fileno(), min(self.CHUNK - len(pending), self.count - produced))
                     if not block:
@@ -68,7 +69,7 @@ class BufferedCloudStream:
                         if self._resume(selector, produced):
                             last = time.monotonic()
                             continue
-                        raise FlowError(self.errors() or "Облачный поток прерван. Повторите открытие видео.")
+                        raise FlowError(self.errors() or _t("Облачный поток прерван. Повторите открытие видео."))
                     last = time.monotonic()
                     produced += len(block)
                     pending.extend(block)
@@ -167,7 +168,7 @@ class ParallelCloudStream:
         for _attempt in range(3):
             with self.lock:
                 if self.stop.is_set():
-                    raise FlowError("Просмотр завершён")
+                    raise FlowError(_t("Просмотр завершён"))
                 process = subprocess.Popen(
                     self.command(offset, length),
                     stdout=subprocess.PIPE,
@@ -195,13 +196,13 @@ class ParallelCloudStream:
                     self.processes.discard(process)
                 process.stdout.close()
                 process.stderr.close()
-        raise FlowError(detail or "Не удалось получить полный фрагмент из облака")
+        raise FlowError(detail or _t("Не удалось получить полный фрагмент из облака"))
 
     def _result(self, future):
         while True:
             if self.stop.is_set() or (self.cancelled and self.cancelled()):
                 self.cancel()
-                raise FlowError('Просмотр завершён')
+                raise FlowError(_t('Просмотр завершён'))
             try:
                 return future.result(timeout=.2)
             except TimeoutError:

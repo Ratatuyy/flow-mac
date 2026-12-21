@@ -1,0 +1,64 @@
+# Flow 1.15.0 · User guide
+
+## Get started
+
+Open **Quick setup** from Help or Settings. A check mark means a tool is ready. Select a missing tool to include it in the installation. A solid dot marks your choices. Install uses Homebrew and shows the current tool. After a manual installation, check again.
+
+Direct downloads and copying work with the basic install. Use yt-dlp for video sites, Deno for YouTube, FFmpeg and ffprobe for audio, video and metadata, rclone for Google Drive, IINA for playback and transmission-cli for torrents. Skip tools you do not need.
+
+Pick a folder on your Mac or a connected drive. The free space indicator is independent of the destination. Google Drive is optional. Confirm the summary on the last page. To change language later, save your preferences and use the language button in Settings. The interface reopens.
+
+## Download a video or file
+
+Open **Add**. Paste a supported website URL or a direct file link. Change the destination if needed. Select **Start download** and check **Queue**. The default is the original without extra compression. A website may provide separate video and audio tracks, which Flow can combine locally.
+
+Press **F5** before starting for **Size and details**. Duration, resolution, audio and size depend on the source. The best quality option asks for the best available stream. A different container, audio track or quality setting can change the size. An estimate has a ≈ mark. A ≥ total includes only the known sizes.
+
+For playlists, check the selected destination first. Review existing matches and select missing entries. Refresh the list after a change of folder. Make sure the checked episodes are the ones you want.
+
+## Choose where files go
+
+Choose a local folder in Finder for your Mac, USB drive, SSD or connected network share. If the drive disappears, reconnect the same device before resuming. A transfer may need more than the final file size for temporary video and audio tracks.
+
+Choose **File / folder** to copy local files. Leave Move off to keep the source. Moving requires confirmation. Flow verifies the result before it removes a source. If a transfer fails, check the destination and keep the working files for the retry.
+
+## Connect Google Drive
+
+1. Install rclone in Quick setup. On the Google Drive step select an existing connection and choose **Check and select**.
+2. For a new account use **Sign in with Google…** and approve access only on the Google page in your browser. rclone saves a new read/write connection on the Mac even if you leave setup later.
+3. Flow checks that it can list the root folder. **Next** keeps your previous destination. **Save to My Drive** makes the cloud the default. Finish the wizard to save the settings.
+4. For a first write test, copy a small file you own to a new folder, then check the file in Drive. If access has expired, reconnect the account. Keep credentials and rclone configuration private.
+
+To download from Drive, select Google Drive as the source in Add, choose the file or folder and set a local destination. For an upload, select a local source or URL and choose a Drive folder as the destination. In sequential mode Flow stages a video, sends it, verifies it and clears eligible temporary files before starting the next item. Check both free disk space and the temporary storage limit for large videos.
+
+## Prepare smaller versions
+
+Choose the versions for this download and check where each should be saved. Keep the original selected if you want it as well. A smaller file can help when the network cannot keep up with playback. Encoding uses CPU and disk space. Its size and remaining time are estimates. Flow can group the versions in a folder named after the film.
+
+## Torrents
+
+Use only content you have permission to download and a network that allows P2P. Choose a .torrent or magnet link. Magnets need metadata from peers before you can choose files. Review the selection before starting. Flow uses the current network on the Mac. It does not enforce a particular VPN or route.
+
+Transmission limits upload to 1 KB/s while downloading. Some upload is possible. Flow checks that the torrent has stopped before sending files to Drive. After restarting Flow, check the queue and resume paused torrents yourself.
+
+## Queue and history
+
+Select a row to see details, the speed chart and any error. Pause holds the item until you act. Resume requests a start as soon as a slot is available. The Queue button restores sequential scheduling. Closing the interface can leave background jobs running.
+
+The active row describes the current stage. The summary tracks the destination as uploads begin. Remaining time depends on measured speed and known file sizes. An unknown estimate can appear later. Look in History for previous transfers.
+
+## Watch from Drive
+
+Open a folder in **Watch** and select a video. IINA plays the selected version. Browser support depends on the codec. Try compatibility mode up to 1080p if needed. For slow connections, prepare the file in advance and wait for it to finish before watching. This uses storage on your Mac.
+
+Flow saves playback position when available. Open the same file to resume. The local browser address includes a private access key. Keep it to yourself. To stop the local player service, run `flow watch --stop`.
+
+## Troubleshoot and update
+
+For a stalled job open Details and check free space, the network, disk access and the status of your Google account. Press F1 to search the help cards. A diagnostic report is available with `flow doctor --share`. Review it before sharing. Keep private links, logs, account information and cookies out of reports.
+
+Finish or pause active jobs before updating. Open Settings → Updates or run `flow update` to check and `flow update --yes` to install. Restart the interface after installation. You can stop or start the background queue with `flow service stop` and `flow service start`.
+
+## Remove Flow
+
+Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Run `flow uninstall --dry-run` to review the plan. Run `flow uninstall` to confirm moving the installed versions and launcher to Trash. Downloads, settings, history, temporary data, rclone connections and third-party apps remain on your Mac.

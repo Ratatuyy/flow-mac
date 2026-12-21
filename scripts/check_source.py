@@ -2,6 +2,7 @@
 
 import ast
 import re
+import runpy
 import subprocess
 import tempfile
 import tomllib
@@ -16,7 +17,7 @@ if (root / ".git").exists():
     )
     if tracked_ignored:
         raise SystemExit("Tracked files match privacy exclusions. Inspect git ls-files -ci --exclude-from=.gitignore")
-for name in ("README.md", "AGENTS.md", "ИНСТРУКЦИЯ.md", "THIRD_PARTY_NOTICES.md"):
+for name in ("README.md", "README.en.md", "AGENTS.md", "ИНСТРУКЦИЯ.md", "THIRD_PARTY_NOTICES.md"):
     for href in re.findall(r"\]\(([^)]+)\)", (root / name).read_text()):
         if not href.startswith(("https://", "http://", "#")):
             assert (root / href.split("#")[0]).is_file(), f"Broken link in {name}: {href}"
@@ -30,14 +31,17 @@ runtime = next(
     and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
 )
 assert runtime == version, "Runtime and package versions differ"
-for name in ("README.md", "flow/help.md", "ИНСТРУКЦИЯ.md"):
+for name in ("README.md", "README.en.md", "flow/help-en.md", "flow/help.md", "ИНСТРУКЦИЯ.md"):
     assert version in (root / name).read_text().splitlines()[0], f"Stale version in {name}"
 assert f"## {version} —" in (root / "CHANGELOG.md").read_text(), "Missing release changelog"
-html = (root / "flow/watch.html").read_text()
-scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S | re.I)
-scripts += [(root / "flow/watch.js").read_text()]
-player = (root / "flow/player.html").read_text()
-scripts += re.findall(r"<script\b[^>]*>(.*?)</script>", player, re.S | re.I)
+asset = runpy.run_path(str(root / "flow/web_language.py"))["asset"]
+scripts = []
+for language in ("ru", "en"):
+    for name in ("watch.html", "player.html"):
+        html = asset(name, language).decode()
+        assert f'lang="{language}"' in html, name
+        scripts.extend(re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S | re.I))
+    scripts.append(asset("watch.js", language).decode())
 assert scripts, "No browser script found"
 with tempfile.TemporaryDirectory(prefix="flow-js-check-") as directory:
     for index, script in enumerate(scripts):

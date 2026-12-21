@@ -8,14 +8,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .config import tool
+from .i18n import translate as _t
 
 PACKAGES = {
-    "yt-dlp": ("Видео с сайтов", ("yt-dlp",)),
-    "deno": ("Поддержка YouTube", ("deno",)),
-    "ffmpeg": ("Звук и обработка видео", ("ffmpeg", "ffprobe")),
-    "rclone": ("Google Диск", ("rclone",)),
-    "iina": ("Просмотр видео", ()),
-    "transmission-cli": ("Торренты", ("transmission-daemon",)),
+    "yt-dlp": (_t("Видео с сайтов"), ("yt-dlp",)),
+    "deno": (_t("Поддержка YouTube"), ("deno",)),
+    "ffmpeg": (_t("Звук и обработка видео"), ("ffmpeg", "ffprobe")),
+    "rclone": (_t("Google Диск"), ("rclone",)),
+    "iina": (_t("Просмотр видео"), ()),
+    "transmission-cli": (_t("Торренты"), ("transmission-daemon",)),
 }
 BREW_SITE = "https://brew.sh/"
 BREW_RELEASE = "https://github.com/Homebrew/brew/releases/latest"
@@ -60,7 +61,7 @@ def check_tools():
 def install_tools(selected, progress):
     """Never run a shell, start a service, or install a package supplied by a form."""
     if not selected or set(selected) - PACKAGES.keys():
-        raise ValueError("Выберите программы из списка")
+        raise ValueError(_t("Выберите программы из списка"))
     brew = tool("brew")
     failed = []
     for package in PACKAGES:

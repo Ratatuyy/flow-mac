@@ -1,10 +1,10 @@
 """Searchable task cards, with the short and complete guides one click away."""
-from pathlib import Path
 
 from rich.text import Text
 from textual import on
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Collapsible, Input, Markdown, Static
+from .i18n import translate as _t, help_path
 
 
 def words(value):
@@ -16,7 +16,7 @@ def words(value):
 
 
 def topics():
-    source = Path(__file__).with_name("help-basic.md").read_text()
+    source = help_path("help-basic").read_text()
     for block in source.split("\n## ")[1:]:
         title, path, answer = block.strip().split("\n", 2)
         yield title, path, answer
@@ -25,25 +25,25 @@ def topics():
 class HelpView(Vertical):
     def compose(self):
         with Horizontal(id="help-nav"):
-            yield Button("Быстрая настройка", id="help-setup", classes="text-action")
-            yield Button("Кратко / подробно…", id="help-more", classes="text-action")
-            yield Button("← К вопросам", id="help-home", classes="text-action")
+            yield Button(_t("Быстрая настройка"), id="help-setup", classes="text-action")
+            yield Button(_t("Кратко / подробно…"), id="help-more", classes="text-action")
+            yield Button(_t("← К вопросам"), id="help-home", classes="text-action")
         with Horizontal(id="help-levels"):
-            yield Button("Если лень читать", id="help-brief", classes="text-action")
-            yield Button("Хочу знать всё", id="help-detailed", classes="text-action")
-        yield Input(placeholder="Найти ответ  ·  размер, флешка, IINA, пауза…", id="help-search")
+            yield Button(_t("Если лень читать"), id="help-brief", classes="text-action")
+            yield Button(_t("Хочу знать всё"), id="help-detailed", classes="text-action")
+        yield Input(placeholder=_t("Найти ответ  ·  размер, флешка, IINA, пауза…"), id="help-search")
         with VerticalScroll(id="help-scroll"):
             with Vertical(id="help-questions"):
-                yield Static("Как работает Flow", id="help-heading", classes="section")
-                yield Static("①  Файл или ссылка    →    ②  Папка    →    ③  Начать загрузку", id="help-map")
-                yield Static("Следите за прогрессом в «Очереди». Сжатие по умолчанию выключено.", id="help-hint")
+                yield Static(_t("Как работает Flow"), id="help-heading", classes="section")
+                yield Static(_t("①  Файл или ссылка    →    ②  Папка    →    ③  Начать загрузку"), id="help-map")
+                yield Static(_t("Следите за прогрессом в «Очереди». Сжатие по умолчанию выключено."), id="help-hint")
                 self.index = []
                 for i, (title, path, answer) in enumerate(topics()):
                     self.index.append(words(" ".join((title, path, answer))))
                     with Collapsible(title=title, id=f"faq-{i}"):
                         yield Static(Text(path), classes="help-route")
                         yield Static(Text(answer))
-                yield Static("Попробуйте одно слово, например «диск», или откройте подробную инструкцию.", id="help-empty")
+                yield Static(_t("Попробуйте одно слово, например «диск», или откройте подробную инструкцию."), id="help-empty")
             yield Markdown(id="help-content")
 
     def on_mount(self):
@@ -62,8 +62,8 @@ class HelpView(Vertical):
             self.query_one("#help-search", Input).value = ""
             self.filter_topics()
         else:
-            source = "help-brief.md" if page == "brief" else "help.md"
-            content.update(Path(__file__).with_name(source).read_text())
+            source = "help-brief" if page == "brief" else "help"
+            content.update(help_path(source).read_text())
         self.query_one("#help-scroll", VerticalScroll).scroll_home(animate=False)
 
     @on(Input.Changed, "#help-search")

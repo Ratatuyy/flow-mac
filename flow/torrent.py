@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from .config import config
 from .safety import FlowError
+from .i18n import translate as _t
 
 
 class Transmission:
@@ -24,17 +25,17 @@ class Transmission:
                     trust_env=False,
                 )
             except httpx.HTTPError:
-                raise FlowError("Transmission Flow недоступен.") from None
+                raise FlowError(_t("Transmission Flow недоступен.")) from None
             if r.status_code == 409:
                 self.session = r.headers.get("X-Transmission-Session-Id", "")
                 continue
             if r.status_code != 200:
-                raise FlowError(f"Transmission: ошибка связи {r.status_code}")
+                raise FlowError(_t('Transmission: ошибка связи {}').format(r.status_code))
             data = r.json()
             if data.get("result") != "success":
                 raise FlowError("Transmission: " + str(data.get("result")))
             return data.get("arguments", {})
-        raise FlowError("Transmission отклонил идентификатор сеанса")
+        raise FlowError(_t("Transmission отклонил идентификатор сеанса"))
 
     def ensure(self):
         try:
@@ -51,7 +52,7 @@ class Transmission:
                 except FlowError:
                     continue
             else:
-                raise FlowError("Transmission не запустился") from None
+                raise FlowError(_t("Transmission не запустился")) from None
         return self.prefer_transport(session)
 
     def prefer_transport(self, session):
@@ -78,7 +79,7 @@ class Transmission:
         r = self.call("torrent-add", args)
         t = r.get("torrent-added") or r.get("torrent-duplicate")
         if not t:
-            raise FlowError("Не удалось добавить торрент")
+            raise FlowError(_t("Не удалось добавить торрент"))
         tid = t["hashString"]
         created = bool(r.get("torrent-added"))
         if not created:
@@ -113,7 +114,7 @@ class Transmission:
             },
         )
         if not r.get("torrents"):
-            raise FlowError("Торрент отсутствует в отдельной службе Flow")
+            raise FlowError(_t("Торрент отсутствует в отдельной службе Flow"))
         return r["torrents"][0]
 
     def select(self, tid, indices):
@@ -121,7 +122,7 @@ class Transmission:
         all_ids = set(range(len(info.get("files", []))))
         chosen = set(map(int, indices))
         if not chosen or not chosen <= all_ids:
-            raise FlowError("Неверный номер файла торрента")
+            raise FlowError(_t("Неверный номер файла торрента"))
         self.call(
             "torrent-set", {"ids": [tid], "files-wanted": sorted(chosen), "files-unwanted": sorted(all_ids - chosen)}
         )
@@ -151,7 +152,7 @@ class Transmission:
         if (any(session.get(key) != value for key, value in session_limits.items())
                 or len(torrents) != 1
                 or any(torrents[0].get(key) != value for key, value in torrent_limits.items())):
-            raise FlowError("Transmission не подтвердил настройки скорости. Торрент не запущен.")
+            raise FlowError(_t("Transmission не подтвердил настройки скорости. Торрент не запущен."))
         self.call("torrent-start", {"ids": [tid]})
 
     def pause(self, tid):
@@ -178,13 +179,13 @@ def inspect(source, *, cancel=None):
         try:
             for _ in range(120):
                 if cancel and cancel():
-                    raise Interrupted("Подготовка отменена")
+                    raise Interrupted(_t("Подготовка отменена"))
                 time.sleep(0.5)
                 info = tr.info(tid)
                 if info.get("metadataPercentComplete", 0) >= 1:
                     break
             else:
-                raise FlowError("Метаданные magnet пока недоступны. Проверьте соединение и повторите анализ.")
+                raise FlowError(_t("Метаданные magnet пока недоступны. Проверьте соединение и повторите анализ."))
         finally:
             if owned_preview:
                 tr.pause(tid)

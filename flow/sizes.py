@@ -2,6 +2,7 @@
 
 import math
 from .config import pretty_bytes
+from .i18n import translate as _t
 
 
 def positive(value):
@@ -51,9 +52,9 @@ def resolution_label(dimensions):
 
 def size_label(info):
     if not info:
-        return "Уточняется…"
+        return _t("Уточняется…")
     if not info.get("bytes") and not info.get("known"):
-        return "Не сообщён"
+        return _t("Не сообщён")
     return ("≈ " if info.get("approximate") else "") + pretty_bytes(info["bytes"])
 
 
@@ -61,9 +62,9 @@ def total_label(items):
     known = [i["_size"] for i in items if i.get("_size", {}).get("bytes") or i.get("_size", {}).get("known")]
     unknown = len(items) - len(known)
     if not known:
-        return "уточняется" if any("_size" not in i for i in items) else "размер не сообщён"
+        return _t("уточняется") if any("_size" not in i for i in items) else _t("размер не сообщён")
     prefix = "≥ " if unknown else ("≈ " if any(i.get("approximate") for i in known) else "")
-    return prefix + pretty_bytes(sum(i["bytes"] for i in known)) + (f" · ещё {unknown} без размера" if unknown else "")
+    return prefix + pretty_bytes(sum(i["bytes"] for i in known)) + (_t(' · ещё {} без размера').format(unknown) if unknown else "")
 
 
 def byte_progress(job):
@@ -72,4 +73,4 @@ def byte_progress(job):
         return pretty_bytes(done) + " / " + ("≈ " if job.get("bytes_approx") else "") + pretty_bytes(total)
     if done:
         return pretty_bytes(done) + " / ?"
-    return "Размер не сообщён" if "_size" in job.get("meta", {}) else "Размер уточняется"
+    return _t("Размер не сообщён") if "_size" in job.get("meta", {}) else _t("Размер уточняется")

@@ -9,6 +9,7 @@ from .db import Database
 from .process import json_run, cookie_options
 from .safety import FlowError, filename, join, url, remote
 from .storage import listing
+from .i18n import translate as _t
 
 DIRECT_EXT = {
     ".mp4",
@@ -92,14 +93,14 @@ def output_name(meta, options):
         return filename(f"{ep['series']} - S{ep['season']:02}E{ep['episode']:02}")
     template = options.get("naming", "{title} [{id}]")
     allowed = {
-        "title": meta.get("title", "Видео"),
+        "title": meta.get("title", _t("Видео")),
         "id": meta.get("id", ""),
         "playlist": meta.get("playlist_title", ""),
     }
     try:
         return filename(template.format_map(allowed))
     except (KeyError, ValueError, AttributeError):
-        raise FlowError("Шаблон имени поддерживает только {title}, {id}, {playlist}") from None
+        raise FlowError(_t("Шаблон имени поддерживает только {title}, {id}, {playlist}")) from None
 
 
 def season_folder_number(name):
@@ -166,12 +167,12 @@ def planned_destinations(items, base, options, *, cancel=None):
             exact = [f for f in matches if join(parent, f["Name"]) == target]
             candidates = exact or matches
             if len(candidates) > 1:
-                raise FlowError("Найдено несколько папок одного сезона. Выберите нужную папку явно.")
+                raise FlowError(_t("Найдено несколько папок одного сезона. Выберите нужную папку явно."))
             if candidates:
                 target = join(parent, candidates[0]["Name"])
         elif options.get('movie_folders') and remote(base):
             from .movie_folders import grouped_target
-            proposed = grouped_target(join(base, filename(item.get('title', 'Видео')) + '.mkv'), options, item)
+            proposed = grouped_target(join(base, filename(item.get('title', _t('Видео'))) + '.mkv'), options, item)
             target = proposed.rsplit('/', 1)[0]
         targets.append(target)
     return targets
@@ -221,7 +222,7 @@ def analyze(source: str, *, cancel=None):
             )
             items.append(e)
         if not items:
-            raise FlowError("Источник не вернул доступных видео")
+            raise FlowError(_t("Источник не вернул доступных видео"))
         result = {
             "kind": kind,
             "title": data.get("title") or source,
@@ -239,7 +240,7 @@ def analyze(source: str, *, cancel=None):
         return {"kind": kind, "title": p.name, "items": [upload_item(p)]}
     return {
         "kind": kind,
-        "title": "Торрент",
+        "title": _t("Торрент"),
         "items": [
             {
                 "id": source,
@@ -325,14 +326,14 @@ def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
         if cancel and cancel():
             from .safety import Interrupted
 
-            raise Interrupted("Подготовка отменена")
+            raise Interrupted(_t("Подготовка отменена"))
         exact = []
         probable = []
         for f in files:
             if cancel and cancel():
                 from .safety import Interrupted
 
-                raise Interrupted("Подготовка отменена")
+                raise Interrupted(_t("Подготовка отменена"))
             target = join(dest, f["Path"])
             known = index.get(current_location(target))
             # Prepared viewing copies are not additional original-source matches.

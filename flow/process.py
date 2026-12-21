@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 from .safety import FlowError, Interrupted, redacted
+from .i18n import translate as _t
 
 
 class ToolTimeout(FlowError, TimeoutError):
@@ -19,7 +20,7 @@ def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
         try:
             p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            raise ToolTimeout(f"Источник или хранилище не ответили за {timeout} с. Попробуйте ещё раз.") from None
+            raise ToolTimeout(_t('Источник или хранилище не ответили за {} с. Попробуйте ещё раз.').format(timeout)) from None
         output, error, code = p.stdout, p.stderr, p.returncode
     else:
         p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -27,9 +28,9 @@ def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
         try:
             while True:
                 if cancel():
-                    raise Interrupted("Подготовка отменена")
+                    raise Interrupted(_t("Подготовка отменена"))
                 if time.monotonic() - started > timeout:
-                    raise ToolTimeout(f"Источник или хранилище не ответили за {timeout} с. Попробуйте ещё раз.")
+                    raise ToolTimeout(_t('Источник или хранилище не ответили за {} с. Попробуйте ещё раз.').format(timeout))
                 try:
                     output, error = p.communicate(timeout=0.2)
                     break
@@ -41,7 +42,7 @@ def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
             p.stdout.close()
             p.stderr.close()
     if check and code:
-        raise FlowError(redacted(error or output or "Инструмент завершился с ошибкой"))
+        raise FlowError(redacted(error or output or _t("Инструмент завершился с ошибкой")))
     return output
 
 
@@ -49,7 +50,7 @@ def json_run(args, timeout=120, cancel=None):
     try:
         return json.loads(run(args, timeout, cancel=cancel))
     except json.JSONDecodeError:
-        raise FlowError("Инструмент вернул неполный ответ") from None
+        raise FlowError(_t("Инструмент вернул неполный ответ")) from None
 
 
 def terminate(p):
@@ -99,7 +100,7 @@ def monitored(args, guard, progress=None, timeout=86400):
         while True:
             guard()
             if time.monotonic() - start > timeout:
-                raise FlowError("Превышено время ожидания инструмента")
+                raise FlowError(_t("Превышено время ожидания инструмента"))
             try:
                 line = lines.get(timeout=0.4)
             except queue.Empty:
@@ -136,7 +137,7 @@ def cookie_options(path=""):
 
     p = Path(path).expanduser()
     if not p.is_file():
-        raise FlowError("Выбранный файл cookies отсутствует")
+        raise FlowError(_t("Выбранный файл cookies отсутствует"))
     folder = HOME / "credentials"
     folder.mkdir(mode=0o700, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix="cookies-", suffix=".txt", dir=folder)

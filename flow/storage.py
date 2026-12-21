@@ -7,6 +7,7 @@ from pathlib import Path
 from .config import tool
 from .process import json_run, run, monitored
 from .safety import FlowError, destination, hashes, remote, require_volume, synced
+from .i18n import translate as _t
 
 
 class VerificationError(FlowError):
@@ -21,7 +22,7 @@ def publish_exclusive_copy(partial, target, guard, identity=None, *, expected=No
     try:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        raise FlowError("Файл назначения появился во время передачи; он не перезаписан") from None
+        raise FlowError(_t("Файл назначения появился во время передачи; он не перезаписан")) from None
     owned = os.fstat(fd)
     try:
         copied, started = 0, time.monotonic()
@@ -49,7 +50,7 @@ def publish_exclusive_copy(partial, target, guard, identity=None, *, expected=No
         current = target.lstat()
         if ((current.st_dev, current.st_ino, current.st_size) != (owned.st_dev, owned.st_ino, size)
                 or hashes(target, guard=guard, algorithms=expected, progress=verify_progress) != expected):
-            raise VerificationError("Проверка записи на внешний диск не пройдена. Исходные данные сохранены.")
+            raise VerificationError(_t("Проверка записи на внешний диск не пройдена. Исходные данные сохранены."))
     except BaseException:
         try:
             current = target.lstat()
@@ -93,7 +94,7 @@ def listing(path: str, recursive=False, *, cancel=None) -> list[dict]:
         if cancel and cancel():
             from .safety import Interrupted
 
-            raise Interrupted("Подготовка отменена")
+            raise Interrupted(_t("Подготовка отменена"))
         if f.is_symlink():
             continue
         try:
@@ -136,7 +137,7 @@ def stat_file(path: str) -> dict | None:
     if not p.exists():
         return None
     if p.is_symlink():
-        raise FlowError("Символические ссылки не используются как целевые файлы")
+        raise FlowError(_t("Символические ссылки не используются как целевые файлы"))
     return {"Size": p.stat().st_size, "IsDir": p.is_dir(), "Hashes": {} if p.is_dir() else hashes(p)}
 
 
@@ -153,12 +154,12 @@ def verify(path: Path, dest: str, known_hashes=None) -> dict:
     expected = known_hashes or hashes(path)
     actual = stat_file(dest)
     if not actual or actual["IsDir"] or actual["Size"] != path.stat().st_size:
-        raise VerificationError("Проверка передачи: размер или наличие файла не подтверждены; оригинал сохранён")
+        raise VerificationError(_t("Проверка передачи: размер или наличие файла не подтверждены; оригинал сохранён"))
     common = [n for n in ("sha256", "sha1", "md5") if expected.get(n) and actual.get("Hashes", {}).get(n)]
     if common:
         n = common[0]
         if expected[n].lower() != actual["Hashes"][n].lower():
-            raise VerificationError("Контрольные суммы различаются; оригинал сохранён")
+            raise VerificationError(_t("Контрольные суммы различаются; оригинал сохранён"))
     elif remote(dest):
         # A provider without hashes must support a bytewise read-back before any cleanup.
         import subprocess, hashlib
@@ -169,9 +170,9 @@ def verify(path: Path, dest: str, known_hashes=None) -> dict:
             h.update(chunk)
         p.stdout.close()
         if p.wait() != 0 or h.hexdigest() != expected["sha256"]:
-            raise FlowError("Побайтовая проверка облачного файла не пройдена")
+            raise FlowError(_t("Побайтовая проверка облачного файла не пройдена"))
     else:
-        raise FlowError("Не удалось проверить контрольную сумму")
+        raise FlowError(_t("Не удалось проверить контрольную сумму"))
     return expected
 
 
@@ -199,7 +200,7 @@ def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None
         folder = HOME / "transfer-locks"
         folder.mkdir(mode=0o700, exist_ok=True)
         key = hashlib.sha256(dest.encode()).hexdigest()
-        with Lock(folder / key, "Другой файл уже отправляется в это назначение; выберите другое имя или дождитесь завершения"):
+        with Lock(folder / key, _t("Другой файл уже отправляется в это назначение; выберите другое имя или дождитесь завершения")):
             return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify)
     return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify, on_local_step=on_local_step)
 
@@ -213,7 +214,7 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
     existing = stat_file(dest)
     if existing:
         if existing.get("IsDir"):
-            raise FlowError("Вместо файла назначения существует папка")
+            raise FlowError(_t("Вместо файла назначения существует папка"))
         try:
             if on_verify:
                 on_verify()
@@ -223,7 +224,7 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
                 forget(session_key(path, dest, expected))
             return expected
         except VerificationError:
-            raise FlowError("В назначении уже есть другой файл. Измените имя; перезапись запрещена.") from None
+            raise FlowError(_t("В назначении уже есть другой файл. Измените имя; перезапись запрещена.")) from None
     if remote(dest):
         from .drive_upload import remote_config, upload, forget
         settings = remote_config(dest) if not rate else None
@@ -272,14 +273,14 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
             "." + target.name + ".flow-" + hashlib.sha256(str(path).encode()).hexdigest()[:12] + ".part"
         )
         if partial.is_symlink():
-            raise FlowError("Небезопасный временный файл назначения")
+            raise FlowError(_t("Небезопасный временный файл назначения"))
         cloned = clone_local(path, partial)
         offset = path.stat().st_size if cloned else 0
         if on_local_step:
             on_local_step("copying")
         if partial.exists() and not cloned:
             if not partial.is_file():
-                raise FlowError("Небезопасный временный файл назначения")
+                raise FlowError(_t("Небезопасный временный файл назначения"))
             if partial.stat().st_size <= path.stat().st_size:
                 with path.open("rb") as src, partial.open("rb") as prior:
                     while block := prior.read(1024**2):
@@ -307,7 +308,7 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
             if on_local_step:
                 on_local_step("checking_partial")
             if hashes(partial, guard=guard) != expected:
-                raise FlowError("Проверка локального временного файла не пройдена")
+                raise FlowError(_t("Проверка локального временного файла не пройдена"))
         def final_copy():
             if on_local_step:
                 on_local_step("final_copy")
@@ -339,7 +340,7 @@ def publish_local(partial, target, guard, identity=None, *, expected=None, progr
         if rename_exclusive(os.fsencode(partial), os.fsencode(target), 4) != 0:
             code = ctypes.get_errno()
             if code == errno.EEXIST:
-                raise FlowError("Файл назначения появился во время передачи; он не перезаписан")
+                raise FlowError(_t("Файл назначения появился во время передачи; он не перезаписан"))
             if code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
                 if on_copy:
                     on_copy()
@@ -352,15 +353,15 @@ def publish_local(partial, target, guard, identity=None, *, expected=None, progr
         try:
             os.link(partial, target)
         except FileExistsError:
-            raise FlowError('Файл назначения появился во время передачи; он не перезаписан') from None
+            raise FlowError(_t('Файл назначения появился во время передачи; он не перезаписан')) from None
         partial.unlink()
     return False
 
 
 def remove_original(path: Path, expected: dict, original_stat: tuple):
     if synced(path) or path.is_symlink():
-        raise FlowError("Автоматическое удаление из синхронизируемой папки запрещено; локальный оригинал сохранён")
+        raise FlowError(_t("Автоматическое удаление из синхронизируемой папки запрещено; локальный оригинал сохранён"))
     s = path.stat()
     if (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) != original_stat or hashes(path) != expected:
-        raise FlowError("Оригинал изменился во время передачи и сохранён")
+        raise FlowError(_t("Оригинал изменился во время передачи и сохранён"))
     path.unlink()

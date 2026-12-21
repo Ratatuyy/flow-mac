@@ -17,6 +17,7 @@ import httpx
 from . import __version__
 from .db import Database
 from .installation import InstallError, current_target, idle_queue, install, location
+from .i18n import translate as _t
 
 REPO = "Ratatuyy/flow-mac"
 ORIGIN = "https://github.com/" + REPO + ".git"
@@ -36,19 +37,19 @@ def api(path):
         response.raise_for_status()
         return response.json()
     except (OSError, ValueError, httpx.HTTPError, subprocess.SubprocessError):
-        raise InstallError("Нет доступа к релизам. Проверьте интернет и вход в GitHub через gh auth login.") from None
+        raise InstallError(_t("Нет доступа к релизам. Проверьте интернет и вход в GitHub через gh auth login.")) from None
 
 
 def version_tuple(tag):
     if not isinstance(tag, str) or not re.fullmatch(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", tag):
-        raise InstallError("Неверный номер выпуска на GitHub.")
+        raise InstallError(_t("Неверный номер выпуска на GitHub."))
     return tuple(int(v) for v in tag[1:].split("."))
 
 
 def latest():
     release = api("releases/latest")
     if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
-        raise InstallError("Стабильный выпуск пока недоступен.")
+        raise InstallError(_t("Стабильный выпуск пока недоступен."))
     tag = release.get("tag_name")
     return tag if version_tuple(tag) > version_tuple("v" + __version__) else ""
 
@@ -78,7 +79,7 @@ def checkout(tag, folder):
     commit = api("commits/" + tag)
     sha = commit.get("sha") if isinstance(commit, dict) else ""
     if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
-        raise InstallError("Не удалось сверить коммит релиза.")
+        raise InstallError(_t("Не удалось сверить коммит релиза."))
     git = ["git", "-c", "core.hooksPath=/dev/null"]
     if shutil.which("gh"):
         git += ["-c", "credential.https://github.com.helper=",
@@ -90,25 +91,25 @@ def checkout(tag, folder):
                        timeout=90, **options)
         actual = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], timeout=10, **options)
     except (OSError, subprocess.SubprocessError):
-        raise InstallError("Не удалось получить выпуск. Проверьте Git и доступ к репозиторию.") from None
+        raise InstallError(_t("Не удалось получить выпуск. Проверьте Git и доступ к репозиторию.")) from None
     if actual.stdout.strip() != sha:
-        raise InstallError("Коммит не совпал с GitHub. Установка отменена.")
+        raise InstallError(_t("Коммит не совпал с GitHub. Установка отменена."))
 
 
 def apply_release(tag, report=print):
     if not installed():
-        raise InstallError("Откройте установленный Flow через ~/.local/bin/flow.")
+        raise InstallError(_t("Откройте установленный Flow через ~/.local/bin/flow."))
     version_tuple(tag)
     try:
         with idle_queue(location()[0]):
             pass
-        report("Проверяем выпуск на GitHub…")
+        report(_t("Проверяем выпуск на GitHub…"))
         if latest() != tag:
-            raise InstallError("Список выпусков изменился. Проверьте обновления заново.")
+            raise InstallError(_t("Список выпусков изменился. Проверьте обновления заново."))
         with tempfile.TemporaryDirectory(prefix="flow-release-") as directory:
             folder = Path(directory) / "source"
-            report("Получаем исходники выпуска " + tag + "…")
+            report(_t("Получаем исходники выпуска ") + tag + "…")
             checkout(tag, folder)
             return install(folder, expected=tag[1:], report=report)
     except (OSError, sqlite3.Error):
-        raise InstallError("Нет доступа к папке Flow или очереди. Проверьте свободное место и повторите.") from None
+        raise InstallError(_t("Нет доступа к папке Flow или очереди. Проверьте свободное место и повторите.")) from None

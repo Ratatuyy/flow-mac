@@ -11,13 +11,14 @@ from pathlib import Path
 from .config import tool
 from .process import json_run, monitored
 from .safety import FlowError, Lock, WaitSpace, filename
+from .i18n import translate as _t
 
 PROFILES = {
-    'original': ('Оригинал · все дорожки', 0, 0, 0),
-    'high': ('Лучшее сжатое · исходное разрешение, до 4K', 3840, 2160, 20_000_000),
+    'original': (_t('Оригинал · все дорожки'), 0, 0, 0),
+    'high': (_t('Лучшее сжатое · исходное разрешение, до 4K'), 3840, 2160, 20_000_000),
     'qhd': ('2K · 1440p', 2560, 1440, 9_000_000),
     'fhd': ('Full HD · 1080p', 1920, 1080, 4_500_000),
-    'small': ('Экономное · 720p', 1280, 720, 1_500_000),
+    'small': (_t('Экономное · 720p'), 1280, 720, 1_500_000),
 }
 DEFAULT_PROFILES = ('original',)
 VIDEO_SUFFIXES = {'.mkv', '.mp4', '.mov', '.webm', '.m4v', '.avi', '.ts', '.mts', '.m2ts'}
@@ -29,25 +30,25 @@ def selection(options):
     if plan is None:
         return None
     if not isinstance(plan, dict) or set(plan) - set(PROFILES):
-        raise FlowError('Неизвестная версия видео')
+        raise FlowError(_t('Неизвестная версия видео'))
     result = {}
     for key, targets in plan.items():
         if not isinstance(targets, list) or set(targets) - {'destination', 'local'}:
-            raise FlowError('Неизвестное место хранения версии')
+            raise FlowError(_t('Неизвестное место хранения версии'))
         if targets:
             result[key] = list(dict.fromkeys(targets))
     if not result:
-        raise FlowError('Выберите хотя бы одну версию и место хранения')
+        raise FlowError(_t('Выберите хотя бы одну версию и место хранения'))
     if any('local' in targets for targets in result.values()):
         folder = options.get('variants_local_dir', '')
         if not folder or ':' in folder or not Path(folder).expanduser().is_absolute():
-            raise FlowError('Выберите локальную папку для сохраняемых версий')
+            raise FlowError(_t('Выберите локальную папку для сохраняемых версий'))
     if options.get('delete_original') and 'destination' not in result.get('original', []):
-        raise FlowError('Для удаления исходника выберите оригинал в назначение')
+        raise FlowError(_t('Для удаления исходника выберите оригинал в назначение'))
     if options.get('audio_only'):
-        raise FlowError('Версии просмотра доступны для видео. Отключите «Только аудио» или версии.')
+        raise FlowError(_t('Версии просмотра доступны для видео. Отключите «Только аудио» или версии.'))
     if options.get('mode') == 'stream':
-        raise FlowError('Для подготовки версий выберите последовательный или параллельный режим вместо потока')
+        raise FlowError(_t('Для подготовки версий выберите последовательный или параллельный режим вместо потока'))
     return result
 
 
@@ -70,7 +71,7 @@ def geometry(stream, key):
 def settings(info, key, language=''):
     stream = video_stream(info)
     if not stream:
-        raise FlowError('В файле нет видеодорожки')
+        raise FlowError(_t('В файле нет видеодорожки'))
     w, h = geometry(stream, key)
     fps = stream.get('avg_frame_rate') or stream.get('r_frame_rate') or '24/1'
     try:
@@ -83,7 +84,7 @@ def settings(info, key, language=''):
     hdr = stream.get('color_transfer') in ('smpte2084', 'arib-std-b67')
     dv = next((s for s in stream.get('side_data_list', []) if s.get('side_data_type') == 'DOVI configuration record'), {})
     if dv and dv.get('dv_bl_signal_compatibility_id') not in (1, 2, 4, 6):
-        raise FlowError('Этот Dolby Vision не имеет совместимой базовой HDR-дорожки. Оригинал сохранён; преобразование требует отдельной обработки цвета.')
+        raise FlowError(_t('Этот Dolby Vision не имеет совместимой базовой HDR-дорожки. Оригинал сохранён; преобразование требует отдельной обработки цвета.'))
     audios = [s for s in info['streams'] if s.get('codec_type') == 'audio']
     chosen = audios if language == 'all' else []
     if language != 'all':
@@ -150,17 +151,17 @@ def validate_copy(path, source_info, key, language=""):
         duration = float(info['format']['duration'])
         original = float(source_info['format']['duration'])
     except (KeyError, TypeError, ValueError):
-        raise FlowError('Не удалось проверить длительность подготовленной версии') from None
+        raise FlowError(_t('Не удалось проверить длительность подготовленной версии')) from None
     if (not stream or duration <= 0 or abs(duration - original) > max(3, original * .001)
             or (stream.get('width'), stream.get('height')) != (expected['width'], expected['height'])
             or stream.get('codec_name') != 'hevc'
             or len([s for s in info['streams'] if s.get('codec_type') == 'audio']) != len(expected['audio'])):
-        raise FlowError('Подготовленная версия не прошла проверку видео, звука или длительности; исходник сохранён')
+        raise FlowError(_t('Подготовленная версия не прошла проверку видео, звука или длительности; исходник сохранён'))
     if expected['hdr'] and (stream.get('color_primaries') != video_stream(source_info).get('color_primaries')
                             or stream.get('color_space') != video_stream(source_info).get('color_space')
                             or stream.get('color_transfer') != video_stream(source_info).get('color_transfer')
                             or '10' not in stream.get('pix_fmt', '')):
-        raise FlowError('HDR подготовленной версии не прошёл проверку; исходник сохранён')
+        raise FlowError(_t('HDR подготовленной версии не прошёл проверку; исходник сохранён'))
     return info
 
 
@@ -170,7 +171,7 @@ def encode(path, folder, info, key, guard, progress, reserve, language=''):
     stamp = {'source': fingerprint(path), 'profile': key, 'language': language, 'schema': 1}
     token = hashlib.sha256((str(path.resolve()) + key + language).encode()).hexdigest()[:24]
     output, receipt = folder / f'{token}.mp4', folder / f'{token}.json'
-    with Lock(folder / f'{token}.lock', 'Эта версия уже подготавливается'):
+    with Lock(folder / f'{token}.lock', _t('Эта версия уже подготавливается')):
         if output.exists() and receipt.exists():
             try:
                 data = json.loads(receipt.read_text())
@@ -182,15 +183,15 @@ def encode(path, folder, info, key, guard, progress, reserve, language=''):
         partial = folder / f'{token}.partial.mp4'
         duration = float(info.get('format', {}).get('duration') or 0)
         if not math.isfinite(duration) or duration <= 0:
-            raise FlowError('Для подготовки версии нужна известная длительность видео')
+            raise FlowError(_t('Для подготовки версии нужна известная длительность видео'))
         s = settings(info, key, language)
         estimate = int(duration * (s['bitrate'] * 1.2 + len(s['audio']) * 256_000) / 8)
         if shutil.disk_usage(folder).free < reserve + estimate:
-            raise WaitSpace('Для выбранной версии не хватает места с учётом резерва. Исходник сохранён; освободите место или выберите внешний диск.')
+            raise WaitSpace(_t('Для выбранной версии не хватает места с учётом резерва. Исходник сохранён; освободите место или выберите внешний диск.'))
         def checked_guard():
             guard()
             if shutil.disk_usage(folder).free < reserve:
-                raise WaitSpace('Подготовка остановлена у резерва свободного места; исходник сохранён')
+                raise WaitSpace(_t('Подготовка остановлена у резерва свободного места; исходник сохранён'))
         from fractions import Fraction
         try:
             stream = video_stream(info)
@@ -218,7 +219,7 @@ def encode(path, folder, info, key, guard, progress, reserve, language=''):
             monitored(command(path, partial, info, key, language), checked_guard, line, timeout=7 * 86400)
             checked_guard()
             if fingerprint(path) != stamp['source']:
-                raise FlowError('Исходник изменился во время подготовки; версия не опубликована')
+                raise FlowError(_t('Исходник изменился во время подготовки; версия не опубликована'))
             validate_copy(partial, info, key, language)
             partial.replace(output)
             data = {'stamp': stamp, 'output': fingerprint(output)}

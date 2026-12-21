@@ -20,6 +20,7 @@ from .safety import FlowError, Interrupted, transfer_file, url
 from .sizes import positive, resolution_label
 from .variants import VIDEO_SUFFIXES, video_stream
 from .watch_catalog import cached, clock
+from .i18n import translate as _t
 
 
 def http_info(source, cancel):
@@ -48,7 +49,7 @@ def http_info(source, cancel):
 def local_info(path, cancel):
     path = Path(path).expanduser().absolute()
     if path.is_symlink() or not path.exists():
-        raise FlowError("Выберите существующую папку или файл без символической ссылки.")
+        raise FlowError(_t("Выберите существующую папку или файл без символической ссылки."))
     if path.is_dir():
         size = count = 0
 
@@ -57,18 +58,18 @@ def local_info(path, cancel):
 
         for base, dirs, names in os.walk(path, onerror=fail):
             if cancel():
-                raise Interrupted("Отменено")
+                raise Interrupted(_t("Отменено"))
             dirs[:] = [d for d in dirs if not (Path(base) / d).is_symlink()]
             for name in names:
                 if cancel():
-                    raise Interrupted("Отменено")
+                    raise Interrupted(_t("Отменено"))
                 file = Path(base) / name
                 if transfer_file(file):
                     size += file.stat().st_size
                     count += 1
         return {"bytes": size, "known": True, "count": count}
     if not transfer_file(path):
-        raise FlowError("Выберите обычный файл.")
+        raise FlowError(_t("Выберите обычный файл."))
     result = {"bytes": path.stat().st_size, "known": True}
     if path.suffix.lower() in VIDEO_SUFFIXES | {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav"}:
         try:
@@ -80,7 +81,7 @@ def local_info(path, cancel):
                           height=stream.get("height"), codec=stream.get("codec_name"),
                           audio=sum(s.get("codec_type") == "audio" for s in info.get("streams", [])))
         except (RuntimeError, ValueError, OSError, FlowError):
-            result["note"] = "Не удалось прочитать дорожки. Проверьте FFmpeg в быстрой настройке."
+            result["note"] = _t("Не удалось прочитать дорожки. Проверьте FFmpeg в быстрой настройке.")
     return result
 
 
@@ -89,7 +90,7 @@ def cloud_info(source, entry, cancel):
         return folder_size(source, cancel=cancel)
     size = entry.get("Size")
     if not isinstance(size, int) or size < 0:
-        return {"note": "Диск не сообщил размер. Для документа Google может потребоваться экспорт."}
+        return {"note": _t("Диск не сообщил размер. Для документа Google может потребоваться экспорт.")}
     return {**cached(source, size), "bytes": size, "known": True}
 
 
@@ -97,19 +98,19 @@ def attributes(name, info):
     unknown = info.get("unknown", 0)
     lines = []
     if "count" in info:
-        lines.append(f"Файлов    {info['count']} · включая вложенные папки")
+        lines.append(_t('Файлов    {} · включая вложенные папки').format(info['count']))
         if unknown:
-            lines.append(f"Без размера    {unknown}")
+            lines.append(_t('Без размера    {}').format(unknown))
     elif suffix := Path(name).suffix.lstrip(".").upper():
-        lines.append("Формат    " + suffix)
+        lines.append(_t("Формат    ") + suffix)
     if duration := positive(info.get("duration")):
-        lines.append("Время     " + (clock(duration) if duration >= 60 else f"{duration} с"))
+        lines.append(_t("Время     ") + (clock(duration) if duration >= 60 else _t('{} с').format(duration)))
     if info.get("width") and info.get("height"):
-        lines.append("Видео     " + resolution_label((info["width"], info["height"])))
+        lines.append(_t("Видео     ") + resolution_label((info["width"], info["height"])))
     if info.get("codec"):
-        lines.append("Кодек     " + info["codec"].upper())
+        lines.append(_t("Кодек     ") + info["codec"].upper())
     if "audio" in info:
-        lines.append(f"Звуковых дорожек    {info['audio']}")
+        lines.append(_t('Звуковых дорожек    {}').format(info['audio']))
     if info.get("note"):
         lines.append(info["note"])
     return lines
@@ -118,12 +119,12 @@ def attributes(name, info):
 def describe(name, info):
     size = info.get("bytes")
     measured = size is not None and (size > 0 or info.get("known") or "count" in info)
-    value = ("≥ " if info.get("unknown") else "") + pretty_bytes(size) if measured else "Не сообщён источником"
-    return "\n".join(["Размер    " + value, *attributes(name, info)])
+    value = ("≥ " if info.get("unknown") else "") + pretty_bytes(size) if measured else _t("Не сообщён источником")
+    return "\n".join([_t("Размер    ") + value, *attributes(name, info)])
 
 
 class FilePreview(ModalScreen):
-    BINDINGS = [("escape", "close", "Закрыть")]
+    BINDINGS = [("escape", "close", _t("Закрыть"))]
 
     def __init__(self, source, entry):
         super().__init__()
@@ -133,12 +134,12 @@ class FilePreview(ModalScreen):
 
     def compose(self):
         with Vertical(id="preview-panel"):
-            yield Static("Сведения об источнике", classes="section")
+            yield Static(_t("Сведения об источнике"), classes="section")
             with VerticalScroll():
                 yield Static(Text(self.title_text), id="preview-title")
-                yield Static("Считаем размер…", id="preview-info")
-                yield Static("Указан исходный размер, без сжатых копий. Очередь не изменится.", classes="muted")
-            yield Button("Закрыть", id="preview-close", variant="primary")
+                yield Static(_t("Считаем размер…"), id="preview-info")
+                yield Static(_t("Указан исходный размер, без сжатых копий. Очередь не изменится."), classes="muted")
+            yield Button(_t("Закрыть"), id="preview-close", variant="primary")
 
     def on_mount(self):
         self.call_after_refresh(self.measure)
@@ -150,7 +151,7 @@ class FilePreview(ModalScreen):
             info = cloud_info(self.source, self.entry, cancel)
             label = describe(self.title_text, info)
         except Exception:
-            label = "Не удалось получить сведения. Проверьте доступ к Google Диску."
+            label = _t("Не удалось получить сведения. Проверьте доступ к Google Диску.")
         if not self.cancelled.is_set() and self.is_mounted:
             self.app.call_from_thread(self.show_info, label)
 

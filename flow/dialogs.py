@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 
 from .safety import FlowError, volume_identity
+from .i18n import translate as _t
 
 
 FOLDER_SCRIPT = """
@@ -11,7 +12,7 @@ on run argv
     activate
     try
         set startFolder to POSIX file (item 1 of argv) as alias
-        set pickedFolder to choose folder with prompt "Куда сохранять загрузки Flow?" default location startFolder
+        set pickedFolder to choose folder with prompt "FLOW_PROMPT" default location startFolder
         return POSIX path of pickedFolder
     on error messageText number errorNumber
         if errorNumber is -128 then return ""
@@ -29,29 +30,28 @@ def choose_folder(initial: str, *, source=False) -> str | None:
         [
             "/usr/bin/osascript",
             "-e",
-            FOLDER_SCRIPT.replace("Куда сохранять загрузки Flow?", "Какую папку отправить через Flow?")
-            if source
-            else FOLDER_SCRIPT,
+            FOLDER_SCRIPT.replace("FLOW_PROMPT", _t("Какую папку отправить через Flow?") if source
+                                  else _t("Куда сохранять загрузки Flow?")),
             str(start),
         ],
         capture_output=True,
         text=True,
     )
     if result.returncode:
-        raise FlowError("Не удалось открыть выбор папки macOS. Попробуйте ещё раз или введите путь вручную.")
+        raise FlowError(_t("Не удалось открыть выбор папки macOS. Попробуйте ещё раз или введите путь вручную."))
     # Удаляем только перевод строки osascript, сохраняя пробелы в именах папок.
     path = result.stdout.removesuffix("\n")
     if not path:
         return None
     folder = Path(path)
     if not folder.is_absolute() or not folder.is_dir():
-        raise FlowError("Выбранная папка недоступна. Проверьте подключение накопителя.")
+        raise FlowError(_t("Выбранная папка недоступна. Проверьте подключение накопителя."))
     volume_identity(str(folder))
     return str(folder)
 
 
 def choose_file(*, torrent=False, initial=None) -> str | None:
-    prompt = "Выберите .torrent-файл для загрузки" if torrent else "Выберите файл для передачи через Flow"
+    prompt = _t("Выберите .torrent-файл для загрузки") if torrent else _t("Выберите файл для передачи через Flow")
     script = """on run argv
 activate
 try
@@ -67,12 +67,12 @@ end try
 end run"""
     result = subprocess.run(["/usr/bin/osascript", "-e", script, prompt], capture_output=True, text=True)
     if result.returncode:
-        raise FlowError("Не удалось открыть выбор файла macOS. Можно вставить полный путь в поле источника.")
+        raise FlowError(_t("Не удалось открыть выбор файла macOS. Можно вставить полный путь в поле источника."))
     path = result.stdout.removesuffix("\n")
     if not path:
         return None
     if not Path(path).is_file():
-        raise FlowError("Выбранный файл недоступен")
+        raise FlowError(_t("Выбранный файл недоступен"))
     if torrent and Path(path).suffix.lower() != ".torrent":
-        raise FlowError("Для этого действия выберите файл с расширением .torrent")
+        raise FlowError(_t("Для этого действия выберите файл с расширением .torrent"))
     return path

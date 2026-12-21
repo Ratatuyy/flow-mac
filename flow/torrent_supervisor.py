@@ -13,6 +13,7 @@ from threading import Lock
 
 from .config import HOME
 from .safety import FlowError, Lock as FileLock
+from .i18n import translate as _t
 
 
 _lock = Lock()
@@ -46,7 +47,7 @@ def poll_daemon_request(db):
     try:
         install_service("torrent")
     except (FlowError, OSError) as error:
-        logging.warning("Не удалось запустить торрент-клиент: %s", error)
+        logging.warning(_t("Не удалось запустить торрент-клиент: %s"), error)
 
 
 @contextmanager
@@ -70,7 +71,7 @@ def start_daemon(args, log_path):
     global _supervisor
     with _lock:
         if not _owner_active:
-            raise FlowError("Сначала запустите торрент через очередь Flow.")
+            raise FlowError(_t("Сначала запустите торрент через очередь Flow."))
         if _supervisor is not None and _supervisor.poll() is None:
             return
         if _supervisor is not None:
@@ -107,5 +108,5 @@ def supervise(args, owner_fd):
 
 
 if __name__ == "__main__":
-    with FileLock(HOME / "torrent-supervisor.lock", "Предыдущий торрент-демон ещё останавливается."):
+    with FileLock(HOME / "torrent-supervisor.lock", _t("Предыдущий торрент-демон ещё останавливается.")):
         supervise(sys.argv[1:], sys.stdin.fileno())

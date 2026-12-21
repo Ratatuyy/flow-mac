@@ -6,6 +6,7 @@ import unicodedata
 
 from .safety import FlowError, join
 from .storage import listing
+from .i18n import translate as _t
 
 
 def item_id(path):
@@ -36,8 +37,8 @@ def finder_root(remote):
                 continue
     if len(candidates) != 1:
         raise FlowError(
-            "Не удалось однозначно сопоставить Google Drive в Finder с выбранным подключением. "
-            "Проверьте, что Google Drive для компьютера запущен, или выберите «Облачный список папок»."
+            _t("Не удалось однозначно сопоставить Google Drive в Finder с выбранным подключением. "
+            "Проверьте, что Google Drive для компьютера запущен, или выберите «Облачный список папок».")
         )
     return candidates[0]
 
@@ -49,7 +50,7 @@ def cloud_choice(remote, root, selected):
 def verified_choice(remote, root, selected, *, directory):
     base, path = Path(root).resolve(), Path(selected).resolve()
     if not path.is_relative_to(base) or not (path.is_dir() if directory else path.is_file()):
-        raise FlowError("Выберите файл или папку внутри открытого Google Drive.")
+        raise FlowError(_t("Выберите файл или папку внутри открытого Google Drive."))
     parts = path.relative_to(base).parts
     target = remote.split(":", 1)[0] + ":"
     if not parts:
@@ -63,10 +64,10 @@ def verified_choice(remote, root, selected, *, directory):
             and unicodedata.normalize("NFC", item["Name"]) == unicodedata.normalize("NFC", component)
         ]
         if len(matches) != 1:
-            raise FlowError("Имя на Google Диске неоднозначно или элемент ещё не синхронизирован.")
+            raise FlowError(_t("Имя на Google Диске неоднозначно или элемент ещё не синхронизирован."))
         actual = matches[0]
         target = join(target, actual["Name"])
     identity = item_id(path)
     if not identity or actual.get("ID") != identity:
-        raise FlowError("Не удалось подтвердить выбранный элемент Google Диска. Используйте облачный список.")
+        raise FlowError(_t("Не удалось подтвердить выбранный элемент Google Диска. Используйте облачный список."))
     return target, actual

@@ -8,6 +8,7 @@ import time
 
 from .process import terminate
 from .safety import FlowError
+from .i18n import translate as _t
 
 
 class RemuxStream:
@@ -41,12 +42,12 @@ class RemuxStream:
                     while not self.stop.is_set():
                         if not selector.select(.2):
                             if time.monotonic() - last > 75:
-                                raise FlowError('Облако долго не отвечает. Повторите просмотр.')
+                                raise FlowError(_t('Облако долго не отвечает. Повторите просмотр.'))
                             continue
                         data = os.read(p.stdout.fileno(), 256 * 1024)
                         if not data:
                             if p.wait(timeout=5):
-                                raise FlowError('Не удалось упаковать оригинал для браузера. Откройте его в IINA.')
+                                raise FlowError(_t('Не удалось упаковать оригинал для браузера. Откройте его в IINA.'))
                             if pending:
                                 yield bytes(pending)
                             return

@@ -10,10 +10,11 @@ from textual.widgets import Button, Label, ListItem, ListView, Static
 from .config import pretty_bytes
 from .safety import join
 from .storage import listing
+from .i18n import translate as _t
 
 
 class CloudSourcePicker(ModalScreen):
-    BINDINGS = [('escape', 'dismiss', 'Отмена')]
+    BINDINGS = [('escape', 'dismiss', _t('Отмена'))]
 
     def __init__(self, root):
         super().__init__()
@@ -22,15 +23,15 @@ class CloudSourcePicker(ModalScreen):
 
     def compose(self):
         with Vertical(id='large-dialog'):
-            yield Static('Что скачать с Google Диска?', classes='section')
+            yield Static(_t('Что скачать с Google Диска?'), classes='section')
             yield Static('', id='cloud-path')
             yield Static('', id='cloud-list-status', classes='muted')
             yield ListView(id='directories')
             with Horizontal(classes='buttons'):
-                yield Button('← Назад', id='cloud-up')
-                yield Button('Выбрать эту папку', id='cloud-select-folder', variant='primary')
-                yield Button('Повторить', id='cloud-retry')
-                yield Button('Отмена', id='cloud-dismiss')
+                yield Button(_t('← Назад'), id='cloud-up')
+                yield Button(_t('Выбрать эту папку'), id='cloud-select-folder', variant='primary')
+                yield Button(_t('Повторить'), id='cloud-retry')
+                yield Button(_t('Отмена'), id='cloud-dismiss')
 
     def on_mount(self):
         self.navigate(self.path)
@@ -39,8 +40,8 @@ class CloudSourcePicker(ModalScreen):
         self.path = path
         self.entries = []
         relative = path.split(':', 1)[1]
-        self.query_one('#cloud-path', Static).update(Text(f'Мой диск / {relative}' if relative else 'Мой диск'))
-        self.query_one('#cloud-list-status', Static).update('Загружаем список…')
+        self.query_one('#cloud-path', Static).update(Text(_t('Мой диск / {}').format(relative) if relative else _t('Мой диск')))
+        self.query_one('#cloud-list-status', Static).update(_t('Загружаем список…'))
         self.query_one('#directories', ListView).clear()
         self.query_one('#cloud-up', Button).disabled = path == self.root
         self.query_one('#cloud-select-folder', Button).disabled = True
@@ -60,7 +61,7 @@ class CloudSourcePicker(ModalScreen):
             return
         self.entries = rows
         self.query_one('#cloud-list-status', Static).update(Text(error or (
-            'Откройте папку или выберите файл.' if rows else 'Папка пуста.'
+            _t('Откройте папку или выберите файл.') if rows else _t('Папка пуста.')
         )))
         self.query_one('#cloud-select-folder', Button).disabled = bool(error) or path == self.root
         view = self.query_one('#directories', ListView)

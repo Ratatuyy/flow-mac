@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 from statistics import median
 from .sizes import positive
 from .safety import remote
+from .i18n import translate as _t
 
 
 def job_complete(job):
@@ -208,9 +209,9 @@ def local_target(jobs):
     mounts = {PurePosixPath(j["dest"]).parts[2] if j["dest"].startswith("/Volumes/") and
               len(PurePosixPath(j["dest"]).parts) >= 3 else "" for j in jobs}
     if len(mounts) != 1:
-        return "Разные диски"
+        return _t("Разные диски")
     name = mounts.pop()
-    return (name[:15] + "…" if len(name) > 16 else name) or "На MacBook"
+    return (name[:15] + "…" if len(name) > 16 else name) or _t("На MacBook")
 
 
 def group_totals(jobs, events, now=None):
@@ -271,31 +272,31 @@ def group_totals(jobs, events, now=None):
     average = received / elapsed if received and elapsed is not None and elapsed > 0 else None
     fraction = min(received / total, 0.999 if ready < len(jobs) else 1) if total and not unknown else None
     eta = remaining_time(jobs, events, now) if not unknown else None
-    scope = "До Диска" if cloud_total else "Осталось"
+    scope = _t("До Диска") if cloud_total else _t("Осталось")
     if eta is None and not unknown and not destination_started and downloaded < total:
         download_rate = forecast_rate(jobs, events, "downloading", now)
         blocked = any(j["state"] in ("paused", "error", "waiting_network", "waiting_disk", "waiting_space")
                       for j in jobs if not job_complete(j))
         if download_rate and not blocked:
-            eta, scope = (total - downloaded) / download_rate, "Скачать"
+            eta, scope = (total - downloaded) / download_rate, _t("Скачать")
     if eta is None and any(j.get('kind') == 'variant' for j in jobs):
         uploads = [j for j in jobs if j['state'] == 'uploading']
         if len(uploads) == 1 and transfer_eta(uploads[0], now) is not None:
             # Future encoding cannot be forecast from network speed. Name the
             # current transfer explicitly, rather than presenting it as total ETA.
-            eta, scope = transfer_eta(uploads[0], now), 'Отправка'
+            eta, scope = transfer_eta(uploads[0], now), _t('Отправка')
     if ready == len(jobs) and not unknown:
         fraction, eta = 1, 0
     cloud_only = all(remote(j["dest"]) for j in jobs)
-    target = "В облако" if cloud_only else "В назначение"
+    target = _t("В облако") if cloud_only else _t("В назначение")
     if not any(remote(j["dest"]) for j in jobs):
         target = local_target(jobs)
     if cloud_only and all(j["dest"].split(":", 1)[0].startswith("gdrive") for j in jobs):
-        target = "Google Диск"
+        target = _t("Google Диск")
     if any(j["meta"].get("variants_total_bytes") or j.get("kind") == "variant" for j in jobs):
-        target = "Версии видео"
+        target = _t("Версии видео")
     if not destination_started and not all(writes_directly(j) for j in jobs):
-        target = "Временно на Mac" if not cloud_only else "На MacBook"
+        target = _t("Временно на Mac") if not cloud_only else _t("На MacBook")
     return dict(received=received, total=total, unknown=unknown, ready=ready, count=len(jobs),
                 approximate=bool(approximate and ready < len(jobs)), average=average, fraction=fraction,
                 eta=eta, elapsed=elapsed, eta_scope=scope, target=target,

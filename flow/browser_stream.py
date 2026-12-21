@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 from .config import GIB, HOME, config, tool
 from .process import terminate
 from .safety import FlowError, redacted
+from .i18n import translate as _t
 
 SEGMENT = 6
 BATCH = 8
@@ -51,13 +52,13 @@ def probe(url):
             timeout=45,
         )
     except subprocess.TimeoutExpired:
-        raise FlowError("Не удалось вовремя подготовить видео. Повторите открытие или используйте IINA.") from None
+        raise FlowError(_t("Не удалось вовремя подготовить видео. Повторите открытие или используйте IINA.")) from None
     if result.returncode:
-        raise FlowError("Не удалось прочитать формат видео. Повторите открытие или используйте IINA.")
+        raise FlowError(_t("Не удалось прочитать формат видео. Повторите открытие или используйте IINA."))
     data = json.loads(result.stdout)
     duration = float(data.get("format", {}).get("duration", 0))
     if not math.isfinite(duration) or not 0 < duration < 7 * 86400:
-        raise FlowError("У видео не определена длительность. Откройте оригинал в IINA.")
+        raise FlowError(_t("У видео не определена длительность. Откройте оригинал в IINA."))
     video = next((s for s in data.get("streams", []) if s["codec_type"] == "video"), None)
     if not video:
         return {"duration": duration, "audio_only": True}
@@ -118,7 +119,7 @@ class BrowserSession:
     def batch(self, number):
         with self.lock:
             if self.closed.is_set():
-                raise FlowError("Просмотр завершён. Откройте видео заново.")
+                raise FlowError(_t("Просмотр завершён. Откройте видео заново."))
             existing = self.jobs.get(number)
             if existing and existing.done() and existing.exception():
                 self.jobs.pop(number)
@@ -288,7 +289,7 @@ class BrowserSession:
 
     def segment(self, index):
         if not 0 <= index < self.count:
-            raise FlowError("Неверный номер фрагмента")
+            raise FlowError(_t("Неверный номер фрагмента"))
         self.touched = time.monotonic()
         batch = index // BATCH
         future = self.batch(batch)
@@ -299,13 +300,13 @@ class BrowserSession:
         deadline = time.monotonic() + 105
         while not path.is_file():
             if self.closed.wait(0.1):
-                raise FlowError("Просмотр завершён")
+                raise FlowError(_t("Просмотр завершён"))
             if future.done():
                 future.result()
                 if not path.is_file():
-                    raise FlowError("Фрагмент не создан. Откройте видео заново или используйте IINA.")
+                    raise FlowError(_t("Фрагмент не создан. Откройте видео заново или используйте IINA."))
             if time.monotonic() > deadline:
-                raise FlowError("Облако долго отвечает. Повторите открытие видео.")
+                raise FlowError(_t("Облако долго отвечает. Повторите открытие видео."))
         return path.read_bytes()
 
     def ready_seconds(self, position):
@@ -345,7 +346,7 @@ class BrowserSession:
 class BrowserStreams:
     def __init__(self):
         if ROOT.is_symlink():
-            raise FlowError("Небезопасная папка кэша просмотра")
+            raise FlowError(_t("Небезопасная папка кэша просмотра"))
         ROOT.mkdir(mode=0o700, exist_ok=True)
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="flow-browser")
         self.sessions = {}
@@ -383,7 +384,7 @@ class BrowserStreams:
         with self.lock:
             session = self.sessions.get(identifier)
         if not session or session.closed.is_set():
-            raise FlowError("Сеанс просмотра завершён. Откройте видео заново.")
+            raise FlowError(_t("Сеанс просмотра завершён. Откройте видео заново."))
         session.touched = time.monotonic()
         return session
 

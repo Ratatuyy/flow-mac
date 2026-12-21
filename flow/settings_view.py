@@ -10,59 +10,60 @@ from textual.widgets import Button, Input, Select, Static, Switch
 from .appearance import LAYOUTS, PALETTES
 from .config import GIB, config
 from .update_view import UpdatePanel
+from .i18n import translate as _t, SWITCH
 
 
 GROUPS = {
-    "look": ("Оформление", "Выберите тему и примерьте её на любой вкладке.", (
-        ("watch_show_progress", "Показывать время просмотра"),
-        ("watch_table_background", "Подложка списка в «Смотреть»"),
+    "look": (_t("Оформление"), _t("Выберите тему и примерьте её на любой вкладке."), (
+        ("watch_show_progress", _t("Показывать время просмотра")),
+        ("watch_table_background", _t("Подложка списка в «Смотреть»")),
     )),
-    "downloads": ("Загрузки", "Эти параметры действуют для новых заданий.", (
-        ("mode", "Порядок загрузки"),
-        ("parallelism", "Одновременно файлов · 1–4"),
-        ("retries", "Повторных попыток · 0–20"),
-        ("rate_limit", "Лимит скорости"),
-        ("auto_cleanup", "Очищать временные файлы после проверки"),
+    "downloads": (_t("Загрузки"), _t("Эти параметры действуют для новых заданий."), (
+        ("mode", _t("Порядок загрузки")),
+        ("parallelism", _t("Одновременно файлов · 1–4")),
+        ("retries", _t("Повторных попыток · 0–20")),
+        ("rate_limit", _t("Лимит скорости")),
+        ("auto_cleanup", _t("Очищать временные файлы после проверки")),
     )),
-    "video": ("Видео и звук", "Сжатие выключено. Дополнительные копии можно выбрать при добавлении.", (
-        ("quality", "Качество видео"), ("container", "Формат видео"),
-        ("audio_only", "Скачивать только звук"), ("audio_format", "Формат аудио"),
-        ("audio_language", "Языки звука"), ("subtitles", "Языки субтитров"),
-        ("metadata", "Сохранять метаданные"), ("thumbnail", "Добавлять обложку"),
+    "video": (_t("Видео и звук"), _t("Сжатие выключено. Дополнительные копии можно выбрать при добавлении."), (
+        ("quality", _t("Качество видео")), ("container", _t("Формат видео")),
+        ("audio_only", _t("Скачивать только звук")), ("audio_format", _t("Формат аудио")),
+        ("audio_language", _t("Языки звука")), ("subtitles", _t("Языки субтитров")),
+        ("metadata", _t("Сохранять метаданные")), ("thumbnail", _t("Добавлять обложку")),
     )),
-    "folders": ("Папки и имена", "Куда складывать новые файлы и как упорядочивать сериалы.", (
-        ("destination", "Сохранять в"), ("watch_root", "Папка для просмотра"),
-        ("movie_folders", "Отдельная папка для фильма и его версий"),
-        ("series_folders", "Разделять серии по сезонам"),
-        ("playlist_folders", "Предлагать папку для плейлиста"),
-        ("naming", "Шаблон имени"),
+    "folders": (_t("Папки и имена"), _t("Куда складывать новые файлы и как упорядочивать сериалы."), (
+        ("destination", _t("Сохранять в")), ("watch_root", _t("Папка для просмотра")),
+        ("movie_folders", _t("Отдельная папка для фильма и его версий")),
+        ("series_folders", _t("Разделять серии по сезонам")),
+        ("playlist_folders", _t("Предлагать папку для плейлиста")),
+        ("naming", _t("Шаблон имени")),
     )),
-    "space": ("Место на диске", "При достижении лимита Flow подождёт, пока освободится место.", (
-        ("min_free_gib", "Оставлять свободно, ГБ"),
-        ("temp_limit_gib", "Для временных файлов, ГБ"),
-        ("temp_dir", "Рабочая папка Flow"),
+    "space": (_t("Место на диске"), _t("При достижении лимита Flow подождёт, пока освободится место."), (
+        ("min_free_gib", _t("Оставлять свободно, ГБ")),
+        ("temp_limit_gib", _t("Для временных файлов, ГБ")),
+        ("temp_dir", _t("Рабочая папка Flow")),
     )),
-    "system": ("Фоновая работа", "Как Flow ведёт себя после закрытия окна и при входе в macOS.", (
-        ("background", "Продолжать после закрытия"),
-        ("autostart", "Запускать очередь при входе в macOS"),
-        ("notifications", "Показывать уведомления"),
+    "system": (_t("Фоновая работа"), _t("Как Flow ведёт себя после закрытия окна и при входе в macOS."), (
+        ("background", _t("Продолжать после закрытия")),
+        ("autostart", _t("Запускать очередь при входе в macOS")),
+        ("notifications", _t("Показывать уведомления")),
     )),
-    "updates": ("Обновления", "Новая версия устанавливается только с вашего согласия.", (
-        ("check_updates", "Искать обновления при запуске раз в день"),
+    "updates": (_t("Обновления"), _t("Новая версия устанавливается только с вашего согласия."), (
+        ("check_updates", _t("Искать обновления при запуске раз в день")),
     )),
-    "tools": ("Диагностика", "Проверка программ, доступ к источникам и служебные действия.", (
-        ("cookie_file", "Путь к файлу cookies"),
+    "tools": (_t("Диагностика"), _t("Проверка программ, доступ к источникам и служебные действия."), (
+        ("cookie_file", _t("Путь к файлу cookies")),
     )),
 }
 CHOICES = {
-    "mode": [("По одному файлу", "safe"), ("Параллельно", "fast"), ("Поток для прямых ссылок", "stream")],
-    "quality": [("Лучшее доступное", "best"), *[(x + "p", x) for x in ("2160", "1440", "1080", "720", "480", "360")]],
+    "mode": [(_t("По одному файлу"), "safe"), (_t("Параллельно"), "fast"), (_t("Поток для прямых ссылок"), "stream")],
+    "quality": [(_t("Лучшее доступное"), "best"), *[(x + "p", x) for x in ("2160", "1440", "1080", "720", "480", "360")]],
     "container": [("MKV", "mkv"), ("MP4", "mp4")],
     "audio_format": [(x.upper(), x) for x in ("m4a", "mp3", "opus", "flac")],
 }
 HINTS = {
-    "rate_limit": "Без лимита · например, 5M", "audio_language": "Автоматически · например, ru,en",
-    "subtitles": "Без субтитров · например, ru,en", "cookie_file": "Необязательно · формат Netscape",
+    "rate_limit": _t("Без лимита · например, 5M"), "audio_language": _t("Автоматически · например, ru,en"),
+    "subtitles": _t("Без субтитров · например, ru,en"), "cookie_file": _t("Необязательно · формат Netscape"),
     "naming": "{title} [{id}]",
 }
 SPACE = ("min_free_gib", "temp_limit_gib")
@@ -85,9 +86,10 @@ class Preferences(Vertical):
 
     def compose(self):
         with Horizontal(id="prefs-head"):
-            yield Button("Быстрая настройка…", id="setup-open", classes="text-action",
-                         tooltip="Установить программы, выбрать папку или подключить Google Диск")
-            yield Static("Программы, папка и Google Диск", id="prefs-setup-hint")
+            yield Button(_t("Быстрая настройка…"), id="setup-open", classes="text-action",
+                         tooltip=_t("Установить программы, выбрать папку или подключить Google Диск"))
+            yield Static(_t("Программы, папка и Google Диск"), id="prefs-setup-hint")
+            yield Button(SWITCH, id="prefs-language", classes="text-action")
         yield Select([(title, key) for key, (title, _, _) in GROUPS.items()],
                      value=self.page, allow_blank=False, id="prefs-picker")
         with Horizontal(id="prefs-body"):
@@ -104,7 +106,7 @@ class Preferences(Vertical):
                                 for name in PALETTES:
                                     yield Button("", id="palette-" + name, classes="palette")
                             yield Static("", id="palette-caption")
-                            yield Static("Вид интерфейса", classes="section layout-title")
+                            yield Static(_t("Вид интерфейса"), classes="section layout-title")
                             yield Select([(name, key) for key, (name, _) in LAYOUTS.items()],
                                          value=self.original["ui_layout"], allow_blank=False, id="prefs-layout")
                             yield Static("", id="layout-caption")
@@ -120,25 +122,25 @@ class Preferences(Vertical):
                                 else:
                                     yield Input(value, placeholder=HINTS.get(key, ""), id="setting-" + key)
                             if key == "destination":
-                                yield Button("Выбрать папку…", id="storage-browse", classes="text-action")
+                                yield Button(_t("Выбрать папку…"), id="storage-browse", classes="text-action")
                         if section == "folders":
-                            yield Static("В имени можно использовать {title}, {id} и {playlist}.", classes="muted")
+                            yield Static(_t("В имени можно использовать {title}, {id} и {playlist}."), classes="muted")
                         if section == "space":
-                            yield Button("Обновить список дисков", id="storage-refresh", classes="text-action")
+                            yield Button(_t("Обновить список дисков"), id="storage-refresh", classes="text-action")
                             yield Static("", id="storage-list")
                         if section == "system":
-                            yield Button("Проверить уведомления", id="notify-test")
+                            yield Button(_t("Проверить уведомления"), id="notify-test")
                         if section == "updates":
                             yield UpdatePanel()
                         if section == "tools":
                             with Horizontal(classes="buttons"):
-                                yield Button("Диагностика", id="doctor")
-                                yield Button("Запустить очередь", id="start-worker")
+                                yield Button(_t("Диагностика"), id="doctor")
+                                yield Button(_t("Запустить очередь"), id="start-worker")
                             yield Static("", id="diagnostics")
         yield Static("", id="prefs-error")
         with Horizontal(id="prefs-foot"):
-            yield Button("Сохранить", id="save-settings", variant="primary")
-            yield Button("Отменить изменения", id="prefs-undo", classes="text-action")
+            yield Button(_t("Сохранить"), id="save-settings", variant="primary")
+            yield Button(_t("Отменить изменения"), id="prefs-undo", classes="text-action")
             yield Static("", id="prefs-state")
 
     def on_mount(self):
@@ -173,7 +175,7 @@ class Preferences(Vertical):
             button.label = Text.assemble(("✓ " if selected else "  "), ("██", p.primary),
                                          ("██", p.secondary), ("██", p.panel), "  " + p.label)
         label = PALETTES[self.preview_theme].label
-        self.query_one("#palette-caption", Static).update(f"Тема «{label}»    ·    Ctrl+T переключает «Хвою» и «Лён»")
+        self.query_one("#palette-caption", Static).update(_t('Тема «{}»    ·    Ctrl+T переключает «Хвою» и «Лён»').format(label))
 
     @on(Button.Pressed, ".palette")
     def select_theme(self, event):
@@ -196,7 +198,7 @@ class Preferences(Vertical):
         changed = self.preview_theme != self.original["theme"] or self.layout_name != self.original["ui_layout"]
         changed = changed or any(self.query_one("#setting-" + k).value != displayed(k, self.original[k]) for k in FIELDS)
         self.query_one("#layout-caption", Static).update(LAYOUTS[self.layout_name][1])
-        self.query_one("#prefs-state", Static).update("Есть изменения" if changed else "Сохранено")
+        self.query_one("#prefs-state", Static).update(_t("Есть изменения") if changed else _t("Сохранено"))
         self.query_one("#prefs-undo").disabled = not changed
 
     @on(Switch.Changed)
@@ -234,11 +236,11 @@ class Preferences(Vertical):
                 else:
                     value = w.value
                 if key in ("destination", "watch_root", "temp_dir") and not value.strip():
-                    self.error(label + " — укажите папку.", key)
+                    self.error(label + _t(" — укажите папку."), key)
                     return None
                 result[key] = value
             except (ValueError, OverflowError):
-                hint = "Укажите не меньше 1,074 ГБ." if key in SPACE else "Введите целое число в указанном диапазоне."
+                hint = _t("Укажите не меньше 1,074 ГБ.") if key in SPACE else _t("Введите целое число в указанном диапазоне.")
                 self.error(label + ". " + hint, key)
                 return None
         return {**result, "theme": self.preview_theme, "ui_layout": self.layout_name}

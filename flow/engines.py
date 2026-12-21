@@ -13,6 +13,7 @@ from .config import tool
 from .process import monitored, run, terminate, cookie_options
 from .safety import FlowError, filename, remote, url
 from .storage import stat_file
+from .i18n import translate as _t
 
 
 def video_format(options):
@@ -20,7 +21,7 @@ def video_format(options):
     cap = "" if quality == "best" else f"[height<=?{int(quality)}]"
     language = "" if "preferred_audio" in options else options.get("audio_language", "").strip()
     if language and not re.fullmatch(r"[A-Za-z0-9_-]+", language):
-        raise FlowError("Неверный код языка аудиодорожки")
+        raise FlowError(_t("Неверный код языка аудиодорожки"))
     audio = f"[language^={language}]" if language else ""
     fmt = f"bv*{cap}+ba{audio}/b{cap}" if language else f"bv*{cap}+ba/b{cap}"
     if quality == "best":
@@ -109,7 +110,7 @@ def video(source, stage, options, guard, progress):
             inputs.append(sound)
         count = len(streams(sound))
         if not count or (embedded and count <= max(track["index"] for track in selected)):
-            raise FlowError("Источник перестал отдавать одну из выбранных аудиодорожек. Потоки сохранены.")
+            raise FlowError(_t("Источник перестал отдавать одну из выбранных аудиодорожек. Потоки сохранены."))
         tracks = [(f'{len(inputs)}:a:{track["index"]}', track) for track in selected] if embedded else [
             (f"1:a:{i}", None) for i in range(count)
         ]
@@ -213,7 +214,7 @@ def _download_video(source, stage, options, guard, progress):
         and p.suffix.lower() in (".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".ogg", ".mov")
     ]
     if not candidates:
-        raise FlowError("Загрузчик не создал готовый медиафайл")
+        raise FlowError(_t("Загрузчик не создал готовый медиафайл"))
     media = max(candidates, key=lambda p: p.stat().st_size)
     probe = subprocess.run(
         [tool("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "json", str(media)],
@@ -221,7 +222,7 @@ def _download_video(source, stage, options, guard, progress):
         text=True,
     )
     if probe.returncode:
-        raise FlowError("ffprobe не смог прочитать загруженный файл; он сохранён для проверки")
+        raise FlowError(_t("ffprobe не смог прочитать загруженный файл; он сохранён для проверки"))
     ready.write_text(json.dumps({"name": media.name}))
     return media
 
@@ -231,10 +232,10 @@ def direct_response(response, offset, previous):
     response.raise_for_status()
     headers = response.headers
     if headers.get("content-encoding", "identity").lower() != "identity":
-        raise FlowError("Сервер изменил кодирование файла. Безопасное продолжение невозможно.")
+        raise FlowError(_t("Сервер изменил кодирование файла. Безопасное продолжение невозможно."))
     raw_length = headers.get("content-length")
     if raw_length is not None and not raw_length.isdecimal():
-        raise FlowError("Сервер вернул некорректный размер файла")
+        raise FlowError(_t("Сервер вернул некорректный размер файла"))
     length = int(raw_length) if raw_length is not None else None
     if response.status_code == 200 and "content-range" not in headers:
         # The server ignored Range or If-Range no longer matched. Restart
@@ -242,13 +243,13 @@ def direct_response(response, offset, previous):
         return 0, length, length
     match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", headers.get("content-range", ""), re.I)
     if response.status_code != 206 or not match:
-        raise FlowError("Сервер вернул неверный диапазон продолжения")
+        raise FlowError(_t("Сервер вернул неверный диапазон продолжения"))
     first, last, total = map(int, match.groups())
     if (first != offset or last < first or last >= total or
             (length is not None and length != last - first + 1)):
-        raise FlowError("Диапазон не соответствует размеру файла. Полученные части сохранены.")
+        raise FlowError(_t("Диапазон не соответствует размеру файла. Полученные части сохранены."))
     if offset and previous.get("total") not in (None, total):
-        raise FlowError("Изменился размер исходного файла. Создайте новое задание.")
+        raise FlowError(_t("Изменился размер исходного файла. Создайте новое задание."))
     return first, last + 1, total
 
 
@@ -290,9 +291,9 @@ def direct(source, stage, options, guard, progress):
                 metadata = {"etag": response.headers.get("etag"), "modified": response.headers.get("last-modified"),
                             "total": total}
                 if offset and direct_validator(previous) != direct_validator(metadata):
-                    raise FlowError("Источник изменился во время продолжения. Частичный файл сохранён. Создайте новое задание.")
+                    raise FlowError(_t("Источник изменился во время продолжения. Частичный файл сохранён. Создайте новое задание."))
                 if end != total and not direct_validator(metadata):
-                    raise FlowError("Сервер отправил часть файла без метки версии. Безопасное продолжение невозможно.")
+                    raise FlowError(_t("Сервер отправил часть файла без метки версии. Безопасное продолжение невозможно."))
                 current = offset
                 with part.open("ab" if offset else "wb") as out:
                     temporary = control / "resume.tmp"
@@ -301,7 +302,7 @@ def direct(source, stage, options, guard, progress):
                     for chunk in response.iter_bytes(256 * 1024):
                         guard()
                         if end is not None and current + len(chunk) > end:
-                            raise FlowError("Сервер передал данные за пределами запрошенного диапазона")
+                            raise FlowError(_t("Сервер передал данные за пределами запрошенного диапазона"))
                         out.write(chunk)
                         current += len(chunk)
                         received += len(chunk)
@@ -313,7 +314,7 @@ def direct(source, stage, options, guard, progress):
                         if limit:
                             match = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmMgG]?)", limit)
                             if not match:
-                                raise FlowError("Лимит скорости: число с необязательным K, M или G")
+                                raise FlowError(_t("Лимит скорости: число с необязательным K, M или G"))
                             rate = float(match[1]) * 1024 ** ({"": 0, "k": 1, "m": 2, "g": 3}[match[2].lower()])
                             delay = received / max(rate, 1) - (time.monotonic() - start)
                             if delay > 0:
@@ -321,12 +322,12 @@ def direct(source, stage, options, guard, progress):
                     out.flush()
                     os.fsync(out.fileno())
                 if end is not None and current != end:
-                    raise ConnectionError("Прямая загрузка оборвалась до конца фрагмента")
+                    raise ConnectionError(_t("Прямая загрузка оборвалась до конца фрагмента"))
                 if total is None or current == total:
                     break
                 offset, previous = current, metadata
     if part.stat().st_size != current:
-        raise FlowError("Размер временного файла изменился. Проверьте накопитель.")
+        raise FlowError(_t("Размер временного файла изменился. Проверьте накопитель."))
     part.rename(target)
     marker.write_text("ready")
     return target
@@ -334,9 +335,9 @@ def direct(source, stage, options, guard, progress):
 
 def stream_direct(source, dest, guard, progress):
     if not remote(dest):
-        raise FlowError("Потоковый режим предназначен для прямой ссылки → облако")
+        raise FlowError(_t("Потоковый режим предназначен для прямой ссылки → облако"))
     if stat_file(dest):
-        raise FlowError("В назначении уже есть файл; потоковая перезапись запрещена")
+        raise FlowError(_t("В назначении уже есть файл; потоковая перезапись запрещена"))
     # Own uniquely named remote object is never published as the final file before verification.
     import uuid
 
@@ -372,7 +373,7 @@ def stream_direct(source, dest, guard, progress):
         ) as response:
             _, end, full = direct_response(response, 0, {})
             if end != full:
-                raise FlowError("Для передачи по частям выберите надёжный режим.")
+                raise FlowError(_t("Для передачи по частям выберите надёжный режим."))
             total = full or 0
             for chunk in response.iter_bytes(256 * 1024):
                 guard()
@@ -390,29 +391,29 @@ def stream_direct(source, dest, guard, progress):
                     total=total,
                 )
         if full is not None and count != full:
-            raise ConnectionError("Облачная передача прервалась до конца исходного файла")
+            raise ConnectionError(_t("Облачная передача прервалась до конца исходного файла"))
         p.stdin.close()
         deadline = time.monotonic() + 120
         while p.poll() is None:
             guard()
             if time.monotonic() > deadline:
                 raise FlowError(
-                    "Облако не завершило потоковую передачу вовремя; промежуточный объект сохранён: " + partial
+                    _t("Облако не завершило потоковую передачу вовремя; промежуточный объект сохранён: ") + partial
                 )
             time.sleep(0.3)
         if p.returncode:
             from .safety import redacted
 
             detail = redacted(p.stderr.read().decode(errors="replace"))
-            raise FlowError(detail + "\nПромежуточный объект: " + partial)
+            raise FlowError(detail + _t("\nПромежуточный объект: ") + partial)
         actual = stat_file(partial)
         if not actual or actual["Size"] != count or actual.get("Hashes", {}).get("md5") != h.hexdigest():
-            raise FlowError("Облако не подтвердило MD5 потоковой передачи; объект не опубликован: " + partial)
+            raise FlowError(_t("Облако не подтвердило MD5 потоковой передачи; объект не опубликован: ") + partial)
         guard()
         run([tool("rclone"), "moveto", partial, dest, "--immutable"], timeout=180)
         actual = stat_file(dest)
         if not actual or actual.get("Hashes", {}).get("md5") != h.hexdigest():
-            raise FlowError("Не подтверждён конечный потоковый файл")
+            raise FlowError(_t("Не подтверждён конечный потоковый файл"))
         return count, {"md5": h.hexdigest(), "sha256": sha.hexdigest()}
     finally:
         terminate(p)

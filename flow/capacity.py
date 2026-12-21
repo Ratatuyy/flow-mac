@@ -7,6 +7,7 @@ from pathlib import Path
 from .config import tool, GIB
 from .process import json_run
 from .safety import remote
+from .i18n import translate as _t
 
 
 def mounted_volumes():
@@ -54,20 +55,20 @@ def capacity_snapshot(destination, watch_root="", volume="/Volumes/Storage"):
 
 def capacity_label(snapshot, active, reserve, width):
     def free(value):
-        return f"{value / 10**9:.0f} ГБ"
+        return _t('{:.0f} ГБ').format(value / 10**9)
 
-    items = ["Свободно: MacBook " + (free(snapshot["mac"]) if snapshot.get("mac") is not None else "…")]
+    items = [_t("Свободно: MacBook ") + (free(snapshot["mac"]) if snapshot.get("mac") is not None else "…")]
     storage_state = snapshot.get("storage_state", "loading")
     storage = free(snapshot["storage"]) if storage_state == "ready" else {
-        "loading": "…", "disconnected": "не подключён", "unavailable": "недоступно"}.get(storage_state, "…")
+        "loading": "…", "disconnected": _t("не подключён"), "unavailable": _t("недоступно")}.get(storage_state, "…")
     if name := snapshot.get("storage_label", "Storage"):
         items.append(name + " " + storage)
     state = snapshot.get("cloud_state", "loading")
-    cloud = free(snapshot["cloud"]) if state == "ready" else "…" if state == "loading" else "недоступно"
+    cloud = free(snapshot["cloud"]) if state == "ready" else "…" if state == "loading" else _t("недоступно")
     if state != "none":
-        label = "Google Диск" if snapshot.get("cloud_remote", "gdrive:").startswith("gdrive") else "Облако"
+        label = _t("Google Диск") if snapshot.get("cloud_remote", "gdrive:").startswith("gdrive") else _t("Облако")
         items.append(label + " " + cloud)
-    items += [f"Очередь {active}", f"Резерв {reserve * GIB / 10**9:.0f} ГБ"]
+    items += [_t('Очередь {}').format(active), _t('Резерв {:.0f} ГБ').format(reserve * GIB / 10**9)]
     # Wrap only between indicators. Narrow windows keep all quotas visible.
     lines, current = [], ""
     for item in items:

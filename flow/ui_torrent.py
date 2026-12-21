@@ -11,12 +11,13 @@ from textual.widgets import Button, DataTable, Select, Static
 
 from .config import GIB, config, pretty_bytes
 from .safety import remote
+from .i18n import translate as _t
 
 
 class TorrentPicker(ModalScreen[dict | None]):
     """Review real torrent contents without exposing numeric file indices."""
 
-    BINDINGS = [("escape", "cancel", "Отмена"), ("space", "toggle", "Выбрать файл")]
+    BINDINGS = [("escape", "cancel", _t("Отмена")), ("space", "toggle", _t("Выбрать файл"))]
 
     def __init__(self, info, destination, *, selected=None, policy=None, launch=False):
         super().__init__()
@@ -32,34 +33,34 @@ class TorrentPicker(ModalScreen[dict | None]):
 
     def compose(self):
         with VerticalScroll(id="large-dialog"):
-            yield Static("Файлы торрента · " + self.info.get("name", "Торрент"), classes="section")
-            yield Static(Text("Сохранить в: " + self.destination), classes="muted")
-            yield Static("Enter или пробел — выбрать файл. Можно скачать только нужные файлы.", classes="muted")
+            yield Static(_t("Файлы торрента · ") + self.info.get("name", _t("Торрент")), classes="section")
+            yield Static(Text(_t("Сохранить в: ") + self.destination), classes="muted")
+            yield Static(_t("Enter или пробел — выбрать файл. Можно скачать только нужные файлы."), classes="muted")
             with Horizontal(classes="buttons"):
-                yield Button("Выбрать всё", id="tp-all")
-                yield Button("Снять выбор", id="tp-none")
+                yield Button(_t("Выбрать всё"), id="tp-all")
+                yield Button(_t("Снять выбор"), id="tp-none")
             yield DataTable(id="tp-files", cursor_type="row", zebra_stripes=True)
             yield Static("", id="tp-size")
             choices = (
                 [
-                    ("Передать в Drive и очистить временную копию", "cleanup"),
-                    ("Передать, оставить копию на Mac без раздачи", "keep"),
+                    (_t("Передать в Drive и очистить временную копию"), "cleanup"),
+                    (_t("Передать, оставить копию на Mac без раздачи"), "keep"),
                 ]
                 if self.cloud
                 else [
-                    ("После скачивания остановить раздачу", "keep"),
+                    (_t("После скачивания остановить раздачу"), "keep"),
                 ]
             )
-            yield Static("После загрузки", classes="section")
+            yield Static(_t("После загрузки"), classes="section")
             yield Select(choices, value=self.policy, allow_blank=False, id="tp-policy")
             yield Static("", id="tp-policy-help", classes="muted")
             with Horizontal(classes="buttons"):
-                label = "Начать загрузку" if self.launch else "Готово"
+                label = _t("Начать загрузку") if self.launch else _t("Готово")
                 yield Button(label, id="tp-accept", variant="primary")
-                yield Button("Отмена", id="tp-cancel")
+                yield Button(_t("Отмена"), id="tp-cancel")
 
     def on_mount(self):
-        self.query_one("#tp-files", DataTable).add_columns("Выбор", "Файл", "Размер")
+        self.query_one("#tp-files", DataTable).add_columns(_t("Выбор"), _t("Файл"), _t("Размер"))
         self.refresh_files()
         self.query_one("#tp-files").focus()
 
@@ -76,11 +77,11 @@ class TorrentPicker(ModalScreen[dict | None]):
         warning = ""
         if self.cloud:
             if total > float(cfg["temp_limit_gib"]) * GIB:
-                warning = f" Превышен лимит временной области {cfg['temp_limit_gib'] * 1024**3 / 10**9:g} ГБ: выберите часть файлов или измените лимит в настройках."
+                warning = _t(' Превышен лимит временной области {:g} ГБ: выберите часть файлов или измените лимит в настройках.').format(cfg['temp_limit_gib'] * 1024**3 / 10**9)
             elif total + float(cfg["min_free_gib"]) * GIB > shutil.disk_usage(self.disk_path(cfg["temp_dir"])).free:
-                warning = " На Mac не хватает временного места с учётом защитного резерва. Выберите меньше файлов или сохранение на внешний диск."
+                warning = _t(" На Mac не хватает временного места с учётом защитного резерва. Выберите меньше файлов или сохранение на внешний диск.")
         self.query_one("#tp-size", Static).update(
-            Text(f"Выбрано {len(self.selected)} из {len(self.files)} · {pretty_bytes(total)}." + warning)
+            Text(_t('Выбрано {} из {} · {}.').format(len(self.selected), len(self.files), pretty_bytes(total)) + warning)
         )
         self.query_one("#tp-accept", Button).disabled = not self.selected or bool(warning)
         self.policy_help()
@@ -102,8 +103,8 @@ class TorrentPicker(ModalScreen[dict | None]):
             return
         value = self.query_one("#tp-policy", Select).value
         message = {
-            "cleanup": "По завершении скачивания торрент остановится. После проверки копии на Drive временные данные Flow будут удалены.",
-            "keep": "Раздача остановится. Локальные данные сохранятся; автоматического удаления нет.",
+            "cleanup": _t("По завершении скачивания торрент остановится. После проверки копии на Drive временные данные Flow будут удалены."),
+            "keep": _t("Раздача остановится. Локальные данные сохранятся; автоматического удаления нет."),
         }[value]
         self.query_one("#tp-policy-help", Static).update(message)
 

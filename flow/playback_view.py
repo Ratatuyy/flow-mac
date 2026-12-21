@@ -9,10 +9,11 @@ from .config import pretty_bytes
 from .playback_stats import number
 from .queue_view import remaining_label
 from .transfer_graph import line_chart
+from .i18n import translate as _t
 
 
 def rate(value):
-    return '—' if number(value) is None else pretty_bytes(value) + '/с'
+    return '—' if number(value) is None else pretty_bytes(value) + _t('/с')
 
 
 def span(value):
@@ -30,57 +31,50 @@ def presentation(data, entry):
     size = transfer.get('size') or entry.get('Size')
     needed = size / duration if number(size) and number(duration) else None
     width, height = p.get('width') or info.get('width'), p.get('height') or info.get('height')
-    quality = 'уточняется'
+    quality = _t('уточняется')
     if number(width) and number(height):
         label = '4K' if width >= 3800 else '2K' if width > 1920 else 'Full HD' if width > 1280 else '720p' if width >= 1280 else ''
         quality = (label + ' · ' if label else '') + f'{int(width)}×{int(height)}'
-    state = 'Подключаем статистику IINA…'
+    state = _t('Подключаем статистику IINA…')
     if fresh:
         if p.get('state') == 'inactive':
-            state = 'В IINA сейчас нет открытого фильма'
+            state = _t('В IINA сейчас нет открытого фильма')
         elif p.get('state') == 'loading':
-            state = 'IINA открывает файл и подготавливает видео'
+            state = _t('IINA открывает файл и подготавливает видео')
         elif p.get('buffering'):
-            state = 'IINA набирает запас видео' if not p.get('has_played') else 'Буферизация · IINA ждёт данные'
+            state = _t('IINA набирает запас видео') if not p.get('has_played') else _t('Буферизация · IINA ждёт данные')
         elif p.get('paused'):
-            state = 'Пауза в IINA · подгрузка может продолжаться'
+            state = _t('Пауза в IINA · подгрузка может продолжаться')
         elif local:
-            state = 'Подготовленная копия на Mac · скорость Google Drive больше не влияет на просмотр'
+            state = _t('Подготовленная копия на Mac · скорость Google Drive больше не влияет на просмотр')
         elif p.get('remaining_cached'):
-            state = 'Оставшаяся часть фильма уже в буфере IINA'
+            state = _t('Оставшаяся часть фильма уже в буфере IINA')
         elif p.get('idle'):
-            state = 'Запас набран · IINA временно не запрашивает новые данные'
+            state = _t('Запас набран · IINA временно не запрашивает новые данные')
         elif reserve is not None and reserve < 10 and needed and speed is not None and speed < needed:
-            state = 'Запас небольшой · текущее чтение медленнее среднего потока фильма'
+            state = _t('Запас небольшой · текущее чтение медленнее среднего потока фильма')
         elif reserve is not None and needed and speed is not None and speed < needed:
-            state = 'Запас есть · чтение из облака сейчас ниже среднего потока фильма'
+            state = _t('Запас есть · чтение из облака сейчас ниже среднего потока фильма')
         elif reserve is not None and reserve >= 30:
-            state = 'Есть запас видео · просмотр продолжается'
+            state = _t('Есть запас видео · просмотр продолжается')
         elif reserve is None:
-            state = 'Видео в IINA · сведения о запасе пока недоступны'
+            state = _t('Видео в IINA · сведения о запасе пока недоступны')
         elif needed and speed is not None and speed >= needed:
-            state = 'Текущее чтение покрывает средний поток фильма'
+            state = _t('Текущее чтение покрывает средний поток фильма')
         else:
-            state = 'Видео подгружается в IINA'
+            state = _t('Видео подгружается в IINA')
     elif p.get('state') != 'waiting':
-        state = 'Нет свежего ответа IINA · воспроизведение работает независимо от этого окна'
-    heading = ('Чтение с Mac → IINA' if local else 'Облачный поток → IINA' if transfer.get('source') == 'relay'
+        state = _t('Нет свежего ответа IINA · воспроизведение работает независимо от этого окна')
+    heading = (_t('Чтение с Mac → IINA') if local else _t('Облачный поток → IINA') if transfer.get('source') == 'relay'
                else 'Google Drive → Flow')
     displayed = p.get('input_speed') if local and fresh else speed if not local else None
-    left = (f'Запас вперёд: {span(reserve)}\n'
-            f'Макс. наблюдаемый запас: {span(p.get("reserve_peak"))}\n'
-            f'В буфере IINA: {pretty_bytes(p["buffer_bytes"]) if fresh and number(p.get("buffer_bytes")) is not None else "—"}\n'
-            f'Поступает в IINA: {rate(p.get("input_speed") if fresh else None)}')
-    right = (f'Средняя из облака за сеанс: {rate(transfer.get("average")) if not local else "не требуется"}\n'
-             f'Пик замеров из облака: {rate(transfer.get("peak")) if not local else "не требуется"}\n'
-             f'Получено из облака: {pretty_bytes(transfer.get("received", 0)) if not local else "подготовлено заранее"}\n'
-             f'Буферизаций после начала: {p.get("stalls") if p.get("stalls") is not None else "—"}')
-    detail = (f'Качество: {quality} · {entry["Name"].rsplit(".", 1)[-1].upper()} · '
-              f'позиция: {remaining_label(p["position"]) if fresh and number(p.get("position")) is not None else "—"}'
+    left = (_t('Запас вперёд: {}\nМакс. наблюдаемый запас: {}\nВ буфере IINA: {}\nПоступает в IINA: {}').format(span(reserve), span(p.get("reserve_peak")), pretty_bytes(p["buffer_bytes"]) if fresh and number(p.get("buffer_bytes")) is not None else "—", rate(p.get("input_speed") if fresh else None)))
+    right = (_t('Средняя из облака за сеанс: {}\nПик замеров из облака: {}\nПолучено из облака: {}\nБуферизаций после начала: {}').format(rate(transfer.get("average")) if not local else _t("не требуется"), rate(transfer.get("peak")) if not local else _t("не требуется"), pretty_bytes(transfer.get("received", 0)) if not local else _t("подготовлено заранее"), p.get("stalls") if p.get("stalls") is not None else "—"))
+    detail = (_t('Качество: {} · {} · позиция: {}').format(quality, entry["Name"].rsplit(".", 1)[-1].upper(), remaining_label(p["position"]) if fresh and number(p.get("position")) is not None else "—")
               + (f' / {remaining_label(duration)}' if number(duration) else ''))
-    note = ('Средний поток файла: ≈ ' + rate(needed) + f' ({needed * 8 / 10**6:.1f} Мбит/с). Это ориентир, не гарантированный минимум.'
-            if needed else 'Ориентир скорости появится, когда будут известны размер и длительность.')
-    return {'state': state, 'heading': heading + ' · сейчас ' + rate(displayed), 'left': left,
+    note = (_t('Средний поток файла: ≈ ') + rate(needed) + _t(' ({:.1f} Мбит/с). Это ориентир, не гарантированный минимум.').format(needed * 8 / 10**6)
+            if needed else _t('Ориентир скорости появится, когда будут известны размер и длительность.'))
+    return {'state': state, 'heading': heading + _t(' · сейчас ') + rate(displayed), 'left': left,
             'right': right, 'detail': detail, 'note': note, 'local': local, 'speed': displayed}
 
 
@@ -106,7 +100,7 @@ class PlaybackGraph(Static):
 
     def render(self):
         if not self.points:
-            return Text('График появится после новых замеров.\nОжидание статистики не задерживает открытие фильма.', style='dim')
+            return Text(_t('График появится после новых замеров.\nОжидание статистики не задерживает открытие фильма.'), style='dim')
         width, height = max(2, self.content_size.width), max(2, self.content_size.height)
         values = [point[1] for point in self.points][-width:]
         return Text('\n'.join(line_chart(values, width, height, max(values, default=0))),

@@ -4,12 +4,13 @@ import re
 from .config import tool
 from .process import json_run
 from .safety import FlowError, url
+from .i18n import translate as _t
 
 LANGUAGES = {"rus": "ru", "eng": "en", "deu": "de", "ger": "de", "fra": "fr", "fre": "fr",
              "spa": "es", "ita": "it", "jpn": "ja", "ukr": "uk", "por": "pt", "zho": "zh"}
-NAMES = {"ru": "Русский", "en": "Английский", "de": "Немецкий", "fr": "Французский",
-         "es": "Испанский", "it": "Итальянский", "ja": "Японский", "uk": "Украинский",
-         "pt": "Португальский", "zh": "Китайский"}
+NAMES = {"ru": _t("Русский"), "en": _t("Английский"), "de": _t("Немецкий"), "fr": _t("Французский"),
+         "es": _t("Испанский"), "it": _t("Итальянский"), "ja": _t("Японский"), "uk": _t("Украинский"),
+         "pt": _t("Португальский"), "zh": _t("Китайский")}
 DEFAULT = ("ru", "en")
 
 
@@ -23,13 +24,13 @@ def preferred(value):
         return DEFAULT
     values = re.split(r"[,\s/]+", value.strip())
     if any(not re.fullmatch(r"[a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]+)*", code) for code in values):
-        raise FlowError("Укажите языки дорожек через запятую, например ru,en")
+        raise FlowError(_t("Укажите языки дорожек через запятую, например ru,en"))
     return tuple(dict.fromkeys(language(code) for code in values))
 
 
 def format_selector(identifier):
     if not re.fullmatch(r"[\w .-]+", identifier):
-        raise FlowError("Неподдерживаемый идентификатор аудиодорожки")
+        raise FlowError(_t("Неподдерживаемый идентификатор аудиодорожки"))
     return f"all[format_id='{identifier}']"
 
 
@@ -73,7 +74,7 @@ def catalog(info, *, probe_embedded=False, quality="best"):
             continue
         code = language(f.get("language"))
         note = informative_note(f.get("format_note"))
-        label = NAMES.get(code, code.upper()) or "Язык не указан"
+        label = NAMES.get(code, code.upper()) or _t("Язык не указан")
         if language(note) == code and code:
             note = ""
         exact_language = str(f.get("language") or "").lower()
@@ -102,7 +103,7 @@ def catalog(info, *, probe_embedded=False, quality="best"):
         code = language(tags.get("language"))
         title = tags.get("title") or tags.get("handler_name")
         label = (title if title and title not in ("SoundHandler", "AudioHandler") else None
-                 ) or NAMES.get(code, code.upper()) or f"Дорожка {i + 1}"
+                 ) or NAMES.get(code, code.upper()) or _t('Дорожка {}').format(i + 1)
         rows.append({"id": f"embedded:{i}", "index": i, "language": code, "mode": "embedded",
                      "label": label, "format": str(fmt.get("format_id") or "")})
     return rows
@@ -112,7 +113,7 @@ def choose(rows, languages, selected=None):
     if selected is not None:
         by_id = {row["id"]: row for row in rows}
         if not selected or any(track not in by_id for track in selected):
-            raise FlowError("Выбранные аудиодорожки недоступны. Откройте список дорожек и выберите заново.")
+            raise FlowError(_t("Выбранные аудиодорожки недоступны. Откройте список дорожек и выберите заново."))
         return [by_id[track] for track in dict.fromkeys(selected)]
     result = []
     for code in languages:
@@ -149,6 +150,6 @@ def mux(stage, media, inputs, tracks, container, guard, progress):
     monitored(args, guard)
     guard()
     if len(streams(temporary)) != len(tracks):
-        raise FlowError("Не все выбранные звуковые дорожки попали в файл. Исходные потоки сохранены.")
+        raise FlowError(_t("Не все выбранные звуковые дорожки попали в файл. Исходные потоки сохранены."))
     temporary.replace(result)
     return result

@@ -11,6 +11,7 @@ from .config import HOME, config, init_paths, tool
 from .db import Database
 from .process import run
 from .safety import FlowError
+from .i18n import translate as _t
 
 LABELS = {
     "worker": "com.flow.manager.worker",
@@ -54,12 +55,12 @@ def wait_for_worker(attempts=100):
             return
         previous = pid if pid == owner else None
         time.sleep(.1)
-    raise FlowError("Очередь не подтвердила запуск. Повторите запуск из настроек Flow.")
+    raise FlowError(_t("Очередь не подтвердила запуск. Повторите запуск из настроек Flow."))
 
 
 def install_service(name, enabled=None):
     if name != "torrent" and not owns_services():
-        raise FlowError("В отдельном профиле запуск служб macOS отключён. Для своей очереди выполните flow worker.")
+        raise FlowError(_t("В отдельном профиле запуск служб macOS отключён. Для своей очереди выполните flow worker."))
     if enabled is None:
         enabled = config().get("autostart", True) if name == "worker" else False
     init_paths()
@@ -106,12 +107,12 @@ def install_service(name, enabled=None):
     if not service_info(name):
         result = subprocess.run(["launchctl", "bootstrap", domain, str(p)], capture_output=True, timeout=12)
         if result.returncode and not service_info(name):
-            raise FlowError("macOS не зарегистрировала службу Flow. Проверьте фоновые процессы в настройках macOS.")
+            raise FlowError(_t("macOS не зарегистрировала службу Flow. Проверьте фоновые процессы в настройках macOS."))
     status = subprocess.run(
         ["launchctl", "kickstart", f"gui/{os.getuid()}/{LABELS[name]}"], capture_output=True, text=True
     )
     if status.returncode:
-        raise FlowError("Не удалось запустить службу Flow: " + status.stderr[-300:])
+        raise FlowError(_t("Не удалось запустить службу Flow: ") + status.stderr[-300:])
     if name == "worker":
         wait_for_worker()
 
@@ -137,7 +138,7 @@ def stop_service(name):
         if not service_info(name):
             return True
         time.sleep(.1)
-    raise FlowError("Служба Flow ещё останавливается. Повторите позже.")
+    raise FlowError(_t("Служба Flow ещё останавливается. Повторите позже."))
 
 
 def running(name):
@@ -180,13 +181,13 @@ def doctor(cloud=True):
         except Exception as e:
             result.append((name, False, str(e)))
     free = shutil.disk_usage(HOME).free / 1024**3
-    result.append(("Свободное место", free >= config()["min_free_gib"], f"{free * 1024**3 / 10**9:.2f} ГБ"))
+    result.append((_t("Свободное место"), free >= config()["min_free_gib"], _t('{:.2f} ГБ').format(free * 1024**3 / 10**9)))
     if cloud:
         from .storage import remotes
 
         try:
             rs = remotes()
-            result.append(("Облака", True, ", ".join(rs)))
+            result.append((_t("Облака"), True, ", ".join(rs)))
             selected = {
                 str(config()[k]).split(":", 1)[0] + ":"
                 for k in ("destination", "watch_root")
@@ -195,10 +196,10 @@ def doctor(cloud=True):
             for r in sorted(selected):
                 run([tool("rclone"), "lsf", r, "--max-depth", "1", "--dirs-only", "--retries", "1"], timeout=60)
             result.append(
-                ("Авторизация выбранных облаков", True, ", ".join(sorted(selected)) or "Выбрано локальное хранение")
+                (_t("Авторизация выбранных облаков"), True, ", ".join(sorted(selected)) or _t("Выбрано локальное хранение"))
             )
         except Exception as e:
-            result.append(("Авторизация облаков", False, str(e)))
+            result.append((_t("Авторизация облаков"), False, str(e)))
     return result
 
 
@@ -223,6 +224,6 @@ def support_report():
         "python": platform.python_version(),
         "tools": {name: checks.get(name, False) for name in names},
         "worker_running": worker_running,
-        "space_above_reserve": checks.get("Свободное место"),
+        "space_above_reserve": checks.get(_t("Свободное место")),
         "queue": counts,
     }

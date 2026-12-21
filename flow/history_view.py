@@ -6,6 +6,7 @@ from .config import pretty_bytes
 from .db import Database
 from .history import ceiling, observed_point, trend_rate
 from .encoding_status import rate_label
+from .i18n import translate as _t
 
 
 def clock(at, dated=False):
@@ -36,9 +37,9 @@ class HistoryGraph(Static):
     def render(self):
         w = self.window
         if not w:
-            return Text('Для этого этапа нет записанных замеров.\nИстория скорости начнёт сохраняться с этого обновления.\nПрежний график восстановить достоверно невозможно.', style='dim')
+            return Text(_t('Для этого этапа нет записанных замеров.\nИстория скорости начнёт сохраняться с этого обновления.\nПрежний график восстановить достоверно невозможно.'), style='dim')
         if not w['count']:
-            return Text('За выбранный период нет замеров.\nОтсутствие данных не означает нулевую скорость.\nВыберите более длинный период или «Всё время».', style='dim')
+            return Text(_t('За выбранный период нет замеров.\nОтсутствие данных не означает нулевую скорость.\nВыберите более длинный период или «Всё время».'), style='dim')
         width = max(2, self.content_size.width - self.AXIS)
         height = max(2, self.content_size.height - 2)
         canvas = [[0] * width for _ in range(height)]
@@ -109,11 +110,10 @@ class HistoryGraph(Static):
         if point:
             at = datetime.fromtimestamp(point['at']).astimezone()
             count = next((b['count'] for b in self.window['buckets'] if b['x'] == x), 0)
-            detail = f"{count} замеров в столбце" if count else "Ближайший реальный замер"
-            value = rate_label(point['speed']) if self.phase == 'encoding' else pretty_bytes(point['speed']) + '/с'
-            unit = 'с/с' if self.phase == 'encoding' else 'Б/с'
-            self.tooltip = Text(f"{at:%d.%m.%Y %H:%M:%S}.{at.microsecond // 1000:03d} · {value}\n"
-                                f"Замер: {point['speed']} {unit} · {detail}")
+            detail = _t('{} замеров в столбце').format(count) if count else _t("Ближайший реальный замер")
+            value = rate_label(point['speed']) if self.phase == 'encoding' else pretty_bytes(point['speed']) + _t('/с')
+            unit = _t('с/с') if self.phase == 'encoding' else _t('Б/с')
+            self.tooltip = Text(_t('{:%d.%m.%Y %H:%M:%S}.{:03d} · {}\nЗамер: {} {} · {}').format(at, at.microsecond // 1000, value, point['speed'], unit, detail))
         else:
             self.tooltip = None
 

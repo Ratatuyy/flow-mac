@@ -3,6 +3,7 @@ import math
 from pathlib import PurePosixPath
 from .db import Database
 from .config import pretty_bytes
+from .i18n import translate as _t
 
 
 def remember(location, size, info):
@@ -27,17 +28,17 @@ def clock(seconds):
     seconds = max(0, int(seconds or 0))
     hours, rest = divmod(seconds, 3600)
     minutes, seconds = divmod(rest, 60)
-    return (f'{hours} ч ' if hours else '') + f'{minutes} мин' + (f' {seconds} с' if not hours else '')
+    return (_t('{} ч ').format(hours) if hours else '') + _t('{} мин').format(minutes) + (_t(' {} с').format(seconds) if not hours else '')
 
 
 def file_label(entry, info=None, position=0, show_progress=True):
     if entry['IsDir']:
-        return 'Папка · открыть'
+        return _t('Папка · открыть')
     info = info or {}
     suffix = PurePosixPath(entry['Name']).suffix.lower()
     from .variants import VIDEO_SUFFIXES
     timed = suffix in VIDEO_SUFFIXES or suffix in ('.mp3', '.m4a', '.flac', '.opus', '.ogg')
-    parts = ([clock(info['duration']) if info.get('duration') else 'Длительность уточняется'] if timed else [])
+    parts = ([clock(info['duration']) if info.get('duration') else _t('Длительность уточняется')] if timed else [])
     parts.append(pretty_bytes(entry.get('Size', 0)))
     if info.get('width') and info.get('height'):
         w, h = info['width'], info['height']
@@ -47,9 +48,9 @@ def file_label(entry, info=None, position=0, show_progress=True):
     if show_progress and position > 0:
         duration = info.get('duration')
         if duration and position >= duration - 10:
-            parts.append('Просмотрено')
+            parts.append(_t('Просмотрено'))
         else:
-            parts.append('Просмотрено ' + clock(position) + (f' / {clock(duration)}' if duration else ''))
+            parts.append(_t('Просмотрено ') + clock(position) + (f' / {clock(duration)}' if duration else ''))
     return ' · '.join(parts)
 
 

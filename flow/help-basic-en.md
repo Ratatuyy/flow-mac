@@ -1,0 +1,49 @@
+# What would you like to do?
+
+## How do I download a video, file or playlist?
+Add → Video / URL → Start download
+Paste a YouTube, Rutube, VK or direct link. Choose a destination. Use F5 to select videos in a playlist. Open Queue to follow the transfer.
+
+## How do I check the size and quality first?
+Add → Size and details · F5
+You can check the duration, resolution and size when the source provides them. ≈ means estimated. ≥ means some sizes are still missing. Checking does not start a download.
+
+## How do I connect Google Drive?
+Quick setup → Google Drive → Sign in with Google…
+Install rclone on the first page. Sign in through your browser or pick an existing account and select Check and select. Choose Save to My Drive to make it the default. For one transfer, change the destination in Add.
+
+## Can I copy a folder to a USB stick or external SSD?
+Add → File / folder or Google Drive → Change folder…
+Connect your USB drive, SSD or network share and select a folder on it in Finder. Confirm the destination before starting. Leave Move off to keep the original.
+
+## How do I play a video in IINA or a browser?
+Watch → Select a video → IINA or browser
+IINA plays the chosen copy at its original quality. To avoid buffering, prepare the video in advance and wait for the local copy to finish. Your saved position lets you resume later.
+
+## How do I choose audio, resolution or compression?
+Add → Video options or viewing copies
+Select the tracks the site offers. Compression is off by default. Choose a resolution and destination for each extra copy before starting. Longer videos take longer to encode.
+
+## What is the difference between Pause and Queue?
+Queue → Select a file → Pause, Resume or Queue
+Pause waits for you. Resume requests a start now. The Queue button lets the file start automatically when its turn comes.
+
+## Why is my download waiting or showing an error?
+Queue → Select a file → Details
+Check the message, connection and free space. Reconnect the same drive if it is missing. Video processing may also need space on the Mac. Restore access before retrying.
+
+## How do I install missing apps or update Flow?
+Quick setup → Apps · Settings → Updates
+Select missing tools and choose Install. If you installed a tool yourself, check again. Finish or pause active transfers before updating Flow.
+
+## How do I select torrent files?
+Add → Torrent → Select a .torrent or paste a magnet link
+Load the file list and tick only the files you want. Magnets may need peers to return metadata. Use a network that permits P2P. Uploads can occur while downloading.
+
+## How do I change the theme or fit more rows?
+Settings → Appearance
+Try a theme or a compact layout and open Queue to preview it. Save the changes to keep them. Undo restores the last saved settings.
+
+## How do I switch languages?
+Settings → Русский · Quick setup → English
+Save other changes first. Switching reopens the interface. Your files and queue stay in place. You can also run flow language ru or flow language en in Terminal before opening Flow.

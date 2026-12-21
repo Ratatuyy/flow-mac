@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .config import config, pretty_bytes
 from .queue_view import remaining_label
+from .i18n import translate as _t, LANGUAGE
 
 
 def is_encoding(job):
@@ -15,12 +16,12 @@ def is_encoding(job):
 
 
 def rate_label(rate, estimated=False):
-    return (('≈' if estimated else '') + f'{rate:.2f}'.replace('.', ',') + ' с/с') if rate is not None else '—'
+    return (('≈' if estimated else '') + f'{rate:.2f}'.replace('.', ',' if LANGUAGE == 'ru' else '.') + _t(' с/с')) if rate is not None else '—'
 
 
 def percent_label(fraction):
     value = min(100, max(0, fraction * 100))
-    return (f'{value:.1f}'.replace('.', ',') if 0 < value < 1 else str(int(value))) + '%'
+    return (f'{value:.1f}'.replace('.', ',' if LANGUAGE == 'ru' else '.') if 0 < value < 1 else str(int(value))) + '%'
 
 
 def encoding_context(job, db):
@@ -133,14 +134,12 @@ def amount_label(value):
 
 
 def description(value):
-    text = (f"Обработано видео: {'≈ ' if value['approximate_progress'] else ''}{remaining_label(value['processed'])} / {remaining_label(value['duration'])}\n"
-            f"Создано: {amount_label(value)}\n"
-            f"Темп: {rate_label(value['rate'], value['estimated_rate'])} · секунд видео за одну секунду работы\n"
-            + ('Темп рассчитан за последние 30 секунд.' if value['recent'] else 'Темп рассчитан по текущей попытке сжатия.') + '\n'
-            + ('Завершается подготовка контейнера MP4; остаток времени пока неизвестен.' if value['finishing'] else
-               'До конца сжатия: ' + ('≈ ' + remaining_label(value['eta']) if value['eta'] is not None else 'уточняется')))
+    text = (_t('Обработано видео: {}{} / {}\nСоздано: {}\nТемп: {} · секунд видео за одну секунду работы\n').format('≈ ' if value['approximate_progress'] else '', remaining_label(value['processed']), remaining_label(value['duration']), amount_label(value), rate_label(value['rate'], value['estimated_rate']))
+            + (_t('Темп рассчитан за последние 30 секунд.') if value['recent'] else _t('Темп рассчитан по текущей попытке сжатия.')) + '\n'
+            + (_t('Завершается подготовка контейнера MP4; остаток времени пока неизвестен.') if value['finishing'] else
+               _t('До конца сжатия: ') + ('≈ ' + remaining_label(value['eta']) if value['eta'] is not None else _t('уточняется'))))
     if value['original'] and value['estimate']:
-        text += f"\nИсходник: {pretty_bytes(value['original'])} · ожидаемый размер {100 * value['estimate'] / value['original']:.1f}% от оригинала."
+        text += _t('\nИсходник: {} · ожидаемый размер {:.1f}% от оригинала.').format(pretty_bytes(value['original']), 100 * value['estimate'] / value['original'])
     if value['delayed']:
-        text += '\nСчётчик времени кодировщика задерживается, но файл продолжает расти. Показан приблизительный средний темп текущей попытки.'
-    return text + '\nИтоговый размер и время приблизительные. Отправка в облако выполняется следующим этапом.'
+        text += _t('\nСчётчик времени кодировщика задерживается, но файл продолжает расти. Показан приблизительный средний темп текущей попытки.')
+    return text + _t('\nИтоговый размер и время приблизительные. Отправка в облако выполняется следующим этапом.')

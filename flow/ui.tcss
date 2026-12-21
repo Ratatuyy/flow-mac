@@ -165,6 +165,8 @@ WatchPreparation ProgressBar { margin: 1 0; height: 1; }
 .few-tools #setup-panel { height: 28; }
 #setup-header { height: 1; margin-bottom: 2; }
 #setup-logo { width: auto; height: 1; }
+#setup-language { margin: 0 0 0 2; text-style: underline; }
+#prefs-language { margin: 0 1; text-style: underline; }
 #setup-step { width: 1fr; height: 1; text-align: right; color: $text-muted; }
 #setup-title { color: $primary; margin: 0 0 1 0; }
 #setup-programs, #setup-installed, #setup-help { height: auto; }

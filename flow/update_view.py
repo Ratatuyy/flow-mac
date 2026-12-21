@@ -13,10 +13,11 @@ from . import __version__, updates
 from .config import config
 from .db import Database
 from .installation import InstallError
+from .i18n import translate as _t
 
 
 class InstallDialog(ModalScreen):
-    BINDINGS = [("escape", "close", "Закрыть"), ("ctrl+q", "close", "Закрыть")]
+    BINDINGS = [("escape", "close", _t("Закрыть")), ("ctrl+q", "close", _t("Закрыть"))]
 
     def __init__(self, tag):
         super().__init__()
@@ -25,13 +26,13 @@ class InstallDialog(ModalScreen):
 
     def compose(self):
         with Vertical(id="dialog"):
-            yield Static("Установить Flow " + self.tag[1:] + "?", classes="section")
-            yield Static("Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. "
+            yield Static(_t("Установить Flow ") + self.tag[1:] + "?", classes="section")
+            yield Static(_t("Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. "
                          "Сохраните изменения в настройках и форме добавления. История и файлы останутся на месте. "
-                         "Текущий просмотр не прервётся.", id="install-progress")
+                         "Текущий просмотр не прервётся."), id="install-progress")
             with Horizontal(classes="buttons"):
-                yield Button("Установить", id="install-yes", variant="primary")
-                yield Button("Позже", id="install-no")
+                yield Button(_t("Установить"), id="install-yes", variant="primary")
+                yield Button(_t("Позже"), id="install-no")
 
     def action_close(self):
         if not self.installing:
@@ -56,7 +57,7 @@ class InstallDialog(ModalScreen):
         except InstallError as exc:
             self.app.call_from_thread(self.failed, str(exc))
         except Exception:
-            self.app.call_from_thread(self.failed, "Не удалось установить Flow. Проверьте доступ к GitHub и место на Mac.")
+            self.app.call_from_thread(self.failed, _t("Не удалось установить Flow. Проверьте доступ к GitHub и место на Mac."))
         else:
             self.app.call_from_thread(self.app.exit, "relaunch")
 
@@ -65,7 +66,7 @@ class InstallDialog(ModalScreen):
         self.query_one("#install-progress", Static).update(Text(message))
         self.query_one(".buttons").display = True
         self.query_one("#install-yes").display = False
-        self.query_one("#install-no", Button).label = "Закрыть"
+        self.query_one("#install-no", Button).label = _t("Закрыть")
         self.query_one("#install-no").focus()
 
 
@@ -73,8 +74,8 @@ class UpdatePanel(Vertical):
     def compose(self):
         yield Static(f"Flow {__version__}", id="release-status")
         with Horizontal(id="release-actions"):
-            yield Button("Проверить обновления", id="release-check")
-            yield Button("Установить…", id="release-install", variant="primary")
+            yield Button(_t("Проверить обновления"), id="release-check")
+            yield Button(_t("Установить…"), id="release-install", variant="primary")
 
     def on_mount(self):
         self.tag = ""
@@ -89,14 +90,14 @@ class UpdatePanel(Vertical):
             self.check(True)
         elif self.tag:
             if self.app.preparing or self.app.cloud_adding:
-                self.app.notify("Дождитесь добавления файлов в очередь.", severity="warning")
+                self.app.notify(_t("Дождитесь добавления файлов в очередь."), severity="warning")
                 return
             self.app.push_screen(InstallDialog(self.tag))
 
     @work(thread=True, exclusive=True, group="github-release")
     def check(self, manual):
         if manual:
-            self.app.call_from_thread(self.show_result, "", "Проверяем GitHub…")
+            self.app.call_from_thread(self.show_result, "", _t("Проверяем GitHub…"))
         try:
             tag = updates.latest()
         except InstallError as exc:
@@ -112,6 +113,6 @@ class UpdatePanel(Vertical):
         self.tag = tag
         self.query_one("#release-install").display = bool(tag)
         if tag:
-            self.app.notify(f"Доступен Flow {tag[1:]}. Откройте «Настройки» → «Обновления».", timeout=10)
-        text = f"Flow {__version__}   ·   " + (message or ("Доступен " + tag if tag else "Последняя версия установлена"))
+            self.app.notify(_t('Доступен Flow {}. Откройте «Настройки» → «Обновления».').format(tag[1:]), timeout=10)
+        text = f"Flow {__version__}   ·   " + (message or (_t("Доступен ") + tag if tag else _t("Последняя версия установлена")))
         self.query_one("#release-status", Static).update(Text(text))

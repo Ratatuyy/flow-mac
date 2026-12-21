@@ -10,6 +10,7 @@ from pathlib import Path
 from .config import HOME, config, pretty_bytes
 from .safety import FlowError, Lock, join, remote, safe_staging, require_volume
 from .variants import PROFILES, VIDEO_SUFFIXES, copy_name, fingerprint, probe, settings
+from .i18n import translate as _t
 
 
 def split_family(options):
@@ -61,7 +62,7 @@ def create_children(c, parent):
                    json.dumps(meta), time.time(), group, parent['priority']))
         if inserted.rowcount:
             c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)",
-                      (jid, time.time(), 'queued', 'Добавлена версия: ' + PROFILES[profile][0]))
+                      (jid, time.time(), 'queued', _t('Добавлена версия: ') + PROFILES[profile][0]))
 
 
 def ordered(rows):
@@ -105,7 +106,7 @@ def register_source(executor, path, dest, meta):
         entry = {'path': str(path), 'dest': dest, 'meta': meta, 'snapshot': fingerprint(path), 'info': info}
         entries.append(entry)
     elif entry['snapshot'] != fingerprint(path):
-        raise FlowError('Исходник версии изменился. Сохранённые копии не удалены.')
+        raise FlowError(_t('Исходник версии изменился. Сохранённые копии не удалены.'))
     single = executor.job['kind'] in ('video', 'direct') or (
         executor.job['kind'] == 'upload' and Path(executor.job['source']).is_file())
     if executor.job['kind'] == 'torrent':
@@ -132,7 +133,7 @@ def register_source(executor, path, dest, meta):
 def run_version(executor):
     parent = executor.db.get(executor.options['variant_parent'])
     if not parent or not parent['meta'].get('variant_sources_ready'):
-        raise FlowError('Исходник ещё не готов. Версия дождётся его в очереди.')
+        raise FlowError(_t('Исходник ещё не готов. Версия дождётся его в очереди.'))
     entries = parent['meta'].get('variant_sources', [])
     if not entries:
         executor.db.update_meta(executor.job['id'], no_video_source=True)
@@ -144,7 +145,7 @@ def run_version(executor):
         else:
             require_volume(str(path))
         if not path.is_file() or fingerprint(path) != entry['snapshot']:
-            raise FlowError('Локальный исходник отсутствует или изменился. Подготовленные версии сохранены.')
+            raise FlowError(_t('Локальный исходник отсутствует или изменился. Подготовленные версии сохранены.'))
         executor.deliver(path, entry['dest'], entry['meta'])
     output = executor.db.get(executor.job['id'])['meta'].get('variant_primary_output', '')
     executor.db.update(executor.job['id'], output=output)
@@ -161,7 +162,7 @@ def cleanup_family(db, pid):
         return
     folder = HOME / 'family-locks'
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with Lock(folder / pid, 'Исходник уже проверяется перед очисткой'):
+    with Lock(folder / pid, _t('Исходник уже проверяется перед очисткой')):
         parent = db.get(pid)
         if parent['meta'].get('variant_cleanup_done'):
             return
@@ -172,7 +173,7 @@ def cleanup_family(db, pid):
                 path = Path(entry['path'])
                 receipt = parent['meta'].get('variant_receipts', {}).get(entry['dest'])
                 if not receipt:
-                    raise FlowError('Оригинал не подтверждён в назначении; локальный источник сохранён.')
+                    raise FlowError(_t('Оригинал не подтверждён в назначении; локальный источник сохранён.'))
                 verify(path, entry['dest'], receipt['hashes'])
                 remove_original(path, receipt['hashes'], tuple(entry['snapshot']))
         clean_torrent = parent['kind'] == 'torrent' and remote(parent['dest']) and parent['options'].get('torrent_policy') == 'cleanup'
@@ -181,12 +182,12 @@ def cleanup_family(db, pid):
             stage = Path(parent['meta'].get('variant_stage') or (Path(config()['temp_dir']).expanduser() / parent['id']))
             safe_staging(stage.parent)
             if stage.name != parent['id']:
-                raise FlowError('Неверная временная папка источника; очистка запрещена')
+                raise FlowError(_t('Неверная временная папка источника; очистка запрещена'))
             # A requested local copy inside staging must never be erased with it.
             for job in [parent, *siblings]:
                 for target in job['meta'].get('variant_receipts', {}):
                     if not remote(target) and Path(target).resolve().is_relative_to(stage.resolve()):
-                        raise FlowError('Сохраняемая копия расположена во временной папке; автоматическая очистка запрещена.')
+                        raise FlowError(_t('Сохраняемая копия расположена во временной папке; автоматическая очистка запрещена.'))
             if stage.is_dir() and not stage.is_symlink():
                 shutil.rmtree(stage)
         db.update_meta(pid, variant_cleanup_done=True, variant_cleanup_error='')
@@ -221,13 +222,13 @@ def profile_key(job):
 
 def title(job):
     key = profile_key(job)
-    labels = {'original': 'Оригинал', 'high': '4K · сжатое', 'qhd': '1440p · сжатое',
-              'fhd': 'Full HD · сжатое', 'small': '720p · экономное', 'source': 'Исходник · временный'}
+    labels = {'original': _t('Оригинал'), 'high': _t('4K · сжатое'), 'qhd': _t('1440p · сжатое'),
+              'fhd': _t('Full HD · сжатое'), 'small': _t('720p · экономное'), 'source': _t('Исходник · временный')}
     dimensions = job['meta'].get('variant_dimensions', [])
     if key not in (None, 'source', 'original') and len(dimensions) == 1:
         w, h = dimensions[0]
         resolution = '4K' if w > 2560 or h > 1440 else '1440p' if w > 1920 or h > 1080 else 'Full HD' if w > 1280 or h > 720 else f'{w}×{h}'
-        tier = {'high': 'лучшее сжатое', 'qhd': 'баланс', 'fhd': 'компактное', 'small': 'экономное'}[key]
+        tier = {'high': _t('лучшее сжатое'), 'qhd': _t('баланс'), 'fhd': _t('компактное'), 'small': _t('экономное')}[key]
         return resolution + ' · ' + tier
     return labels.get(key, '')
 
@@ -235,20 +236,20 @@ def title(job):
 def status(job, by_id):
     pid = job['options'].get('variant_parent')
     if job['meta'].get('no_video_source'):
-        return 'Нет видео'
+        return _t('Нет видео')
     if job['state'] == 'queued' and pid:
         parent = by_id.get(pid)
         if not parent:
-            return 'Нет исходного задания'
+            return _t('Нет исходного задания')
         if not parent['meta'].get('variant_sources_ready'):
-            return 'Ждёт исходник'
+            return _t('Ждёт исходник')
         if parent['state'] not in ('done', 'seeding') and not job['run_requested']:
-            return 'После оригинала'
+            return _t('После оригинала')
     if job['state'] == 'processing':
         if profile_key(job) and job['meta'].get('variant_step') == 'encode':
-            return 'Сжимается'
-        local_status = {'checking_source': 'Проверка исходника', 'copying': 'Копируется',
-                        'checking_partial': 'Проверка копии', 'final_copy': 'Запись на диск'}
+            return _t('Сжимается')
+        local_status = {'checking_source': _t('Проверка исходника'), 'copying': _t('Копируется'),
+                        'checking_partial': _t('Проверка копии'), 'final_copy': _t('Запись на диск')}
         if label := local_status.get(job['meta'].get('local_copy_step')):
             return label
     from .db import STATES
@@ -263,40 +264,40 @@ def details(job, db):
     plan = job['options'].get('video_variants', {})
     targets = plan.get(key, [])
     label = title(job)
-    lines = ['Версия: ' + label]
+    lines = [_t('Версия: ') + label]
     if job['options'].get('variant_parent'):
-        lines.append('Порядок: ' + status(job, {parent['id']: parent}))
+        lines.append(_t('Порядок: ') + status(job, {parent['id']: parent}))
     if key == 'original':
-        lines.append('Сжатие: нет · исходный файл без изменений.')
+        lines.append(_t('Сжатие: нет · исходный файл без изменений.'))
     if key == 'source':
-        lines.append('Только подготовка версий: исходник не отправляется в назначение.')
+        lines.append(_t('Только подготовка версий: исходник не отправляется в назначение.'))
     if key not in ('source', 'original'):
-        lines.append('Сжатие: HEVC / MP4 · разрешение не увеличивается')
+        lines.append(_t('Сжатие: HEVC / MP4 · разрешение не увеличивается'))
     entries = parent['meta'].get('variant_sources', [])
     for entry in entries:
         name = Path(entry['dest'].split(':', 1)[-1]).name
         name = name if key in ('original', 'source') else copy_name(name, entry['info'], key)
         if key not in ('original', 'source'):
             s = settings(entry['info'], key)
-            lines.append(f"Кадр: {s['width']}×{s['height']} · " + ('HDR' if s['hdr'] else 'SDR'))
+            lines.append(_t('Кадр: {}×{} · ').format(s['width'], s['height']) + ('HDR' if s['hdr'] else 'SDR'))
         if 'destination' in targets:
             base = entry['dest'].rsplit('/', 1)[0] if '/' in entry['dest'] else entry['dest'].split(':', 1)[0] + ':'
-            lines.append(('Google Drive: ' if remote(entry['dest']) else 'Папка назначения: ') +
+            lines.append(('Google Drive: ' if remote(entry['dest']) else _t('Папка назначения: ')) +
                          (entry['dest'] if key == 'original' else join(base, name)))
         if 'local' in targets:
             # Final receipts contain the exact path, including relative subfolders.
             local_receipts = [p for p in job['meta'].get('variant_receipts', {}) if not remote(p)]
-            lines.append('Сохранить на Mac: ' + (', '.join(local_receipts) or str(Path(job['options'].get('variants_local_dir', '')) / retained_parent(job, Path(entry['path']), db) / name)))
+            lines.append(_t('Сохранить на Mac: ') + (', '.join(local_receipts) or str(Path(job['options'].get('variants_local_dir', '')) / retained_parent(job, Path(entry['path']), db) / name)))
     if not entries:
         if 'destination' in targets:
-            lines.append(('Google Drive · папка: ' if remote(job['dest']) else 'Папка назначения: ') + job['dest'])
+            lines.append((_t('Google Drive · папка: ') if remote(job['dest']) else _t('Папка назначения: ')) + job['dest'])
         if 'local' in targets:
-            lines.append('Сохранить на Mac: ' + job['options'].get('variants_local_dir', ''))
+            lines.append(_t('Сохранить на Mac: ') + job['options'].get('variants_local_dir', ''))
     keeps_local = 'local' in targets or ('destination' in targets and not remote(job['dest']))
     if keeps_local:
-        lines.append('Локальная копия этой версии: остаётся в выбранной папке.')
+        lines.append(_t('Локальная копия этой версии: остаётся в выбранной папке.'))
     else:
-        lines.append('Локальная копия этой версии: временная, удаляется после проверки отправки.')
+        lines.append(_t('Локальная копия этой версии: временная, удаляется после проверки отправки.'))
     original = job['meta'].get('original_bytes') or sum(e['snapshot'][2] for e in entries)
     if not original:
         original = parent['meta'].get('torrent_total_bytes') or parent['options'].get('expected_bytes', 0)
@@ -312,11 +313,11 @@ def details(job, db):
     if key not in ('source', 'original') and original and output:
         prefix = '' if measured else '≈ '
         difference = (1 - output / original) * 100
-        lines.append(f"Размер версии: {prefix}{pretty_bytes(output)}; оригинал: {pretty_bytes(original)}")
-        lines.append((f"Меньше оригинала на {prefix}{difference:.1f}% · {prefix}{original / output:.1f}×" if difference >= 0
-                      else f"Больше оригинала на {prefix}{-difference:.1f}%") + (' · предварительно' if not measured else ' · по готовым файлам'))
+        lines.append(_t('Размер версии: {}{}; оригинал: {}').format(prefix, pretty_bytes(output), pretty_bytes(original)))
+        lines.append((_t('Меньше оригинала на {}{:.1f}% · {}{:.1f}×').format(prefix, difference, prefix, original / output) if difference >= 0
+                      else _t('Больше оригинала на {}{:.1f}%').format(prefix, -difference)) + (_t(' · предварительно') if not measured else _t(' · по готовым файлам')))
     elif key not in ('source', 'original'):
-        lines.append('Уменьшение размера: уточняется после получения исходника.')
+        lines.append(_t('Уменьшение размера: уточняется после получения исходника.'))
     policy = parent['options']
     if parent['kind'] == 'upload':
         retain = not policy.get('delete_original')
@@ -324,14 +325,14 @@ def details(job, db):
         retain = policy.get('torrent_policy') != 'cleanup' or not remote(parent['dest'])
     else:
         retain = not policy.get('auto_cleanup', True)
-    lines.append('Исходник на Mac: ' + ('остаётся по выбранным настройкам.' if retain
-                 else 'удалён после проверки всех копий.' if parent['meta'].get('variant_cleanup_done')
-                 else 'удаляется только после проверки всех выбранных копий.'))
+    lines.append(_t('Исходник на Mac: ') + (_t('остаётся по выбранным настройкам.') if retain
+                 else _t('удалён после проверки всех копий.') if parent['meta'].get('variant_cleanup_done')
+                 else _t('удаляется только после проверки всех выбранных копий.')))
     if entries and (retain or not parent['meta'].get('variant_cleanup_done')):
-        lines.append(('Путь исходника на Mac: ' if retain else 'Временный исходник на Mac: ') + ', '.join(e['path'] for e in entries))
+        lines.append((_t('Путь исходника на Mac: ') if retain else _t('Временный исходник на Mac: ')) + ', '.join(e['path'] for e in entries))
     siblings = children(db, parent['id'])
     if parent['state'] == 'cancelled' or any(j['state'] == 'cancelled' for j in siblings):
-        lines.append('Одна из версий отменена: исходник сохранён для восстановления.')
+        lines.append(_t('Одна из версий отменена: исходник сохранён для восстановления.'))
     if parent['meta'].get('variant_cleanup_error'):
-        lines.append('Очистка отложена: ' + parent['meta']['variant_cleanup_error'])
+        lines.append(_t('Очистка отложена: ') + parent['meta']['variant_cleanup_error'])
     return '\n'.join(dict.fromkeys(lines))

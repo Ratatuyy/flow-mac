@@ -8,6 +8,7 @@ import httpx
 
 from .drive_upload import API, Drive, remote_config
 from .safety import FlowError, NetworkInterruption
+from .i18n import translate as _t
 
 WINDOW = 64 * 1024**2
 SLOW_AFTER = 4
@@ -30,7 +31,7 @@ class DriveRanges:
 
     def iter_range(self, start, length, stop):
         if start < 0 or length <= 0 or start + length > self.size:
-            raise FlowError('Неверный диапазон просмотра')
+            raise FlowError(_t('Неверный диапазон просмотра'))
         end = start + length - 1
         offset = start
         retry_offset = start
@@ -39,7 +40,7 @@ class DriveRanges:
         deadline = time.monotonic() + 90
         while offset <= end and attempt < 8:
             if stop.is_set():
-                raise FlowError('Просмотр завершён')
+                raise FlowError(_t('Просмотр завершён'))
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -67,10 +68,10 @@ class DriveRanges:
                         retry = bool(reasons & {'rateLimitExceeded', 'userRateLimitExceeded', 'backendError'})
                     if not retry:
                         if response.status_code in (403, 404):
-                            raise FlowError('Google Drive отказал в чтении файла. Проверьте доступ и квоту скачивания.')
+                            raise FlowError(_t('Google Drive отказал в чтении файла. Проверьте доступ и квоту скачивания.'))
                         expected = f'bytes {offset}-{request_end}/{self.size}'
                         if response.status_code != 206 or response.headers.get('Content-Range') != expected:
-                            raise FlowError('Google Drive вернул неверный диапазон файла; просмотр остановлен.')
+                            raise FlowError(_t('Google Drive вернул неверный диапазон файла; просмотр остановлен.'))
                         read_at = time.monotonic()
                         read_time, read_bytes = 0, 0
                         reconnect = False
@@ -78,9 +79,9 @@ class DriveRanges:
                             read_time += max(0, time.monotonic() - read_at)
                             read_bytes += len(block)
                             if stop.is_set():
-                                raise FlowError('Просмотр завершён')
+                                raise FlowError(_t('Просмотр завершён'))
                             if offset + len(block) > request_end + 1:
-                                raise FlowError('Google Drive вернул лишние байты диапазона.')
+                                raise FlowError(_t('Google Drive вернул лишние байты диапазона.'))
                             offset += len(block)
                             # One trickling range holds back every later range in
                             # source order. Try a new connection at its exact next
@@ -114,8 +115,8 @@ class DriveRanges:
                 pass  # Keep verified partial bytes; never expose URLs or Authorization.
             attempt += 1
             if attempt < 8 and stop.wait(min(.25 * 2 ** attempt, 2, max(0, deadline - time.monotonic()))):
-                raise FlowError('Просмотр завершён')
-        raise NetworkInterruption('Google Drive временно не отвечает на запросы фрагмента файла.')
+                raise FlowError(_t('Просмотр завершён'))
+        raise NetworkInterruption(_t('Google Drive временно не отвечает на запросы фрагмента файла.'))
 
 
 def drive_ranges(path, info):

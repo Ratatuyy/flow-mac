@@ -35,6 +35,8 @@ from .services import notify
 from .storage import remove_original, transfer, verify
 from .power import active_transfer
 from .queue_sizes import QueueSizes
+from . import i18n
+from .i18n import translate as _t
 
 STOP = threading.Event()
 
@@ -55,7 +57,7 @@ class Executor:
 
     def guard(self):
         if STOP.is_set() or self.db.job_control(self.job["id"]) in (None, "pause", "cancel"):
-            raise Interrupted("Остановлено")
+            raise Interrupted(_t("Остановлено"))
         # A full staging area must stop new downloads, not prevent draining an
         # already downloaded file to the cloud (including after a retry).
         if self.writing_stage:
@@ -70,7 +72,7 @@ class Executor:
             while not p.exists():
                 p = p.parent
             if shutil.disk_usage(p).free < float(self.cfg["min_free_gib"]) * GIB:
-                raise WaitSpace("На накопителе назначения достигнут резерв свободного места")
+                raise WaitSpace(_t("На накопителе назначения достигнут резерв свободного места"))
 
     def progress(self, value, speed=0, eta=0, state=None, *, downloaded=None, total=None, approximate=False):
         if value < 1 and time.monotonic() - self.last_progress < 0.4:
@@ -140,7 +142,7 @@ class Executor:
                 while not folder.exists():
                     folder = folder.parent
                 if shutil.disk_usage(folder).free < float(self.cfg["min_free_gib"]) * GIB:
-                    raise WaitSpace("На локальном накопителе достигнут резерв; исходник сохранён")
+                    raise WaitSpace(_t("На локальном накопителе достигнут резерв; исходник сохранён"))
         hs = transfer(
             path,
             dest,
@@ -258,7 +260,7 @@ class Executor:
                         receipts.pop(target, None)
                         self.db.update_meta(self.job["id"], variant_receipts=receipts)
                     if actual:
-                        raise VerificationError("Ранее отправленная версия изменилась. Исходник сохранён; проверьте назначение.")
+                        raise VerificationError(_t("Ранее отправленная версия изменилась. Исходник сохранён; проверьте назначение."))
                 pending.append((target, identity))
             if not pending:
                 continue
@@ -328,7 +330,7 @@ class Executor:
             if folder is None:
                 mkdir(dest)
             elif not folder.get("IsDir"):
-                raise FlowError("Выберите папку назначения, а не существующий файл")
+                raise FlowError(_t("Выберите папку назначения, а не существующий файл"))
             try:
                 quota = json_run(
                     [tool("rclone"), "about", dest.split(":", 1)[0] + ":", "--json", "--retries", "1"], timeout=30
@@ -337,7 +339,7 @@ class Executor:
                 if self.options.get("split_variants") and "destination" not in self.options.get("video_variants", {}).get("original", []):
                     expected = 0
                 if quota.get("free") is not None and quota["free"] < max(expected, 1024**2):
-                    raise WaitSpace("Недостаточно свободного места в облаке")
+                    raise WaitSpace(_t("Недостаточно свободного места в облаке"))
             except FlowError as e:
                 if isinstance(e, WaitSpace):
                     raise
@@ -369,7 +371,7 @@ class Executor:
                 if self.options.get("mode") == "stream":
                     # Separate audio/video and muxing require a seekable file. Fall back transparently and visibly.
                     self.db.update(
-                        self.job["id"], error="Источник требует объединения потоков: используется надёжный режим"
+                        self.job["id"], error=_t("Источник требует объединения потоков: используется надёжный режим")
                     )
                 path = engines.video(self.job["source"], self.stage, self.options, self.guard, self.progress)
                 name = self.options.get("name") or output_name(meta, self.options)
@@ -409,20 +411,20 @@ class Executor:
         source = Path(self.job["source"]).expanduser().absolute()
         require_volume(str(source), self.options.get("source_volume"))
         if source.is_symlink():
-            raise FlowError("Для загрузки выберите оригинал, а не символическую ссылку")
+            raise FlowError(_t("Для загрузки выберите оригинал, а не символическую ссылку"))
         if not source.exists():
-            raise FlowError("Исходный файл отсутствует")
+            raise FlowError(_t("Исходный файл отсутствует"))
         if not remote(self.job["dest"]):
             target = Path(self.job["dest"]).expanduser().resolve()
             if source.is_dir() and target.is_relative_to(source.resolve()):
-                raise FlowError("Нельзя копировать или перемещать папку внутрь самой себя")
+                raise FlowError(_t("Нельзя копировать или перемещать папку внутрь самой себя"))
             if source.is_file() and (target / source.name).resolve() == source.resolve():
-                raise FlowError("Источник и назначение совпадают; оригинал сохранён")
+                raise FlowError(_t("Источник и назначение совпадают; оригинал сохранён"))
         if self.options.get("delete_original") and synced(source):
-            raise FlowError("Удаление из синхронизируемой папки запрещено. Выберите копирование.")
+            raise FlowError(_t("Удаление из синхронизируемой папки запрещено. Выберите копирование."))
         is_file = source.is_file()
         if is_file and not transfer_file(source):
-            raise FlowError("Выбран служебный файл macOS. Выберите сам файл или папку.")
+            raise FlowError(_t("Выбран служебный файл macOS. Выберите сам файл или папку."))
         base = self.job["dest"]
         preserve = not is_file and self.options.get("preserve_source_folder")
         if preserve:
@@ -430,7 +432,7 @@ class Executor:
 
             base = join(base, safe_relative(source.name))
             if not remote(base) and Path(base).resolve().is_relative_to(source.resolve()):
-                raise FlowError("Источник и назначение совпадают; выберите другую папку")
+                raise FlowError(_t("Источник и назначение совпадают; выберите другую папку"))
             mkdir(base)
             paths = self.upload_tree(source, base, mkdir)
         else:
@@ -460,7 +462,7 @@ class Executor:
             if self.options.get("delete_original") and not deferred_move:
                 self.guard()
                 if hs is None:
-                    raise FlowError("Для удаления локального оригинала выберите отправку оригинала в назначение. Подготовленные версии сохранены.")
+                    raise FlowError(_t("Для удаления локального оригинала выберите отправку оригинала в назначение. Подготовленные версии сохранены."))
                 verify(p, final, hs)
                 remove_original(p, hs, snapshot)
             if sizes:
@@ -508,7 +510,7 @@ class Executor:
         owned = self.job["meta"].get("torrent_directory") == str(directory)
         if not owned and previous != directory.absolute() and not preview:
             raise FlowError(
-                "Этот торрент уже открыт в другой папке Flow. Используйте его готовые файлы или остановите прежнее задание."
+                _t("Этот торрент уже открыт в другой папке Flow. Используйте его готовые файлы или остановите прежнее задание.")
             )
         if not owned:
             for f in info.get("files", []):
@@ -516,7 +518,7 @@ class Executor:
                 target = directory / rel
                 if not target.resolve().is_relative_to(directory.resolve()) or target.exists():
                     raise FlowError(
-                        "В папке назначения уже есть файлы этого торрента. Выберите другую или пустую папку; существующие файлы сохранены."
+                        _t("В папке назначения уже есть файлы этого торрента. Выберите другую или пустую папку; существующие файлы сохранены.")
                     )
             meta = {**self.job["meta"], "torrent_directory": str(directory)}
             self.db.update(self.job["id"], meta=meta)
@@ -532,7 +534,7 @@ class Executor:
         try:
             info = tr.info(tid)
             if info.get("metadataPercentComplete", 0) < 1:
-                raise FlowError("Список файлов торрента ещё не получен. Повторите подготовку источника.")
+                raise FlowError(_t("Список файлов торрента ещё не получен. Повторите подготовку источника."))
             chosen = self.options.get("torrent_files")
             if chosen is not None:
                 tr.select(tid, chosen)
@@ -546,7 +548,7 @@ class Executor:
             if remote(self.job["dest"]):
                 space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
             elif shutil.disk_usage(directory).free < expected + self.cfg["min_free_gib"] * GIB:
-                raise WaitSpace("Торрент не помещается с учётом резерва; выберите другой накопитель")
+                raise WaitSpace(_t("Торрент не помещается с учётом резерва; выберите другой накопитель"))
             self.state("downloading")
             self.writing_stage = remote(self.job["dest"]) and info["percentDone"] < 1
             if info["percentDone"] < 1:
@@ -560,7 +562,7 @@ class Executor:
                 if info.get("status") == 0 and info["percentDone"] < 1:
                     # Honor an explicit pause even if it arrived during the RPC.
                     self.guard()
-                    raise FlowError("Transmission остановил торрент. Данные сохранены; запустите вручную.")
+                    raise FlowError(_t("Transmission остановил торрент. Данные сохранены; запустите вручную."))
                 if info["percentDone"] >= 1:
                     tr.pause(tid)
                     stop_deadline = time.monotonic() + 5
@@ -573,7 +575,7 @@ class Executor:
                         self.guard()
                         time.sleep(0.1)
                     if info["status"] != 0:
-                        raise FlowError("Transmission не подтвердил остановку. Файлы сохранены.")
+                        raise FlowError(_t("Transmission не подтвердил остановку. Файлы сохранены."))
                 current = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
                 total = sum(f["length"] for f in current)
                 done = total if info["percentDone"] >= 1 else sum(f.get("bytesCompleted", 0) for f in current)
@@ -620,9 +622,9 @@ class Executor:
         if group:
             siblings = [j for j in self.db.jobs() if j.get("group_id") == group]
             if all(j["state"] == "done" for j in siblings):
-                notify("Flow · подборка готова", f"Завершено файлов: {len(siblings)}", key=group)
+                notify(_t("Flow · подборка готова"), _t('Завершено файлов: {}').format(len(siblings)), key=group)
         elif not pending:
-            notify("Flow · очередь готова", "Все задания успешно завершены", key="queue", cooldown=10)
+            notify(_t("Flow · очередь готова"), _t("Все задания успешно завершены"), key="queue", cooldown=10)
 
 
 def transient_network_error(error, text):
@@ -678,11 +680,11 @@ def perform(job):
         if isinstance(e, WaitDisk) or code in (errno.ENXIO, errno.ENODEV, errno.ESTALE):
             state = "waiting_disk"
             if not isinstance(e, WaitDisk):
-                message = "Накопитель недоступен. Проверьте подключение."
+                message = _t("Накопитель недоступен. Проверьте подключение.")
         elif isinstance(e, WaitSpace) or code in (errno.ENOSPC, errno.EDQUOT):
             state = "waiting_space"
             if not isinstance(e, WaitSpace):
-                message = "Не хватает места для записи. Освободите место на накопителе."
+                message = _t("Не хватает места для записи. Освободите место на накопителе.")
         elif any(s in message.lower() for s in ("storagequotaexceeded", "storage quota has been exceeded")):
             state = "waiting_space"
         elif transient_network_error(e, message.lower()):
@@ -690,35 +692,35 @@ def perform(job):
             retry['failures'] = attempts
             state = "waiting_network" if attempts <= limit else "error"
             if job['kind'] == 'cloud':
-                message = ("Прервалась связь с Google Диском. Проверенные данные сохранены. "
-                           + ("Flow продолжит автоматически." if state == 'waiting_network'
-                              else "Попытки закончились. Проверьте сеть и нажмите «Продолжить»."))
+                message = (_t("Прервалась связь с Google Диском. Проверенные данные сохранены. ")
+                           + (_t("Flow продолжит автоматически.") if state == 'waiting_network'
+                              else _t("Попытки закончились. Проверьте сеть и нажмите «Продолжить».")))
         else:
             state = "error"
         if state != 'waiting_space' and any(x in technical.lower() for x in ("quota exceeded", "ratelimit", "rate_limit")):
             action = (
-                "Flow повторит попытку автоматически."
+                _t("Flow повторит попытку автоматически.")
                 if state == "waiting_network"
-                else "Нажмите «Возобновить / повторить»."
+                else _t("Нажмите «Возобновить / повторить».")
             )
-            message = "Google Drive ограничил запросы OAuth-проекта rclone. Файлы сохранены. " + action
+            message = _t("Google Drive ограничил запросы OAuth-проекта rclone. Файлы сохранены. ") + action
         elif any(
             x in message.lower()
             for x in ("invalid_grant", "invalid credentials", "unauthorized", "token has been expired")
         ):
-            message = "Облаку нужна повторная авторизация rclone. Оригиналы сохранены; откройте диагностику."
+            message = _t("Облаку нужна повторная авторизация rclone. Оригиналы сохранены; откройте диагностику.")
         elif "requested format is not available" in message.lower():
-            message = "Источник не предлагает выбранное качество или формат. Выберите «Лучшее» или другой формат. Временные файлы сохранены."
+            message = _t("Источник не предлагает выбранное качество или формат. Выберите «Лучшее» или другой формат. Временные файлы сохранены.")
         elif any(s in message.lower() for s in ("clip was deleted", "video has been removed", "video is unavailable")):
-            message = "Источник сообщает, что видео удалено или недоступно. Проверьте ссылку и доступ к нему на сайте."
+            message = _t("Источник сообщает, что видео удалено или недоступно. Проверьте ссылку и доступ к нему на сайте.")
         delay = 60
         if state == 'waiting_network':
-            limited = any(s in technical.lower() for s in ('429', 'quota', 'ratelimit', 'rate_limit', 'ограничил'))
+            limited = any(s in technical.lower() for s in ('429', 'quota', 'ratelimit', 'rate_limit', 'rate limit', 'ограничил'))
             delay = min(900, (60 if limited else 15) * 2 ** min(attempts - 1, 6))
         if not db.fail_attempt(job['id'], state, message, time.time() + delay, retry):
             return
         if state != 'waiting_network' and job["options"].get("notifications", True):
-            notify("Flow · требуется внимание", message[:180], key=state, cooldown=300)
+            notify(_t("Flow · требуется внимание"), message[:180], key=state, cooldown=300)
         logging.warning("job=%s state=%s %s detail=%s", job["id"], state, message, technical)
 
 
@@ -744,7 +746,7 @@ def worker():
         for j in db.jobs():
             if j["kind"] == "torrent" and j["state"] in (*ACTIVE, "waiting_network", "waiting_disk", "waiting_space"):
                 db.update(j["id"], state="paused", control="", run_requested=0, speed=0, eta=0,
-                          error="Торрент приостановлен после перезапуска Flow")
+                          error=_t("Торрент приостановлен после перезапуска Flow"))
                 continue
             clean_torrent = (
                 j["kind"] == "torrent" and remote(j["dest"]) and j["options"].get("torrent_policy") == "cleanup"
@@ -758,7 +760,7 @@ def worker():
                     shutil.rmtree(stage)
             if j["state"] in ACTIVE and j["state"] != "seeding":
                 state = "paused" if j["control"] == "pause" else "cancelled" if j["control"] == "cancel" else "queued"
-                db.update(j["id"], state=state, control="", error="Восстановлено после остановки", next_try=0)
+                db.update(j["id"], state=state, control="", error=_t("Восстановлено после остановки"), next_try=0)
         for j in db.jobs():
             if split_family(j["options"]) and j["state"] in ("done", "seeding"):
                 finish_cleanup(db, j)
@@ -776,6 +778,7 @@ def worker():
                                            for job in futures.values())
                     job = db.claim_next(limit, allow_serial=not automatic_serial)
                     if job:
+                        i18n.LANGUAGE = i18n.saved_language()
                         futures[pool.submit(perform, job)] = job
                         continue
                 STOP.wait(0.5)

@@ -7,22 +7,23 @@ import uuid
 import threading
 from contextlib import contextmanager
 from .config import HOME, init_paths
+from .i18n import translate as _t
 
 STATES = {
-    "queued": "Ожидает",
-    "analyzing": "Анализируется",
-    "downloading": "Скачивается",
-    "processing": "Обрабатывается",
-    "uploading": "Загружается в облако",
-    "verifying": "Проверяется",
-    "done": "Завершено",
-    "paused": "Приостановлено",
-    "waiting_network": "Ожидает сеть / сервис",
-    "waiting_disk": "Ожидает накопитель",
-    "waiting_space": "Ожидает место",
-    "error": "Ошибка",
-    "cancelled": "Отменено",
-    "seeding": "Раздаётся",
+    "queued": _t("Ожидает"),
+    "analyzing": _t("Анализируется"),
+    "downloading": _t("Скачивается"),
+    "processing": _t("Обрабатывается"),
+    "uploading": _t("Загружается в облако"),
+    "verifying": _t("Проверяется"),
+    "done": _t("Завершено"),
+    "paused": _t("Приостановлено"),
+    "waiting_network": _t("Ожидает сеть / сервис"),
+    "waiting_disk": _t("Ожидает накопитель"),
+    "waiting_space": _t("Ожидает место"),
+    "error": _t("Ошибка"),
+    "cancelled": _t("Отменено"),
+    "seeding": _t("Раздаётся"),
 }
 ACTIVE = ("analyzing", "downloading", "processing", "uploading", "verifying", "seeding")
 
@@ -115,7 +116,7 @@ class Database:
                 (jid, kind, source, title, dest, json.dumps(options), json.dumps(meta or {}), time.time(), group_id),
             )
             c.execute(
-                "INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)", (jid, time.time(), "queued", "Добавлено")
+                "INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)", (jid, time.time(), "queued", _t("Добавлено"))
             )
             if options.get("expected_bytes"):
                 c.execute(
@@ -132,9 +133,9 @@ class Database:
             c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
             if not row:
-                raise ValueError("Задание не найдено")
+                raise ValueError(_t("Задание не найдено"))
             if row["state"] in ACTIVE:
-                raise ValueError("Для разделения версий сначала приостановите задание")
+                raise ValueError(_t("Для разделения версий сначала приостановите задание"))
             options = {**json.loads(row["options"]), "split_variants": True}
             c.execute("UPDATE jobs SET options=? WHERE id=?", (json.dumps(options), jid))
             from .variant_jobs import create_children
@@ -199,7 +200,7 @@ class Database:
             "run_requested",
         }
         if not values or not set(values) <= allowed:
-            raise ValueError("Недопустимое поле задания")
+            raise ValueError(_t("Недопустимое поле задания"))
         with self.connect() as c:
             previous = c.execute("SELECT state FROM jobs WHERE id=?", (jid,)).fetchone()
             c.execute(
@@ -314,7 +315,7 @@ class Database:
             c.execute("BEGIN IMMEDIATE")
             job = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
             if not job:
-                raise ValueError("Задание не найдено")
+                raise ValueError(_t("Задание не найдено"))
             values = {}
             if action == "resume":
                 if job["state"] in (*ACTIVE, "done", "cancelled"):
@@ -344,14 +345,14 @@ class Database:
             elif action == "forget":
                 dependent = c.execute("SELECT state,options FROM jobs WHERE kind='variant'").fetchall()
                 if any(json.loads(r['options']).get('variant_parent') == jid and r['state'] not in ('done','cancelled') for r in dependent):
-                    raise ValueError("Сначала завершите зависимые версии: им нужен исходник этого задания")
+                    raise ValueError(_t("Сначала завершите зависимые версии: им нужен исходник этого задания"))
                 pid = json.loads(job['options']).get('variant_parent', jid)
                 parent = c.execute("SELECT * FROM jobs WHERE id=?", (pid,)).fetchone()
                 siblings = [r for r in dependent if json.loads(r['options']).get('variant_parent') == pid]
                 if parent and siblings and all(r['state'] == 'done' for r in siblings) and parent['state'] in ('done','seeding') and not json.loads(parent['meta']).get('variant_cleanup_done'):
-                    raise ValueError("Подождите завершения проверки и очистки исходника всех версий")
+                    raise ValueError(_t("Подождите завершения проверки и очистки исходника всех версий"))
                 if job["state"] not in ("done", "cancelled", "error", "paused"):
-                    raise ValueError("Сначала остановите задание")
+                    raise ValueError(_t("Сначала остановите задание"))
                 c.execute("DELETE FROM jobs WHERE id=?", (jid,))
                 c.execute("DELETE FROM events WHERE job_id=?", (jid,))
                 return
@@ -359,13 +360,13 @@ class Database:
                 for child in c.execute("SELECT id,state,options FROM jobs WHERE kind='variant'").fetchall():
                     if json.loads(child['options']).get('variant_parent') == jid and child['state'] not in ('done','cancelled'):
                         c.execute("UPDATE jobs SET state='cancelled',control='',error=?,finished=? WHERE id=?",
-                                  ('Исходник отменён до завершения скачивания', time.time(), child['id']))
+                                  (_t('Исходник отменён до завершения скачивания'), time.time(), child['id']))
             if values:
                 c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in values) + " WHERE id=?",
                           [*values.values(), jid])
                 if "state" in values and values["state"] != job["state"]:
                     c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)",
-                              (jid, time.time(), values["state"], "Запущено вручную" if action == "resume" else "В последовательную очередь" if action == "queue" else ""))
+                              (jid, time.time(), values["state"], _t("Запущено вручную") if action == "resume" else _t("В последовательную очередь") if action == "queue" else ""))
 
     def events(self, jid):
         with self.connect() as c:
