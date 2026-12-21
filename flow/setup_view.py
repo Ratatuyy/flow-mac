@@ -4,15 +4,17 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
+import webbrowser
 from pathlib import Path
 
 from rich.text import Text
 from textual import on, work
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Select, Static
+from textual.widgets import Button, Checkbox, Collapsible, Select, Static
 
 from .capacity import mounted_volumes
+from .components import BREW_RELEASE, IINA_SITE, PACKAGES, brew_page, check_tools, install_tools
 from .config import config, save_config, tool
 from .db import Database
 from .dialogs import choose_folder
@@ -58,24 +60,13 @@ def connect_drive(name):
     return name
 
 
-def local_tools():
-    groups = [("Видео с сайтов", ("yt-dlp", "ffmpeg", "ffprobe")),
-              ("Google Диск", ("rclone",)), ("Торренты", ("transmission-daemon",))]
-    lines = ["✓  Ссылки на файлы и копирование доступны сразу"]
-    for label, names in groups:
-        missing = []
-        for name in names:
-            try:
-                tool(name)
-            except RuntimeError:
-                missing.append(name)
-        lines.append(("·  " + label + " · нужен " + ", ".join(missing)) if missing else "✓  " + label)
-    return "\n".join(lines)
+class PackageChoice(Checkbox):
+    BUTTON_INNER = "✓"
 
 
 class QuickSetup(ModalScreen):
     BINDINGS = [("escape", "skip", "Позже")]
-    titles = ("Куда сохранять файлы?", "Подключим Google Диск?", "Можно начинать")
+    titles = ("Добро пожаловать в Flow", "Куда сохранять файлы?", "Подключим Google Диск?", "Ваши настройки")
 
     def __init__(self):
         super().__init__()
@@ -84,33 +75,64 @@ class QuickSetup(ModalScreen):
         self.drive = ""
         self.step = 0
         self.busy = False
+        self.tools = {}
+        self.checking = False
 
     def compose(self):
         with Vertical(id="setup-panel"):
             yield Static("", id="setup-step")
             yield Static("", id="setup-title", classes="section")
             with VerticalScroll(id="setup-content"):
+                with Vertical(classes="setup-page", id="setup-tools"):
+                    yield Static("Прямые ссылки и копирование уже доступны.", id="setup-basic")
+                    yield Static("Проверяем программы на Mac…", id="setup-tools-note")
+                    with Vertical(id="setup-programs"):
+                        for package in PACKAGES:
+                            yield Static("", id="state-" + package, classes="pkg-state")
+                            yield PackageChoice(id="pkg-" + package, classes="pkg")
+                    with Horizontal(id="setup-brew-actions"):
+                        yield Button("Установить выбранное", id="setup-install", variant="primary")
+                        yield Button("Открыть Homebrew ↗", id="setup-brew")
+                        yield Button("Проверить снова", id="setup-recheck")
+                    yield Button("Скачать IINA с сайта ↗", id="setup-iina", classes="text-action")
+                    with Collapsible(title="Что выбрать и зачем нужен Homebrew?"):
+                        yield Static("Homebrew устанавливает программы на Mac. Для видео отметьте yt-dlp, Deno и FFmpeg. "
+                                     "Для Google Диска нужен rclone, для просмотра в отдельном окне — IINA. "
+                                     "Торренты требуют Transmission и сети, где разрешён P2P. "
+                                     "«Далее» пропускает установку. Вернуться можно из «Помощи».")
+                    with Collapsible(title="Как закончить установку вручную?"):
+                        yield Static("После установки Homebrew или IINA нажмите «Проверить снова». "
+                                     "Перенесите IINA в «Программы». Если macOS предлагает установить инструменты "
+                                     "разработчика, подтвердите в системном окне.")
+                        yield Static("", id="setup-manual")
                 with Vertical(classes="setup-page", id="setup-page-0"):
                     yield Static("Сюда попадёт первая загрузка. Для каждого файла папку можно менять.")
                     yield Static("", id="setup-location")
                     yield Button("Выбрать папку в Finder…", id="setup-folder")
                     yield Static("Свободное место в верхней строке", classes="section")
                     yield Select([("Только Mac и подключённое облако", "off")], allow_blank=False, id="setup-volume")
-                    yield Static("Индикатор не меняет папку загрузки. Внешний или сетевой диск должен быть подключён к Mac.")
+                    with Collapsible(title="Как выбрать флешку или сетевой диск?"):
+                        yield Static("Подключите диск и выберите на нём папку в Finder. Список ниже пути меняет только индикатор свободного места.")
                     yield Button("Обновить список дисков", id="setup-rescan", classes="text-action")
                 with Vertical(classes="setup-page", id="setup-page-1"):
-                    yield Static("Для скачивания из облака и просмотра. Можно пропустить и вернуться из настроек.")
+                    yield Static("Для загрузки и просмотра из облака. Без Диска просто нажмите «Далее».")
                     yield Select([], prompt="Уже подключённые аккаунты", id="setup-drives")
                     yield Button("Проверить и выбрать", id="setup-verify", disabled=True)
                     yield Button("Подключить через Google…", id="setup-login", disabled=True)
                     yield Static("Вход откроется в браузере. Для чтения и записи rclone запросит доступ к Диску и сохранит подключение на Mac.")
                     yield Static("", id="setup-drive-note")
+                    yield Button("← К программам", id="setup-to-tools", classes="text-action")
                     yield Button("Сохранять в «Мой диск»", id="setup-use-drive", disabled=True)
+                    with Collapsible(title="Зачем давать доступ и что делать при ошибке?"):
+                        yield Static("Доступ позволяет открыть ваши папки и проверить загруженные копии. "
+                                     "Завершите вход в браузере и вернитесь в Flow. Если подключение уже есть, "
+                                     "выберите его и нажмите «Проверить и выбрать».")
                 with Vertical(classes="setup-page", id="setup-page-2"):
                     yield Static("", id="setup-result")
                     yield Static("На этом Mac", classes="section")
-                    yield Static(Text(local_tools()))
-                    yield Static("В «Добавить» вставьте ссылку и нажмите «Начать загрузку». Прогресс появится в «Очереди».", classes="muted")
+                    yield Static("Проверяем программы…", id="setup-summary")
+                    yield Button("Проверить программы", id="setup-return", classes="text-action")
+                    yield Static("Добавить  →  Размер и сведения  →  Начать загрузку\nПрогресс появится в «Очереди». Помощь — F1.", classes="muted")
             yield Static("", id="setup-status")
             with Horizontal(id="setup-actions"):
                 yield Button("Позже", id="setup-cancel")
@@ -119,28 +141,111 @@ class QuickSetup(ModalScreen):
 
     def on_mount(self):
         self.show_step()
+        self.inspect_tools()
         self.scan()
         self.query_one("#setup-next").focus()
+
+    def on_resize(self, event):
+        self.set_class(event.size.height < 31, "compact-setup")
 
     def show_step(self):
         from .ui import destination_label
 
-        self.query_one("#setup-step", Static).update(f"Flow   ·   Шаг {self.step + 1} из 3")
+        self.query_one("#setup-step", Static).update(f"Flow   ·   Шаг {self.step + 1} из 4")
         self.query_one("#setup-title", Static).update(self.titles[self.step])
         for i, page in enumerate(self.query(".setup-page")):
             page.display = self.step == i
         self.query_one("#setup-back").display = self.step != 0
-        self.query_one("#setup-next", Button).label = ("Далее", "Далее", "Готово")[self.step]
+        self.query_one("#setup-next", Button).label = "Готово" if self.step == 3 else "Далее"
         self.query_one("#setup-location", Static).update(Text(destination_label(self.folder)))
         self.query_one("#setup-result", Static).update(Text(
             "Сохранение  ·  " + destination_label(self.folder) +
             "\nВидео  ·  только оригинал, сжатие выключено" +
-            ("\nПросмотр  ·  " + self.drive if self.drive else "")))
+            ("\n✓  Диск проверен  ·  " + self.drive if self.drive else "\nGoogle Диск  ·  подключение не проверялось")))
         self.query_one("#setup-content").scroll_home(animate=False)
         self.status("")
 
     def status(self, message):
         self.query_one("#setup-status", Static).update(Text(message))
+
+    def inspect_tools(self, selected=()):
+        self.checking = True
+        if not self.tools:
+            for selector in ("#setup-programs", "#setup-brew-actions", "#setup-iina"):
+                self.query_one(selector).display = False
+        self.query_one("#setup-programs").disabled = True
+        self.query_one("#setup-brew-actions").disabled = True
+        self.query_one("#setup-tools-note", Static).update("Проверяем программы на Mac…")
+        if selected:
+            self.busy = True
+            self.query_one("#setup-actions").disabled = True
+        self.check_packages(selected)
+
+    @work(thread=True, group="setup-tools")
+    def check_packages(self, selected):
+        if selected:
+            try:
+                install_tools(selected, lambda name: self.app.call_from_thread(
+                    self.status, f"Устанавливаем {name}… Это может занять несколько минут."))
+            except (OSError, RuntimeError, ValueError):
+                pass  # Recheck each tool, including when a previous package succeeded.
+            self.app.call_from_thread(self.status, "Проверяем результат…")
+        tools = check_tools()
+        if self.is_mounted:
+            self.app.call_from_thread(self.show_packages, tools, selected)
+
+    def show_packages(self, tools, selected):
+        if not self.is_mounted:
+            return
+        self.checking = False
+        if selected:
+            self.busy = False
+            self.query_one("#setup-actions").disabled = False
+            failed = [p for p in selected if tools[p] != "ok"]
+            self.status("Готово. Программы проверены." if not failed else
+                        "Не удалось установить " + ", ".join(failed) + ". Откройте подсказку о ручной установке.")
+        brew = tools["brew"] == "ok"
+        missing = [p for p in PACKAGES if tools[p] != "ok"]
+        self.query_one("#setup-programs").disabled = False
+        self.query_one("#setup-programs").display = True
+        self.query_one("#setup-brew-actions").display = True
+        self.query_one("#setup-brew-actions").disabled = False
+        self.query_one("#setup-install").display = bool(missing and brew)
+        self.query_one("#setup-brew").display = not brew
+        self.query_one("#setup-iina").display = "iina" in missing
+        for package, (task, _) in PACKAGES.items():
+            box = self.query_one("#pkg-" + package, Checkbox)
+            ok = tools[package] == "ok"
+            box.display = not ok and brew
+            box.value = tools[package] == "missing" and (
+                box.value if self.tools.get(package) == "missing" else package != "transmission-cli")
+            label = task if package == "iina" else task + "  ·  " + package
+            if tools[package] == "broken":
+                label += "  ·  ошибка запуска"
+            box.label = label
+            state = self.query_one("#state-" + package, Static)
+            state.display = not box.display
+            state.update(Text(("✓  " + label + "  ·  готово") if ok else "·  " + label))
+            state.set_class(ok, "pkg-ready")
+        self.tools = tools
+        if not brew:
+            note = ("Homebrew не найден." if tools["brew"] == "missing" else "Homebrew не запускается.")
+            note += (" Скачайте и откройте .pkg, затем повторите проверку." if brew_page() == BREW_RELEASE
+                     else " Выполните инструкцию на brew.sh и повторите проверку.")
+        elif missing:
+            note = "Homebrew готов. Отметьте программы для установки."
+        else:
+            note = "✓  Homebrew и все программы на месте. Можно идти дальше."
+        self.query_one("#setup-tools-note", Static).update(note)
+        manual = ["brew install " + ("--cask " if p == "iina" else "") + p for p in missing]
+        self.query_one("#setup-manual", Static).update(Text(
+            "Команды для Терминала после установки Homebrew\n" + "\n".join(manual) if manual else ""))
+        self.query_one("#setup-summary", Static).update(Text(
+            "✓  Все программы найдены" if not missing else
+            "Пока недоступно\n" + "\n".join("·  " + PACKAGES[p][0] + " — " + p for p in missing)))
+        self.query_one("#setup-return").display = bool(missing)
+        if tools["rclone"] == "ok" and (selected or getattr(self, "drive_error", False)):
+            self.scan()
 
     @work(thread=True, exclusive=True, group="setup-scan")
     def scan(self):
@@ -168,6 +273,8 @@ class QuickSetup(ModalScreen):
     def show_drives(self, names):
         if not self.is_mounted or self.drive:
             return
+        self.drive_error = names is None
+        self.query_one("#setup-to-tools").display = self.drive_error
         box = self.query_one("#setup-drives", Select)
         box.display = self.query_one("#setup-verify").display = bool(names)
         self.query_one("#setup-login").disabled = names is None
@@ -177,7 +284,7 @@ class QuickSetup(ModalScreen):
             box.value = current if current in names else names[0]
             self.query_one("#setup-verify").disabled = False
         self.query_one("#setup-drive-note", Static).update(
-            "Для Диска установите rclone командой brew install rclone или проверьте его настройки." if names is None else "")
+            "Нужен rclone. Вернитесь к программам, установите его или проверьте настройки." if names is None else "")
 
     def action_skip(self):
         if not self.busy:
@@ -192,6 +299,23 @@ class QuickSetup(ModalScreen):
         action = event.button.id
         if action == "setup-cancel":
             self.action_skip()
+        elif action in ("setup-brew", "setup-iina"):
+            url = brew_page() if action == "setup-brew" else IINA_SITE
+            try:
+                opened = webbrowser.open(url)
+            except (OSError, webbrowser.Error):
+                opened = False
+            self.status("После установки нажмите «Проверить снова»." if opened else "Откройте " + url)
+        elif action in ("setup-recheck", "setup-install") and not self.checking:
+            self.status("")
+            selected = [p for p in PACKAGES if self.tools[p] != "ok" and self.query_one("#pkg-" + p, Checkbox).value]
+            if action == "setup-install" and (not selected or self.tools["brew"] != "ok"):
+                self.status("Отметьте нужные программы или нажмите «Далее».")
+                return
+            self.inspect_tools(selected if action == "setup-install" else ())
+        elif action in ("setup-to-tools", "setup-return"):
+            self.step = 0
+            self.show_step()
         elif action == "setup-rescan":
             self.scan()
         elif action in ("setup-folder", "setup-login", "setup-verify"):
@@ -205,9 +329,9 @@ class QuickSetup(ModalScreen):
             self.choose(action, drive)
         elif action == "setup-use-drive" and self.drive:
             self.folder = self.drive
-            self.step = 2
+            self.step = 3
             self.show_step()
-        elif action == "setup-next" and self.step == 2:
+        elif action == "setup-next" and self.step == 3:
             self.finish()
         elif action in ("setup-back", "setup-next"):
             self.step += 1 if action == "setup-next" else -1

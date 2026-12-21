@@ -27,23 +27,49 @@ find_python() {
   done
   return 1
 }
+ask() {
+  local reply
+  [[ -t 0 ]] || return 1
+  read -r -p "$1 [y/N] " reply || return 1
+  [[ "$reply" =~ ^([Yy]|[Дд]|yes|да)$ ]]
+}
+if ! python="$(find_python)"; then
+  echo "Для запуска Flow нужен Python 3.11, 3.12 или 3.13."
+  if ! command -v brew >/dev/null; then
+    site=https://brew.sh/
+    if [[ "$(uname -m)" == arm64 ]]; then
+      site=https://github.com/Homebrew/brew/releases/latest
+      echo "На странице Homebrew выберите файл .pkg и откройте его."
+    fi
+    echo "Homebrew не найден. Установите его с $site или установите Python 3.13 с https://www.python.org/downloads/macos/."
+    if ask "Открыть страницу Homebrew?"; then
+      open "$site" || echo "Откройте ссылку в браузере."
+      read -r -p "После установки нажмите Enter для повторной проверки. " _
+      hash -r
+    fi
+  fi
+  if ! python="$(find_python)"; then
+    if command -v brew >/dev/null && { (( with_tools )) || ask "Установить Python 3.13 через Homebrew?"; }; then
+      brew install python@3.13 || echo "Проверьте сеть и доступное место на Mac." >&2
+    fi
+    python="$(find_python)" || { echo "Python не найден. После установки повторите bash install.sh --open" >&2; exit 1; }
+  fi
+fi
 missing=()
-python="$(find_python)" || missing+=(python@3.13)
 if (( with_tools )); then
   command -v yt-dlp >/dev/null || missing+=(yt-dlp)
+  command -v deno >/dev/null || missing+=(deno)
   if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then missing+=(ffmpeg); fi
   command -v rclone >/dev/null || missing+=(rclone)
   command -v transmission-daemon >/dev/null || missing+=(transmission-cli)
 fi
 if (( ${#missing[@]} )); then
-  if (( ! with_tools )) || ! command -v brew >/dev/null; then
-    echo "Нужны программы: ${missing[*]}. Установите их и повторите команду." >&2
-    echo "С Homebrew (https://brew.sh): brew install ${missing[*]}" >&2
-    exit 1
+  if command -v brew >/dev/null; then
+    echo "Устанавливаем через Homebrew: ${missing[*]}"
+    brew install "${missing[@]}" || echo "Часть программ не установлена. Повторите проверку в мастере Flow." >&2
+  else
+    echo "Homebrew не найден. Откройте быструю настройку в Flow, чтобы добавить программы."
   fi
-  echo "Устанавливаем через Homebrew: ${missing[*]}"
-  brew install "${missing[@]}" || { echo "Homebrew не завершил установку. Для базовой версии запустите bash install.sh." >&2; exit 1; }
-  python="$(find_python)" || { echo "Python 3.11–3.13 не найден. Проверьте PATH." >&2; exit 1; }
 fi
 "$python" -I install.py
 if [[ ":${original_path:-}:" != *":$HOME/.local/bin:"* ]]; then

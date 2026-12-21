@@ -11,6 +11,11 @@ from flow.safety import FlowError
 from flow.ui import FlowApp
 
 
+@pytest.fixture(autouse=True)
+def programs(monkeypatch):
+    monkeypatch.setattr(setup_view, "check_tools", lambda: dict.fromkeys(["brew", *setup_view.PACKAGES], "ok"))
+
+
 def test_choose_named_volume_with_spaces_and_skip_disconnected(monkeypatch):
     calls = []
     def run(args, **kw):
@@ -79,6 +84,8 @@ async def test_first_run_local_then_reopen_and_connect(monkeypatch, tmp_path, si
         setup = app.screen
         assert isinstance(setup, setup_view.QuickSetup)
         assert setup.query_one("#setup-next").region.bottom <= size[1]
+        assert await pilot.click("#setup-next")
+        await pilot.pause(.15)
         setup.query_one("#setup-folder").press()
         await pilot.pause(.2)
         setup.query_one("#setup-volume", Select).value = "/Volumes/Portable"
@@ -90,6 +97,8 @@ async def test_first_run_local_then_reopen_and_connect(monkeypatch, tmp_path, si
         assert not setup_view.first_run()
         app.query_one("#setup-open").press()
         await pilot.pause(.2)
+        await pilot.click("#setup-next")
+        await pilot.pause(.15)
         await pilot.click("#setup-next")
         await pilot.pause(.15)
         app.screen.query_one("#setup-verify").press()
@@ -123,3 +132,94 @@ async def test_new_user_can_skip_without_changing_existing_choices(monkeypatch):
             assert app.variant_options()["video_variants"] is None
             assert "сжатие выключено" in str(app.query_one("#version-plan", Static).content)
             assert app.query_one("#variant-dest-original", Checkbox).value
+
+
+def test_brew_install_only_uses_requested_packages(monkeypatch):
+    from flow import components
+
+    calls = []
+
+    def run(args, **kw):
+        assert kw["stdin"] == subprocess.DEVNULL and not kw.get("shell")
+        calls.append(args)
+        if args[-1] == "deno":
+            raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(components, "tool", lambda name: "/test/bin/" + name)
+    monkeypatch.setattr(components.subprocess, "run", run)
+    with pytest.raises(ValueError):
+        components.install_tools(["--force"], lambda p: None)
+    assert components.install_tools(["deno", "iina"], lambda p: None) == ["deno"]
+    assert calls == [["/test/bin/brew", "install", "deno"], ["/test/bin/brew", "install", "--cask", "iina"]]
+    calls.clear()
+    result = components.check_tools()
+    assert result["brew"] == "ok" and result["ffmpeg"] == "ok"
+    assert ["/test/bin/transmission-daemon", "--version"] in calls
+    assert all(args[-1] in ("-version", "--version", "version") for args in calls)
+
+
+@pytest.mark.parametrize("size", [(64, 22), (92, 39)])
+async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size):
+    from textual.widgets import Button
+
+    tools = dict.fromkeys(["brew", *setup_view.PACKAGES], "missing")
+    opened, installed = [], []
+
+    def install(selected, progress):
+        for package in selected:
+            installed.append(package)
+            progress(package)
+            if package != "iina":
+                tools[package] = "ok"
+
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    monkeypatch.setattr(setup_view, "check_tools", tools.copy)
+    monkeypatch.setattr(setup_view, "install_tools", install)
+    monkeypatch.setattr(setup_view.webbrowser, "open", lambda url: opened.append(url) or True)
+    app = FlowApp()
+    async with app.run_test(size=size) as pilot:
+        app.open_setup()
+        await pilot.pause(.25)
+        screen = app.screen
+        assert not screen.query_one("#setup-install").display
+        assert await pilot.click("#setup-brew")
+        assert opened == [setup_view.brew_page()] and not installed
+        tools["brew"] = tools["deno"] = "ok"
+        assert await pilot.click("#setup-recheck")
+        await pilot.pause(.2)
+        assert not screen.query_one("#pkg-deno").display
+        assert not screen.query_one("#pkg-transmission-cli", Checkbox).value
+        screen.query_one("#pkg-rclone", Checkbox).value = False
+        assert screen.query_one("#setup-install").region.bottom <= screen.query_one("#setup-content").region.bottom
+        assert await pilot.click("#setup-install")
+        await pilot.pause(.2)
+        assert installed == ["yt-dlp", "ffmpeg", "iina"]
+        assert "iina" in str(screen.query_one("#setup-status", Static).content)
+        assert not screen.query_one("#setup-next", Button).disabled
+        assert screen.query_one("#setup-iina").display
+        assert not screen.query_one("#pkg-rclone", Checkbox).value
+        await pilot.press("escape")
+
+
+async def test_search_help_and_open_setup(monkeypatch):
+    from textual.widgets import Input
+
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    app = FlowApp()
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.press("f1")
+        await pilot.pause()
+        search = app.query_one("#help-search", Input)
+        search.value = "ФЛЕШКА"
+        await pilot.pause()
+        cards = [c for c in app.query("#help-questions Collapsible") if c.display]
+        assert len(cards) == 1 and not cards[0].collapsed
+        search.value = "ничегонет"
+        await pilot.pause()
+        assert app.query_one("#help-empty").display
+        assert await pilot.click("#help-setup")
+        await pilot.pause()
+        assert isinstance(app.screen, setup_view.QuickSetup)
+        await pilot.press("escape")

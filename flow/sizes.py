@@ -52,13 +52,13 @@ def resolution_label(dimensions):
 def size_label(info):
     if not info:
         return "Уточняется…"
-    if not info.get("bytes"):
+    if not info.get("bytes") and not info.get("known"):
         return "Не сообщён"
     return ("≈ " if info.get("approximate") else "") + pretty_bytes(info["bytes"])
 
 
 def total_label(items):
-    known = [i.get("_size", {}) for i in items if i.get("_size", {}).get("bytes")]
+    known = [i["_size"] for i in items if i.get("_size", {}).get("bytes") or i.get("_size", {}).get("known")]
     unknown = len(items) - len(known)
     if not known:
         return "уточняется" if any("_size" not in i for i in items) else "размер не сообщён"

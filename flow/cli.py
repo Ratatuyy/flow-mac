@@ -116,6 +116,10 @@ def enqueue(sources, args, upload=False):
 
 
 def main():
+    # Child tools (notably yt-dlp launching Deno) need the same fallback as tool().
+    paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    paths.extend(path for path in ("/opt/homebrew/bin", "/usr/local/bin") if path not in paths)
+    os.environ["PATH"] = os.pathsep.join(paths)
     p = parser()
     args = p.parse_args()
     if args.share and args.command != "doctor":

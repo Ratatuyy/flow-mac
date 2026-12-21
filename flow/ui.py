@@ -911,20 +911,21 @@ class FlowApp(App):
                         )
                     yield Static("", id="torrent-preview", classes="muted")
                     yield Input(id="torrent-indices", classes="hidden")
-                    with Collapsible(title="Список видео и проверка совпадений", id="selection", collapsed=True):
-                        with Horizontal(classes="buttons"):
+                    with Collapsible(title="Сведения и выбор файлов", id="selection", collapsed=True):
+                        yield Static("", id="size-summary")
+                        yield Static("", id="row-summary")
+                        with Horizontal(classes="buttons", id="selection-actions"):
                             yield Button("Отметить нескачанные", id="select-missing")
                             yield Button("Принять совпадения", id="accept-matches")
                             yield Button("Форматы видео", id="formats")
                             yield Button("Предложить папку", id="suggest-folder")
                             yield Button("Файлы торрента…", id="torrent-choose")
                         yield DataTable(id="analysis", cursor_type="row", zebra_stripes=True)
-                        yield Static("", id="size-summary", classes="muted")
                 yield Static("Ссылка → папка → «Начать загрузку».", id="analysis-status")
                 with Horizontal(id="primary-actions"):
                     yield Button("Начать загрузку", variant="primary", id="enqueue")
                     yield Button("Отмена", id="stop-analysis")
-                    yield Button("Показать список до загрузки", id="analyze")
+                    yield Button("Размер и сведения", id="analyze")
             with TabPane("Очередь", id="queue"):
                 yield Static(
                     "«В очередь» — ждать и продолжить автоматически. «Продолжить» / «Запустить сейчас» — запуск сейчас, в том числе параллельно.", id="queue-status"
@@ -1101,8 +1102,18 @@ class FlowApp(App):
         return super().check_action(action, parameters)
 
     def action_analyze(self):
-        if self.query_one("#source-kind", Select).value != "cloud":
-            self.analyze_sources()
+        from .preview import FilePreview
+
+        kind = self.query_one("#source-kind", Select).value
+        if self.preparing or self.cloud_adding:
+            return
+        if kind == "cloud":
+            if self.cloud_source:
+                self.push_screen(FilePreview(*self.cloud_source))
+            else:
+                self.pick_cloud_source()
+            return
+        self.analyze_sources()
 
     def action_help(self):
         self.query_one("#tabs", TabbedContent).active = "help"
@@ -1185,12 +1196,14 @@ class FlowApp(App):
         self.query_one("#native-file", Button).label = ".torrent-файл…" if kind == "torrent" else "Файл…"
         self.query_one("#upload-options").display = kind == "upload"
         self.query_one("#download-options").display = kind == "link"
-        self.query_one("#analyze").display = kind == "link" and not self.preparing
+        self.query_one("#analyze").display = not self.preparing and not self.cloud_adding
+        if not self.results:
+            self.query_one("#analyze", Button).label = "Размер и сведения"
         self.query_one("#choose-audio-tracks").display = kind == "link" and not self.query_one("#audio-only", Checkbox).value
         self.query_one("#source-hint", Static).update(
             {
                 "link": "Вставьте ссылку. Можно несколько — по одной на строку.",
-                "torrent": "Вставьте magnet-ссылку или выберите .torrent-файл.",
+                "torrent": "Вставьте magnet или выберите .torrent. Для списка magnet нужен обмен с участниками P2P.",
                 "upload": "Выберите файл или папку на Mac, внешнем диске или в сетевом хранилище.",
                 "cloud": "Выберите файл или папку на Google Диске.",
             }.get(kind, "")
@@ -1700,7 +1713,7 @@ class FlowApp(App):
                 if table.row_count:
                     self.pick_torrent(self.results[table.cursor_row])
             elif action == "analyze":
-                self.analyze_sources()
+                self.action_analyze()
             elif action == "suggest-folder":
                 self.suggest_folder()
             elif action == "formats":
@@ -1925,7 +1938,7 @@ class FlowApp(App):
         self.query_one("#analysis", DataTable).clear()
         self.query_one("#enqueue", Button).label = "Начать загрузку"
         self.query_one("#enqueue", Button).disabled = False
-        self.query_one("#analyze", Button).label = "Показать список до загрузки"
+        self.query_one("#analyze", Button).label = "Размер и сведения"
         first = event.text_area.text.strip().splitlines()[0] if event.text_area.text.strip() else ""
         current = self.query_one("#source-kind", Select).value
         inferred = None
@@ -1995,18 +2008,30 @@ class FlowApp(App):
         counts = {k: sum(r["state"] == k for r in self.results) for k in ("present", "missing", "uncertain", "corrupt")}
         selected = sum(r["selected"] for r in self.results)
         self.query_one("#selection").display = bool(self.results)
+        table.styles.height = min(15, len(self.results) + 2)
         self.query_one("#torrent-choose").display = any(r["kind"] == "torrent" for r in self.results)
         self.query_one("#select-missing", Button).disabled = self.preparing
         self.query_one("#suggest-folder", Button).disabled = self.preparing
         self.query_one("#accept-matches").display = any(r["state"] == "uncertain" for r in self.results)
         for control in ("formats", "suggest-folder", "select-missing"):
             self.query_one("#" + control).display = any(r["kind"] == "video" for r in self.results)
+        self.query_one("#selection-actions").display = any(r["kind"] in ("video", "torrent") for r in self.results)
         self.query_one("#enqueue", Button).label = f"Скачать выбранное ({selected})"
         self.query_one("#enqueue", Button).disabled = selected == 0
         if self.preparing:
             self.query_one("#enqueue", Button).disabled = True
-        self.query_one("#analyze", Button).label = "Обновить список и совпадения"
+        self.query_one("#analyze", Button).label = (
+            "Обновить список и совпадения" if any(r["kind"] == "video" for r in self.results) else "Обновить сведения")
         self.refresh_size_summary()
+        if len(self.results) == 1 and self.results[0]["state"] in ("new", "missing"):
+            self.query_one("#analysis-status", Static).update(
+                "Всё готово к запуску. Проверьте папку и нажмите «Скачать выбранное»." if selected
+                else "Файл не выбран. Нажмите на строку, чтобы выбрать его.")
+            return
+        if not any(counts.values()):
+            self.query_one("#analysis-status", Static).update(
+                f"Выбрано {selected} из {len(self.results)}. Enter меняет выбор строки.")
+            return
         self.query_one("#analysis-status", Static).update(
             f"Найдено {len(self.results)} · Выбрано {selected} · Не скачано {counts['missing']} · Уже есть {counts['present']} · Есть по имени {counts['uncertain']}\nИтоговая папка каждой серии показана справа. Enter меняет выбор строки."
         )
@@ -2040,14 +2065,45 @@ class FlowApp(App):
             resolution = f"\nМаксимум у источника: {status}"
         self.query_one("#size-summary", Static).update(
             Text(
-                f"Весь список ({len(all_items)}): {total_label(all_items)} · Выбрано ({len(chosen)}): "
-                + (total_label(chosen) if chosen else "0 Б")
-                + f"\nРазмеры: {label}. ≈ — оценка; после объединения потоков размер может измениться."
+                (f"Весь список ({len(all_items)}): {total_label(all_items)} · Выбрано ({len(chosen)}): "
+                 + (total_label(chosen) if chosen else "0 Б") if len(all_items) > 1 else
+                 "Размер  ·  " + total_label(all_items))
+                + ("  ·  " + ("только аудио" if self.query_one("#audio-only", Checkbox).value else label)
+                   + "  ·  до обработки" if video_items else "")
                 + resolution
                 + ("\nСохранение: " + " · ".join(targets[:3])
                    + (f" · ещё папок: {len(targets) - 3}" if len(targets) > 3 else "") if targets else "")
             )
         )
+        self.refresh_row_summary()
+
+    @on(DataTable.RowHighlighted, "#analysis")
+    def refresh_row_summary(self):
+        from .sizes import positive
+        from .watch_catalog import clock
+
+        index = self.query_one("#analysis", DataTable).cursor_row
+        parts = []
+        if 0 <= index < len(self.results):
+            item = self.results[index]["item"]
+            info = item.get("_size") or {}
+            if self.results[index]["kind"] == "upload" and info:
+                from .preview import attributes
+
+                parts.extend(attributes(item.get("title", ""), info))
+            else:
+                if seconds := positive(info.get("duration") or item.get("duration")):
+                    parts.append(clock(seconds))
+                if info.get("picture"):
+                    parts.append("Выбрано " + resolution_label(info["picture"]))
+                if info.get("type"):
+                    parts.append(str(info["type"])[:80])
+            if info and not info.get("bytes") and not info.get("known"):
+                parts.append("Нет данных о размере. Попробуйте обновить сведения.")
+        summary = self.query_one("#row-summary", Static)
+        summary.display = bool(parts)
+        prefix = f"Строка {index + 1}  ·  " if len(self.results) > 1 else ""
+        summary.update(Text(prefix + "  ·  ".join(parts)))
 
     def size_options(self):
         return {
@@ -2094,21 +2150,16 @@ class FlowApp(App):
                     return size_details(item, {**options, "audio_tracks": selections.get(item["webpage_url"])},
                                         cancel=cancel.is_set)
                 if kind == "upload":
-                    from .safety import tree_size
+                    from .preview import local_info
 
-                    path = Path(item["webpage_url"]).expanduser()
-                    return {"bytes": path.stat().st_size if path.is_file() else tree_size(path, cancel=cancel.is_set),
-                            "approximate": False}
+                    return local_info(item["webpage_url"], cancel.is_set)
                 if kind == "torrent":
                     files = item.get("torrent_info", {}).get("files", [])
                     wanted = item.get("selected_files", range(len(files)))
                     return {"bytes": sum(f["length"] for i, f in enumerate(files) if i in wanted), "approximate": False}
-                import httpx
+                from .preview import http_info
 
-                with httpx.Client(follow_redirects=True, timeout=15) as client:
-                    response = client.head(item["webpage_url"], headers={"Accept-Encoding": "identity"})
-                    response.raise_for_status()
-                    return {"bytes": int(response.headers.get("content-length") or 0), "approximate": False}
+                return http_info(item["webpage_url"], cancel.is_set)
             except Exception:
                 return {"bytes": 0, "approximate": True}
 
@@ -2253,7 +2304,7 @@ class FlowApp(App):
         self.query_one("#enqueue", Button).disabled = False
         self.query_one("#enqueue", Button).label = "Начать загрузку"
         self.query_one("#analyze", Button).disabled = False
-        self.query_one("#analyze").display = self.query_one("#source-kind", Select).value == "link"
+        self.query_one("#analyze").display = True
         self.query_one("#stop-analysis", Button).display = False
 
     def cancel_preparation(self, message="Подготовка отменена. Загрузка не запущена."):
@@ -2390,7 +2441,7 @@ class FlowApp(App):
             self.enqueue_confirmed()
             return
         self.query_one("#selection", Collapsible).collapsed = False
-        self.query_one("#selection", Collapsible).scroll_visible()
+        self.query_one("#selection", Collapsible).scroll_visible(top=True, animate=False)
         count = sum(r["selected"] for r in results)
         self.query_one("#enqueue", Button).label = f"Скачать выбранное ({count})"
         if results and all(r["state"] == "present" for r in results):

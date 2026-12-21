@@ -306,7 +306,10 @@ def size_details(item, options, *, cancel=None):
                 if video_size:
                     size = video_size + sum(parts)
     # A final remux/transcode can differ from the source streams' sum.
-    return {"bytes": size, "approximate": True, "resolution": resolution}
+    chosen = data.get("requested_formats") or data.get("requested_downloads") or [data]
+    picture = None if options.get("audio_only") else next(filter(None, map(picture_resolution, chosen)), None)
+    return {"bytes": size, "approximate": True, "resolution": resolution,
+            "picture": picture, "duration": data.get("duration") or item.get("duration")}
 
 
 def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:

@@ -114,7 +114,7 @@ def tool(name: str) -> str:
     for base in (Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path.home() / ".local/bin", Path("/usr/bin")):
         if (base / name).is_file() and os.access(base / name, os.X_OK):
             return str(base / name)
-    raise RuntimeError(f"Не найден инструмент {name}. Откройте диагностику Flow.")
+    raise RuntimeError(f"Не найден инструмент {name}. Откройте «Помощь» → «Быстрая настройка».")
 
 
 def pretty_bytes(value: float) -> str:
