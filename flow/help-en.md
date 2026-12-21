@@ -49,7 +49,7 @@ The active row describes the current stage. The summary tracks the destination a
 
 ## Flow in the macOS menu bar
 
-During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. **Add** and **Open queue** open the corresponding tab in a new Terminal window.
+During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. Hover over the line to see the local time and speed of the nearest measurement. **Add** and **Open queue** open the corresponding tab in a new Terminal window.
 
 Right-click or click the gear to choose indicators. Drag rows or use the arrows to reorder them. Hide the menu item under **Settings → Background**.
 

@@ -131,10 +131,17 @@ def time_text(seconds, en):
 
 def points(conn, job_id, phase, now):
     # Keep measured peaks. Break long gaps in the chart instead of interpolating pauses.
-    rows = conn.execute("""SELECT at,MAX(speed) FROM transfer_samples
-        WHERE job_id=? AND phase=? AND at BETWEEN ? AND ? GROUP BY CAST(at AS INT) ORDER BY at""",
+    from .encoding_status import rate_label
+    rows = conn.execute("""SELECT at,speed FROM transfer_samples
+        WHERE job_id=? AND phase=? AND at BETWEEN ? AND ? ORDER BY at""",
                         (job_id, phase, now - 60, now))
-    return [dict(age=now-at, value=speed) for at, speed in rows if math.isfinite(speed) and speed >= 0]
+    result = []
+    for at, speed in rows:
+        if not math.isfinite(speed) or speed < 0:
+            continue
+        rate = rate_label(speed) if phase == "encoding" else pretty_bytes(speed) + _t("/с")
+        result.append(dict(age=now-at, value=speed, clock=time.strftime("%H:%M:%S", time.localtime(at)), rate=rate))
+    return result
 
 
 def item(db, conn, job, now):

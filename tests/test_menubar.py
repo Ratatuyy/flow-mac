@@ -3,6 +3,7 @@ import fcntl
 import json
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -34,7 +35,10 @@ def test_measurements_are_recent_phase_specific_and_private():
     assert packet["count"] == 3
     job = packet["items"][0]
     assert job["id"] == jid and job["fraction"] == .29
-    assert job["graph"] == [{"age": pytest.approx(1.8), "value": 2e6}]
+    assert [p["age"] for p in job["graph"]] == pytest.approx([1.8, 1.3])
+    assert job["graph"][0]["clock"] == time.strftime("%H:%M:%S", time.localtime(998.2))
+    assert job["graph"][0]["value"] == 2e6 and job["graph"][0]["rate"] == job["peak"]
+    assert job["graph"][1]["rate"] == job["rate"]
     assert job["rate"] != "—" and job["eta"] == "1 мин 11 с"
     assert "example.invalid" not in json.dumps(packet)
     stale = menubar.snapshot(db, 1010)["items"][0]

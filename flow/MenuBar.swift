@@ -4,6 +4,16 @@ import SwiftUI
 // The helper only receives presentation data through a private pipe.
 struct Sample: Decodable {
     let age, value: Double
+    let clock, rate: String
+
+    static func age(at x: CGFloat, width: CGFloat) -> Double {
+        60 * (1 - min(1, max(0, (x-4) / max(1, width-8))))
+    }
+    static func nearest(to age: Double?, in samples: [Sample]) -> Sample? {
+        guard let age, let sample = samples.min(by: { abs($0.age-age) < abs($1.age-age) }),
+              abs(sample.age-age) <= 3 else { return nil }
+        return sample
+    }
 }
 
 struct Item: Decodable, Identifiable {
@@ -40,6 +50,7 @@ struct Preferences: Codable {
     @Published var prefs = Preferences()
     @Published var settings = false
     @Published var selected: String?
+    @Published var chartAge: Double?
     @Published var failure = false
     var onChange: () -> Void = {}
     let file: URL
@@ -128,56 +139,123 @@ private struct Mark: Shape {
 }
 
 private struct SpeedGraph: View {
-    let samples: [Sample]
+    @ObservedObject var model: Model
+    let job: Item
     let tint: Color
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        Canvas { ctx, size in
-            let top = max(1, samples.map(\.value).max() ?? 0)
-            for fraction in [0.0,0.5,1.0] {
-                let y = fraction * size.height
-                var rule = Path()
-                rule.move(to: CGPoint(x: 0, y: y))
-                rule.addLine(to: CGPoint(x: size.width, y: y))
-                ctx.stroke(rule, with: .color(.secondary.opacity(0.23)), style: .init(lineWidth: 0.7, dash: [3,4]))
-            }
-            var line = Path()
-            var first: CGPoint?
-            var last: CGPoint?
-            func finish() {
-                guard let start = first, let end = last else { return }
-                var fill = line
-                fill.addLine(to: CGPoint(x: end.x, y: size.height))
-                fill.addLine(to: CGPoint(x: start.x, y: size.height))
-                fill.closeSubpath()
-                ctx.fill(fill, with: .linearGradient(Gradient(colors: [tint.opacity(0.3), tint.opacity(0.01)]),
-                    startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-                ctx.stroke(line, with: .color(tint), style: .init(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
-            }
-            var prev: Double?
-            for sample in samples {
-                let xy = CGPoint(x: 3+(1-sample.age/60)*(size.width-6), y: 3+(1-sample.value/top)*(size.height-6))
-                if let before = prev, before-sample.age > 6 {
+        let samples = job.graph
+        let selected = Sample.nearest(to: model.chartAge, in: samples)
+        let accent = scheme == .dark ? Color(red: 0.36, green: 0.83, blue: 0.75) : Color(red: 0.02, green: 0.49, blue: 0.47)
+        VStack(spacing: 3) {
+            HStack(spacing: 4) {
+                Text(selected?.clock ?? model.tr("За минуту", "Last minute"))
+                    .foregroundStyle(selected == nil ? Color.secondary : Color.primary)
+                Spacer()
+                Text(selected?.rate ?? (model.tr("Пик", "Peak") + "  " + job.peak))
+                    .foregroundStyle(selected == nil ? Color.secondary : tint)
+            }.font(.system(size: 11.5)).monospacedDigit()
+            GeometryReader { geo in
+                Canvas { ctx, size in
+                    let top = max(0.001, samples.map(\.value).max() ?? 0)
+                    func position(_ s: Sample) -> CGPoint {
+                        CGPoint(x: 4+(1-s.age/60)*(size.width-8), y: 5+(1-s.value/top)*(size.height-7))
+                    }
+                    for fraction in [0.5, 1.0] {
+                        let y = (size.height-1) * fraction
+                        var rule = Path()
+                        rule.move(to: CGPoint(x: 0, y: y))
+                        rule.addLine(to: CGPoint(x: size.width, y: y))
+                        ctx.stroke(rule, with: .color(.secondary.opacity(0.18)), style: .init(lineWidth: 0.6, dash: [2,4]))
+                    }
+                    var line = Path()
+                    var first: CGPoint?
+                    var last: CGPoint?
+                    let stroke = GraphicsContext.Shading.linearGradient(
+                        Gradient(colors: [accent, tint, tint, accent]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
+                    func finish() {
+                        guard let start = first, let end = last else { return }
+                        var fill = line
+                        fill.addLine(to: CGPoint(x: end.x, y: size.height))
+                        fill.addLine(to: CGPoint(x: start.x, y: size.height))
+                        fill.closeSubpath()
+                        ctx.fill(fill, with: .linearGradient(Gradient(stops: [
+                            .init(color: tint.opacity(0.34), location: 0),
+                            .init(color: accent.opacity(0.15), location: 0.42),
+                            .init(color: accent.opacity(0.035), location: 0.82),
+                            .init(color: accent.opacity(0), location: 1)]),
+                            startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+                        // A narrow wash follows the curve, fading into the area below it.
+                        ctx.drawLayer { layer in
+                            layer.clip(to: fill)
+                            layer.opacity = 0.26
+                            layer.addFilter(.blur(radius: 4.5))
+                            layer.stroke(line, with: stroke, lineWidth: 10)
+                        }
+                        ctx.stroke(line, with: stroke, style: .init(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    }
+                    var prev: Double?
+                    for sample in samples {
+                        let xy = position(sample)
+                        if let before = prev, before-sample.age > 6 {
+                            finish()
+                            first = nil
+                            last = nil
+                            line = Path()
+                        }
+                        if let from = last {
+                            let mid = (from.x+xy.x)/2
+                            line.addCurve(to: xy, control1: CGPoint(x: mid, y: from.y), control2: CGPoint(x: mid, y: xy.y))
+                        } else {
+                            first = xy
+                            line.move(to: xy)
+                        }
+                        last = xy
+                        prev = sample.age
+                    }
                     finish()
-                    first = nil
-                    last = nil
-                    line = Path()
+                    if let selected {
+                        let point = position(selected)
+                        var marker = Path()
+                        marker.move(to: CGPoint(x: point.x, y: 0))
+                        marker.addLine(to: CGPoint(x: point.x, y: size.height))
+                        ctx.stroke(marker, with: .color(.primary.opacity(0.5)), lineWidth: 0.8)
+                        func dot(_ r: CGFloat) -> Path {
+                            Path(ellipseIn: CGRect(x: point.x-r, y: point.y-r, width: r*2, height: r*2))
+                        }
+                        ctx.fill(dot(4), with: .color(scheme == .dark ? .white : .black))
+                        ctx.fill(dot(2.5), with: .color(scheme == .dark ? Color(red: 0.12, green: 0.35, blue: 0.3) : .white))
+                    } else if let last {
+                        ctx.fill(Path(ellipseIn: CGRect(x: last.x-2, y: last.y-2, width: 4, height: 4)), with: .color(accent))
+                    }
                 }
-                if let from = last {
-                    let mid = (from.x+xy.x)/2
-                    line.addCurve(to: xy, control1: CGPoint(x: mid, y: from.y), control2: CGPoint(x: mid, y: xy.y))
-                } else {
-                    first = xy
-                    line.move(to: xy)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case .active(let p) = phase {
+                        model.chartAge = Sample.age(at: p.x, width: geo.size.width)
+                    } else { model.chartAge = nil }
                 }
-                last = xy
-                prev = sample.age
-            }
-            finish()
-            if let last {
-                ctx.fill(Path(ellipseIn: CGRect(x: last.x-3, y: last.y-3, width: 6, height: 6)), with: .color(tint))
-            }
+                .onDisappear { model.chartAge = nil }
+            }.frame(height: 51)
         }
-        .frame(height: 68)
+    }
+}
+
+private struct MenuRow<Content: View>: View {
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var hovered = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) { content() }
+                .lineLimit(1).frame(maxWidth: .infinity, minHeight: 25, alignment: .leading)
+                .padding(.horizontal, 7).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(hovered ? Color.primary.opacity(0.105) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .onHover { hovered = $0 }
+        .padding(.horizontal, -7)
     }
 }
 
@@ -199,15 +277,15 @@ private extension View {
 private struct Editor: View {
     @ObservedObject var model: Model
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Text(model.tr("Строка меню", "Menu bar")).font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(model.tr("Строка меню", "Menu bar")).font(.system(size: 12, weight: .medium))
             HStack {
                 Text(model.tr("При загрузке", "During transfer")).foregroundStyle(.secondary)
                 Spacer()
                 Text(model.title(for: nil)).monospacedDigit().fontWeight(.medium)
             }.font(.callout)
             rows($model.prefs.indicators, top: true)
-            Text(model.tr("В окне Flow", "In the popover")).font(.headline)
+            Text(model.tr("В окне Flow", "In the popover")).font(.system(size: 12, weight: .medium))
             rows($model.prefs.sections, top: false)
             Text(model.tr("Перетащите строки или используйте стрелки.", "Drag rows or use the arrows."))
                 .foregroundStyle(.secondary).font(.caption)
@@ -229,22 +307,27 @@ private struct Editor: View {
                 HStack(spacing: 9) {
                     Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
                     let visible = !model.prefs.hidden.contains(key)
-                    Toggle(isOn: Binding(get: { !model.prefs.hidden.contains(key) }, set: { on in
+                    let required = top && visible && order.wrappedValue.filter { !model.prefs.hidden.contains($0) }.count == 1
+                    let choice = Binding(get: { !model.prefs.hidden.contains(key) }, set: { on in
+                        guard !required else { return }
                         if on { model.prefs.hidden.remove(key) } else { model.prefs.hidden.insert(key) }
                         model.persist()
-                    })) { Text(model.label(key)).foregroundStyle(.primary) }.toggleStyle(.checkbox)
-                    .disabled(top && visible && order.wrappedValue.filter { !model.prefs.hidden.contains($0) }.count == 1)
+                    })
+                    Toggle(model.label(key), isOn: choice).toggleStyle(.checkbox).labelsHidden().disabled(required)
+                    Text(model.label(key)).onTapGesture { choice.wrappedValue.toggle() }
+                        .help(required ? model.tr("Сначала включите другой показатель", "Enable another indicator first") : model.label(key))
                     Spacer()
                     arrow(key, order, -1)
                     arrow(key, order, 1)
-                }.frame(height: 22)
+                }.frame(height: 20)
             }.onMove { offsets, target in
                 order.wrappedValue.move(fromOffsets: offsets, toOffset: target)
                 model.persist()
             }
         }.listStyle(.plain).scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 22)
-        .frame(height: CGFloat(order.wrappedValue.count * 29 + 2))
+        .font(.system(size: 12.5))
+        .environment(\.defaultMinListRowHeight, 20)
+        .frame(height: CGFloat(order.wrappedValue.count * 27 + 3))
     }
     func arrow(_ key: String, _ order: Binding<[String]>, _ step: Int) -> some View {
         let i = order.wrappedValue.firstIndex(of: key) ?? 0
@@ -265,25 +348,26 @@ private struct Dashboard: View {
     @ObservedObject var model: Model
     @Environment(\.colorScheme) private var scheme
     var tint: Color {
-        scheme == .dark ? Color(red: 0.75, green: 0.89, blue: 0.6) : Color(red: 0.23, green: 0.45, blue: 0.2)
+        scheme == .dark ? Color(red: 0.73, green: 0.88, blue: 0.63) : Color(red: 0.18, green: 0.44, blue: 0.25)
     }
-    var ink: Color { scheme == .dark ? .white : .black }
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 8) {
-                Mark().fill(tint).frame(width: 25, height: 10)
-                Text("Flow").font(.system(size: 16, weight: .semibold, design: .rounded))
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Mark().fill(tint).frame(width: 20, height: 8)
+                Text("Flow").font(.system(size: 13, weight: .semibold))
+                Spacer()
                 if model.settings {
                     Text(model.tr("Настройки", "Settings")).foregroundStyle(.secondary)
-                } else if model.data.count > 0 {
-                    Text(model.tr("В очереди", "In queue") + " · \(model.data.count)").foregroundStyle(.secondary)
+                } else if let job = model.current {
+                    Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
                 }
-                Spacer()
                 Button { model.settings.toggle() } label: {
                     Image(systemName: model.settings ? "chevron.backward" : "gearshape")
-                        .frame(width: 28, height: 28).contentShape(Circle())
-                }.buttonStyle(.plain).glass().help(model.settings ? model.tr("Назад", "Back") : model.tr("Настройки", "Settings"))
+                        .font(.system(size: 13)).frame(width: 23, height: 23).contentShape(Circle())
+                }.buttonStyle(.plain).glass()
+                    .help(model.settings ? model.tr("Назад", "Back") : model.tr("Настройки", "Settings"))
             }
+            Divider()
             if model.settings {
                 Editor(model: model)
             } else {
@@ -291,104 +375,95 @@ private struct Dashboard: View {
                     Text(model.tr("Проверьте состояние очереди в Flow.", "Check the queue in Flow.")).foregroundStyle(.orange)
                 }
                 if let job = model.current {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(job.stage).font(.callout.weight(.medium)).foregroundStyle(tint)
-                        Text(job.title).font(.system(size: 17, weight: .semibold)).lineLimit(2)
-                            .truncationMode(.middle).textSelection(.enabled)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Text(job.title).font(.system(size: 13)).lineLimit(1)
+                        .truncationMode(.middle).help(job.title)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(model.prefs.sections, id: \.self) { key in
                         if !model.prefs.hidden.contains(key) { section(key, job) }
                     }
                 } else if !model.data.problem {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(model.tr("Очередь пуста", "The queue is empty")).font(.title3.weight(.semibold))
-                        Text(model.tr("Добавьте файл или ссылку в Flow. Здесь появятся скорость и прогресс.", "Add a file or link in Flow to see progress and speed here."))
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.vertical, 7)
+                    Text(model.tr("Очередь пуста", "The queue is empty")).foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
                 }
                 Divider()
-                HStack(spacing: 12) {
-                    Button { model.send("add") } label: {
-                        Label(model.tr("Добавить", "Add"), systemImage: "plus").fontWeight(.medium).foregroundStyle(ink)
-                            .padding(.horizontal, 14).padding(.vertical, 8).contentShape(Capsule())
-                    }.buttonStyle(.plain).glass()
-                    Spacer()
-                    Button { model.send("queue") } label: {
-                        Label(model.tr("Открыть очередь", "Open queue"), systemImage: "arrow.up.forward")
-                    }.buttonStyle(.plain).foregroundStyle(tint)
+                VStack(spacing: 0) {
+                    MenuRow { model.send("add") } content: {
+                        symbol("plus")
+                        Text(model.tr("Добавить…", "Add…"))
+                    }
+                    MenuRow { model.send("queue") } content: {
+                        symbol("list.bullet")
+                        Text(model.tr("Открыть очередь", "Open queue"))
+                        Spacer()
+                        if model.data.count > 0 {
+                            Text(String(model.data.count)).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
                 }
             }
-        }.padding(18).frame(width: 364).fixedSize(horizontal: false, vertical: true)
-            .background(LinearGradient(colors: [tint.opacity(0.08), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .tint(tint)
+        }
+        .font(.system(size: 13)).padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(width: 306).fixedSize(horizontal: false, vertical: true)
+    }
+    func symbol(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 12)).frame(width: 16)
     }
 
     @ViewBuilder func section(_ key: String, _ job: Item) -> some View {
         switch key {
         case "progress":
-            VStack(spacing: 7) {
+            VStack(spacing: 5) {
                 if let fraction = job.fraction {
                     GeometryReader { area in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.secondary.opacity(0.18))
-                            Capsule().fill(tint.gradient).frame(width: area.size.width * fraction)
+                            Capsule().fill(Color.secondary.opacity(0.20))
+                            Capsule().fill(tint).frame(width: area.size.width * fraction)
                         }
-                    }.frame(height: 6)
+                    }.frame(height: 4)
                 }
                 HStack {
                     Text(job.amount).foregroundStyle(.secondary)
                     Spacer()
-                    Text(job.progress).fontWeight(.semibold)
-                }.monospacedDigit()
+                    Text(job.progress)
+                }.monospacedDigit().font(.system(size: 12))
             }
         case "details":
-            HStack {
-                metric(job.state == "uploading" ? model.tr("Отправка", "Upload") : model.label("speed"), job.rate)
+            HStack(spacing: 4) {
+                Image(systemName: job.state == "uploading" ? "arrow.up" : job.state == "processing" ? "gearshape" : "arrow.down")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(job.rate)
                 Spacer()
-                metric(model.label("time"), job.eta)
-            }
+                Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(job.eta).help(model.label("time"))
+            }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.86)
         case "chart":
-            if !job.graph.isEmpty {
-                VStack(spacing: 7) {
-                    SpeedGraph(samples: job.graph, tint: tint)
-                    HStack {
-                        Text(model.tr("60 с", "60 s"))
-                        Spacer()
-                        Text(model.tr("Пик", "Peak") + "  " + job.peak).monospacedDigit()
-                    }.font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            if !job.graph.isEmpty { SpeedGraph(model: model, job: job, tint: tint).id(job.id) }
         case "upcoming":
             if model.data.items.count > 1 {
-                VStack(alignment: .leading, spacing: 9) {
-                    Text(model.label("upcoming")).font(.callout).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 0) {
+                    Divider().padding(.bottom, 6)
+                    Text(model.label("upcoming")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                     ForEach(Array(model.data.items.filter { $0.id != job.id }.prefix(3))) { other in
-                        Button { model.selected = other.id } label: {
-                            HStack(spacing: 6) {
-                                Text(other.title).lineLimit(1).truncationMode(.middle)
-                                Spacer()
-                                Text(other.stage).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        MenuRow { model.selected = other.id } content: {
+                            Text(other.title).truncationMode(.middle)
+                            Spacer()
+                            Text(other.stage).font(.system(size: 11.5)).foregroundStyle(.secondary).layoutPriority(1)
+                            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
         case "controls":
             if !job.action.isEmpty {
-                Button { model.send(job.action, item: job) } label: {
-                    Label(job.action == "pause" ? model.tr("Приостановить", "Pause") : model.tr("Продолжить", "Resume"),
-                          systemImage: job.action == "pause" ? "pause.fill" : "play.fill")
-                        .foregroundStyle(ink).frame(maxWidth: .infinity).padding(.vertical, 8).contentShape(Capsule())
-                }.buttonStyle(.plain).glass()
+                VStack(spacing: 3) {
+                    Divider()
+                    MenuRow { model.send(job.action, item: job) } content: {
+                        symbol(job.action == "pause" ? "pause.fill" : "play.fill")
+                        Text(job.action == "pause" ? model.tr("Приостановить", "Pause") : model.tr("Продолжить", "Resume"))
+                    }
+                }
             }
         default: EmptyView()
-        }
-    }
-    func metric(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.callout).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 16, weight: .medium, design: .rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.78)
         }
     }
 }
@@ -465,6 +540,7 @@ private struct Dashboard: View {
         }
         model.settings = settings
         model.selected = nil
+        model.chartAge = nil
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate(ignoringOtherApps: true)
     }
