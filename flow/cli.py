@@ -21,7 +21,7 @@ def parser():
         "command",
         nargs="?",
         default="",
-        help=_t("watch, upload, status, doctor, service, config, library, language, update, uninstall или ссылка"),
+        help=_t("watch, upload, status, doctor, service, config, library, language, setup-test, update, uninstall или ссылка"),
     )
     p.add_argument("sources", nargs="*", help=_t("Ссылки, пути или параметры команды"))
     p.add_argument("--dest", help=_t("Папка: gdrive:Путь или локальный путь"))
@@ -128,6 +128,11 @@ def main():
         p.error(_t("--dry-run доступен только для flow uninstall"))
     if args.share and args.command != "doctor":
         p.error(_t("--share доступен только для flow doctor"))
+    if args.command == "setup-test":
+        from .trial import launch
+        if args.sources or args.enqueue or args.move:
+            p.error("flow setup-test")
+        return launch()
     Database()
     try:
         command = args.command

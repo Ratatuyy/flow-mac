@@ -25,12 +25,53 @@ git clone --depth 1 --branch v1.15.0 https://github.com/Ratatuyy/flow-mac.git &&
 <details>
 <summary><strong>Missing Git, Python or Homebrew?</strong></summary>
 
-- **No Git** · Download the [source ZIP](https://github.com/Ratatuyy/flow-mac/releases/latest), extract it and run `bash install.sh --english --open` inside that folder. If macOS asks to install developer tools, let it finish.
-- **No Python** · Flow supports Python 3.11–3.13. The installer can offer to install Python 3.13 through Homebrew.
-- **No Homebrew** · Let the installer open the download page. On Apple silicon, choose the .pkg file. On Intel, follow the [Homebrew instructions](https://brew.sh/). Alternatively, [install Python](https://www.python.org/downloads/macos/) and run the installer again.
-- **Repository not found** · Check that your GitHub account has access. For updates from a private repository, sign in with [GitHub CLI](https://cli.github.com/) using `gh auth login`.
+**1. [Git for macOS](https://git-scm.com/install/mac)** lets you use the command above. Run this command and confirm installation of the Apple developer tools.
+
+```sh
+xcode-select --install
+```
+
+You can also get **Source code (zip)** from the [release page](https://github.com/Ratatuyy/flow-mac/releases/latest), extract it and run `bash install.sh --english --open` inside that folder.
+
+**2. [Homebrew](https://brew.sh/)** lets Flow install the tools you select. On Apple silicon, you can [download the .pkg installer](https://github.com/Homebrew/brew/releases/latest). On Intel or Apple silicon you can use the [official command](https://docs.brew.sh/Installation).
+
+```sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+Review the changes before confirming. Follow **Next steps** when it finishes and open a new Terminal window.
+
+**3. [Python for macOS](https://www.python.org/downloads/macos/)** runs Flow. Choose version 3.11–3.13. If Python is missing, the Flow installer will offer to install it with Homebrew. To handle this yourself, run
+
+```sh
+brew install python@3.13
+```
+
+**Repository not found?** Check that your GitHub account has access. For private updates, install [GitHub CLI](https://cli.github.com/) with `brew install gh` and sign in using `gh auth login`.
 
 </details>
+
+<details>
+<summary><strong>Optional apps · install later from Flow</strong></summary>
+
+You can skip these tools during installation. Open **F1 → Quick setup**, choose the apps you want and select **Install**. Flow checks your Mac, installs the missing apps you selected through Homebrew and checks again. Google sign-in is separate.
+
+For a manual install, use the command for the tool you need, then select **Check again** in the wizard.
+
+| Task | App | Command |
+| :--- | :--- | :--- |
+| Download web videos | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | `brew install yt-dlp` |
+| YouTube support | [Deno](https://deno.com/) | `brew install deno` |
+| Audio, video details and compression | [FFmpeg and ffprobe](https://ffmpeg.org/) | `brew install ffmpeg` |
+| Google Drive | [rclone](https://rclone.org/drive/) | `brew install rclone` |
+| Playback | [IINA](https://iina.io/) | `brew install --cask iina` |
+| Torrents | [Transmission](https://formulae.brew.sh/formula/transmission-cli) | `brew install transmission-cli` |
+
+The optional installer flag `--with-tools` adds missing command-line tools including Transmission. Choose IINA separately.
+
+</details>
+
+**Try a fresh setup** · Run `~/.local/bin/flow setup-test` for all four steps in an isolated profile. This keeps your normal queue and connections separate. Tool installation and Google sign-in are real. A new connection stays in the test profile on this Mac.
 
 ## Your first download
 
@@ -70,18 +111,7 @@ git clone --depth 1 --branch v1.15.0 https://github.com/Ratatuyy/flow-mac.git &&
 | Find help or reopen setup | Press F1 and search or select Quick setup |
 
 <details>
-<summary><strong>Which apps do I need? What happens to my files?</strong></summary>
-
-Install only the tools you need through Quick setup. If you install a tool manually, select Check again.
-
-| Task | Tools |
-| :--- | :--- |
-| Video sites and audio selection | yt-dlp, FFmpeg with ffprobe and [Deno for YouTube](https://github.com/yt-dlp/yt-dlp/wiki/EJS) |
-| Google Drive | rclone and your own Google account |
-| Playback | [IINA](https://iina.io/) or a browser. Some formats require FFmpeg |
-| Torrents | transmission-cli and a network that permits P2P |
-
-The optional `--with-tools` installer flag adds missing command-line tools, including transmission-cli. Choose IINA separately. Installation does not start a torrent.
+<summary><strong>What happens to files and network connections?</strong></summary>
 
 - Copying keeps the original. Moving requires confirmation. Flow verifies the result and checks the source before removal.
 - Uploading a video to Drive may need temporary space on the Mac. Check free space and the staging limit. Reconnect the same disk if it goes offline.

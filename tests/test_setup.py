@@ -269,8 +269,12 @@ async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size)
         install_button = screen.query_one("#setup-install", Button)
         assert str(install_button.label) == "Установить · 3"
         recheck = screen.query_one("#setup-recheck", Button)
-        assert install_button.region.size == recheck.region.size
-        assert install_button.region.height == 3
+        assert install_button.region.width == recheck.region.width
+        assert install_button.region.height == 2 and recheck.region.height == 3
+        assert install_button.content_region.width >= len(str(install_button.label))
+        install_button.focus()
+        await pilot.pause()
+        assert install_button.content_region.height == 1
         assert screen.query_one("#setup-content").region.contains_region(install_button.region)
         assert await pilot.click("#setup-install")
         async with asyncio.timeout(5):
@@ -305,3 +309,17 @@ async def test_search_help_and_open_setup(monkeypatch):
         await pilot.pause()
         assert isinstance(app.screen, setup_view.QuickSetup)
         await pilot.press("escape")
+
+
+def test_trial_does_not_inherit_cloud_connections(monkeypatch, tmp_path):
+    from pathlib import Path
+    from flow.trial import environment
+
+    monkeypatch.setenv("RCLONE_CONFIG", "/tmp/old.conf")
+    monkeypatch.setenv("RCLONE_CONFIG_EXISTING_TYPE", "drive")
+    first, second = environment(tmp_path), environment(tmp_path)
+    root = Path(first["FLOW_HOME"])
+    assert root != Path(second["FLOW_HOME"]) and root.parent == tmp_path
+    assert root.stat().st_mode & 0o077 == 0
+    assert Path(first["RCLONE_CONFIG"]) == root / "rclone.conf"
+    assert "RCLONE_CONFIG_EXISTING_TYPE" not in first and not list(root.iterdir())

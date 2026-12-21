@@ -25,12 +25,53 @@ git clone --depth 1 --branch v1.15.0 https://github.com/Ratatuyy/flow-mac.git &&
 <details>
 <summary><strong>Нет Git, Python или Homebrew?</strong></summary>
 
-- **Без Git** скачайте [исходники ZIP](https://github.com/Ratatuyy/flow-mac/releases/latest), распакуйте архив и выполните в его папке `bash install.sh --open`. Если появится запрос инструментов разработчика macOS, дождитесь установки.
-- **Без Python** установщик предложит поставить Python 3.13 через Homebrew. Подойдёт и уже установленный Python 3.11–3.13.
-- **Без Homebrew** установщик предложит открыть страницу загрузки. На Mac с чипом Apple выберите файл .pkg, на Intel следуйте [инструкции Homebrew](https://brew.sh/). Также можно установить [Python отдельно](https://www.python.org/downloads/macos/) и повторить команду из папки выпуска.
-- **Если GitHub пишет, что проект не найден**, проверьте доступ к репозиторию. Для обновления из закрытого репозитория войдите через [GitHub CLI](https://cli.github.com/) командой `gh auth login`.
+**1. [Git для macOS](https://git-scm.com/install/mac)** нужен для команды выше. Для установки запустите команду и подтвердите загрузку инструментов Apple.
+
+```sh
+xcode-select --install
+```
+
+Если хотите обойтись без Git, скачайте **Source code (zip)** на [странице выпуска](https://github.com/Ratatuyy/flow-mac/releases/latest), распакуйте архив и выполните в его папке `bash install.sh --open`.
+
+**2. [Homebrew](https://brew.sh/)** поможет Flow установить выбранные программы. На Mac с чипом Apple можно [скачать установщик .pkg](https://github.com/Homebrew/brew/releases/latest). На Intel или Apple Silicon можно также воспользоваться [официальной командой](https://docs.brew.sh/Installation).
+
+```sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+Прочитайте, какие изменения предлагает установщик. В конце выполните указания из раздела **Next steps** и откройте новое окно Терминала.
+
+**3. [Python для macOS](https://www.python.org/downloads/macos/)** нужен для запуска. Подходят версии 3.11–3.13. Если Python ещё нет, установщик Flow предложит поставить его через Homebrew. При желании выполните этот шаг сами.
+
+```sh
+brew install python@3.13
+```
+
+**GitHub не находит проект?** Проверьте доступ к репозиторию. Для обновлений приватного проекта установите [GitHub CLI](https://cli.github.com/) командой `brew install gh` и войдите через `gh auth login`.
 
 </details>
+
+<details>
+<summary><strong>Дополнительные программы · можно установить позже из Flow</strong></summary>
+
+Заранее устанавливать инструменты из списка не нужно. Откройте **F1 → Быстрая настройка**, отметьте нужные программы и нажмите **«Установить»**. Flow проверит, что уже есть на Mac, установит выбранное через Homebrew и повторит проверку. Вход в Google выполняется отдельно.
+
+Если вы предпочитаете ручную установку, выберите команду из таблицы. Затем нажмите «Проверить снова» в мастере.
+
+| Для чего | Программа | Команда |
+| :--- | :--- | :--- |
+| Скачать видео с сайта | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | `brew install yt-dlp` |
+| Поддержка YouTube | [Deno](https://deno.com/) | `brew install deno` |
+| Звук, сведения о видео и сжатие | [FFmpeg и ffprobe](https://ffmpeg.org/) | `brew install ffmpeg` |
+| Google Диск | [rclone](https://rclone.org/drive/) | `brew install rclone` |
+| Смотреть видео | [IINA](https://iina.io/) | `brew install --cask iina` |
+| Торренты | [Transmission](https://formulae.brew.sh/formula/transmission-cli) | `brew install transmission-cli` |
+
+Параметр установки `--with-tools` добавляет недостающие консольные инструменты, включая Transmission. Плеер IINA выбирается отдельно.
+
+</details>
+
+**Пройти настройку с нуля** · `~/.local/bin/flow setup-test` откроет четыре шага в новом профиле. Очередь и обычные подключения не затрагиваются. Установка программ и вход в Google настоящие. Тестовое подключение сохраняется отдельно на этом Mac.
 
 ## Первая загрузка
 
@@ -72,18 +113,7 @@ git clone --depth 1 --branch v1.15.0 https://github.com/Ratatuyy/flow-mac.git &&
 | Найти ответ или снова открыть мастер | F1 → введите слово в поиске или выберите «Быстрая настройка» |
 
 <details>
-<summary><strong>Какие программы нужны и что происходит с файлами?</strong></summary>
-
-Установить недостающие программы можно в быстрой настройке. Выберите только нужные. Если установили их вручную, нажмите «Проверить снова».
-
-| Для чего | Что выбрать |
-| :--- | :--- |
-| Видеосайты и выбор звука | yt-dlp, FFmpeg с ffprobe и [Deno для YouTube](https://github.com/yt-dlp/yt-dlp/wiki/EJS) |
-| Облако | rclone и ваш аккаунт Google |
-| Воспроизведение | [IINA](https://iina.io/) или браузер. Для части форматов нужен FFmpeg |
-| [Торренты](docs/P2P-PAUSE.md) | transmission-cli и сеть, где разрешён P2P |
-
-Параметр установки `--with-tools` добавляет недостающие консольные инструменты, включая transmission-cli. IINA выбирается отдельно. Установка не запускает раздачу.
+<summary><strong>Что происходит с файлами и сетевыми подключениями?</strong></summary>
 
 - При копировании оригинал сохраняется. Перемещение с удалением требует подтверждения. Flow проверяет результат и исходник перед удалением.
 - Перед отправкой на Диск видео может занять временное место на Mac. Для крупных файлов проверьте свободное место и лимит рабочей папки. Если диск отключится, подключите его обратно.

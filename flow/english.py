@@ -62,7 +62,7 @@ EN = {
     'Flow · загрузки и облачная медиатека': 'Flow · downloads and cloud playback',
     'Показать справку': 'Show help',
     'Показать версию': 'Show version',
-    'watch, upload, status, doctor, service, config, library, language, update, uninstall или ссылка': 'watch, upload, status, doctor, service, config, library, language, update, uninstall or a URL',
+    'watch, upload, status, doctor, service, config, library, language, setup-test, update, uninstall или ссылка': 'watch, upload, status, doctor, service, config, library, language, setup-test, update, uninstall or a URL',
     'Ссылки, пути или параметры команды': 'URLs, paths or command options',
     'Папка: gdrive:Путь или локальный путь': 'Destination (gdrive:Folder or local path)',
     'Добавить без интерфейса (для скриптов)': 'Add without the interface (for scripts)',
@@ -515,6 +515,11 @@ EN = {
     ' — укажите папку.': ' — choose a folder.',
     'Укажите не меньше 1,074 ГБ.': 'Enter at least 1.074 GB.',
     'Введите целое число в указанном диапазоне.': 'Enter a whole number in the specified range.',
+    # trial
+    'Flow · Пробная настройка': 'Flow · Test setup',
+    'Google Диск · отдельный вход': 'Google Drive · separate sign-in',
+    'Пробная настройка закрыта. Основной профиль не изменился.': 'Test setup closed. Your main profile is unchanged.',
+    'Папка пробного профиля': 'Test profile folder',
     # setup_view
     'Проверьте rclone и подключение к Google. Можно продолжить без облака.': 'Check rclone and your Google connection. You can continue without cloud storage.',
     'Это имя уже используется. Обновите список.': 'Name already in use. Refresh the list.',
