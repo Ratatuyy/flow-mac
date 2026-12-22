@@ -141,7 +141,7 @@ def points(conn, job_id, phase, now):
         if not math.isfinite(speed) or speed < 0:
             continue
         rate = rate_label(speed) if phase == "encoding" else pretty_bytes(speed) + _t("/с")
-        result.append(dict(age=now-at, value=speed, clock=time.strftime("%H:%M:%S", time.localtime(at)), rate=rate))
+        result.append(dict(at=at, age=now-at, value=speed, clock=time.strftime("%H:%M:%S", time.localtime(at)), rate=rate))
     return result
 
 

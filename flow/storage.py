@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from .config import tool
@@ -68,6 +69,12 @@ def copy_stats(done, size, speed=0):
 
 def remotes() -> list[str]:
     return [r.strip() for r in run([tool("rclone"), "listremotes"]).splitlines() if r.strip()]
+
+
+def entry_order(entry):
+    """Show folders first and sort episode numbers naturally without changing paths."""
+    parts = re.split(r'([0-9]+)', entry['Name'].casefold())
+    return not entry['IsDir'], tuple(int(s) if i % 2 else s for i, s in enumerate(parts))
 
 
 def listing(path: str, recursive=False, *, cancel=None) -> list[dict]:

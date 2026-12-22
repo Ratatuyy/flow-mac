@@ -9,7 +9,7 @@ from textual.widgets import Button, Label, ListItem, ListView, Static
 
 from .config import pretty_bytes
 from .safety import join
-from .storage import listing
+from .storage import entry_order, listing
 from .i18n import translate as _t
 
 
@@ -50,7 +50,7 @@ class CloudSourcePicker(ModalScreen):
     @work(thread=True, exclusive=True)
     def load(self, path):
         try:
-            rows = sorted(listing(path), key=lambda row: (not row['IsDir'], row['Name'].casefold()))
+            rows = sorted(listing(path), key=entry_order)
         except Exception as error:
             self.app.call_from_thread(self.fill, path, [], str(error))
         else:

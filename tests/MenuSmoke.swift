@@ -71,6 +71,19 @@ import SwiftUI
 }
 
 @MainActor func smoke(_ app: Delegate) {
+    precondition(WorkspaceControls.periods(for: nil) == [60, 0])
+    precondition(WorkspaceControls.periods(for: 599.9) == [60, 0])
+    precondition(WorkspaceControls.periods(for: 600) == [60, 600, 0])
+    precondition(WorkspaceControls.periods(for: 3599) == [60, 600, 0])
+    precondition(WorkspaceControls.periods(for: 3600) == [60, 600, 3600, 0])
+    let old = [GraphPoint(age: 5, value: 8, at: 15), GraphPoint(age: 3, value: 4, at: 17)]
+    let moved = [GraphPoint(age: 5, value: 6, at: 16), GraphPoint(age: 4, value: 4, at: 17),
+                 GraphPoint(age: 3, value: 12, at: 18)]
+    let origins = GraphPoint.origins(from: old, to: moved)
+    precondition(origins[0].age == 4 && origins[0].value == 6)
+    precondition(origins[1] == old[1] && origins[2] == old[1])
+    precondition(origins[2].toward(moved[2], fraction: 0.5).value == 8)
+    precondition(origins[2].toward(moved[2], fraction: 1) == moved[2])
     let drag = RowMove(from: 1, count: 4, translation: CGSize(width: 13, height: 99))
     precondition(drag.to == 3 && drag.position(2).height == 27 && drag.position(0) == .zero)
     precondition(drag.position(1) == CGSize(width: 13, height: 126))

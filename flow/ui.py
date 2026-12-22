@@ -38,7 +38,7 @@ from .config import config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
-from .storage import listing, mkdir, remotes
+from .storage import entry_order, listing, mkdir, remotes
 from .sizes import size_label, total_label, byte_progress, resolution_label, resolution_rank
 from .transfer_graph import TransferGraphs
 from .history import history_window
@@ -250,6 +250,8 @@ class Details(ModalScreen):
         graph = self.query_one("#detail-graph", HistoryGraph)
         graph.styles.height = max(8, min(22, self.app.size.height // 2))
         columns = max(2, graph.content_size.width - graph.AXIS)
+        if self.app.companion and self.period != 60:
+            columns = 78
         key = (int(time.time()) if phase == self.phase else None, job["state"], self.phase, self.period, columns)
         if self.history_key != key:
             with db.connect() as c:
@@ -512,7 +514,7 @@ class Browser(ModalScreen[str]):
     def fill(self, items):
         view = self.query_one("#directories", ListView)
         view.clear()
-        self.entries = sorted(items, key=lambda f: f["Name"].casefold())
+        self.entries = sorted(items, key=entry_order)
         view.extend(ListItem(Label(Text("▱  " + f["Name"]))) for f in self.entries)
 
     @on(ListView.Selected)
@@ -695,6 +697,7 @@ class WatchTools(ModalScreen):
 
 class FlowApp(App):
     companion = False
+    tabs_class = TabbedContent
     visible_panel = True
     CSS_PATH = "ui.tcss"
     ENABLE_COMMAND_PALETTE = False
@@ -763,7 +766,7 @@ class FlowApp(App):
         with Horizontal(id="brand"):
             yield Static(wordmark(PALETTES[self.theme], __version__), id="logo")
         yield Static("", id="health")
-        with TabbedContent(initial="new", id="tabs"):
+        with self.tabs_class(initial="new", id="tabs"):
             with TabPane(_t("Добавить"), id="new"):
                 with FormScroll(id="new-form"):
                     yield Static(_t("1. Выберите источник"), classes="section")
@@ -968,7 +971,8 @@ class FlowApp(App):
         self.refresh_queue()
         self.refresh_source_ui()
         self.query_one("#selection").display = False
-        self.storage_refresh()
+        if self.visible_panel:
+            self.storage_refresh()
         if self.companion:
             return  # Opening the menu never starts services or another setup session.
         from .menubar import start_if_enabled
@@ -1192,6 +1196,8 @@ class FlowApp(App):
 
     def variant_options(self):
         plan = self.version_plan()
+        if self.companion and self.versions_available() and not plan:
+            raise FlowError(_t("Выберите хотя бы одну версию и место хранения"))
         if not plan or {k: v for k, v in plan.items() if v} == {"original": ["destination"]}:
             return {"split_variants": False, "video_variants": None}
         from .variants import selection
@@ -1413,7 +1419,8 @@ class FlowApp(App):
         if snapshot != self.last_queue:
             for selector, rows in (
                 ("#jobs", group),
-                ("#history-table", [j for j in jobs if j["state"] in ("done", "cancelled")]),
+                ("#history-table", sorted((j for j in jobs if j["state"] in ("done", "cancelled")),
+                                          key=lambda j: (j["finished"] or j["created"], j["created"]), reverse=True)),
             ):
                 table = self.query_one(selector, DataTable)
                 cursor = table.cursor_row
@@ -2693,15 +2700,10 @@ class FlowApp(App):
         if not self.results:
             self.notify(_t("Сначала проанализируйте источник"), severity="warning")
             return
-        item = self.results[0]["item"]
-        cfg = self.folder_options()
-        current = destination(self.query_one("#destination", Input).value)
-        row = self.results[0]
-        planned = row.get("dest") if row.get("folder_key") == folder_key(item, cfg) else None
-        if planned == current and any(r.get("file") for r in self.results):
+        current, proposed, matched = self.folder_proposal()
+        if matched:
             self.notify(_t("В выбранной папке уже найдены совпадения. Папка и отметки сохранены."))
             return
-        proposed = planned if planned and planned != current else suggested_folder(current, item, cfg)
         if proposed == current:
             self.notify(_t("Папка уже выбрана. Список и результаты проверки сохранены."))
             return
@@ -2712,6 +2714,15 @@ class FlowApp(App):
             )
         else:
             self.notify(_t("Источник не сообщил достаточно данных о сериале или плейлисте"))
+
+    def folder_proposal(self):
+        row = self.results[0]
+        item, cfg = row["item"], self.folder_options()
+        current = destination(self.query_one("#destination", Input).value)
+        planned = row.get("dest") if row.get("folder_key") == folder_key(item, cfg) else None
+        matched = planned == current and any(r.get("file") for r in self.results)
+        proposed = planned if planned and planned != current else suggested_folder(current, item, cfg)
+        return current, proposed, matched
 
     def save_settings(self):
         prefs = self.query_one(Preferences)
@@ -2890,15 +2901,27 @@ class FlowApp(App):
             source = row["item"]["webpage_url"]
         opts = self.size_options()
         languages = preferred(opts["preferred_audio"])
-        self.notify(_t("Получаем список аудиодорожек…"))
+        if not self.companion:
+            self.notify(_t("Получаем список аудиодорожек…"))
         self.load_audio_tracks(source, languages, opts["quality"])
 
     @work(thread=True, exclusive=True, group="audio-tracks")
     def load_audio_tracks(self, source, languages, quality):
+        from textual.worker import get_current_worker
         from .audio import catalog, choose
+
+        worker = get_current_worker()
+
+        def present(func, *args, **kwargs):
+            # The blocking probe can outlive its originating field or menu.
+            if not worker.is_cancelled and (not self.companion or (
+                    self.visible_panel and len(self.screen_stack) == 1 and self.query_one("#tabs").active == "new")):
+                func(*args, **kwargs)
 
         try:
             info = video_details(source)
+            if worker.is_cancelled:
+                return
             rows = catalog(info, probe_embedded=True, quality=quality)
             if not rows:
                 raise FlowError(_t("Источник не предоставил список отдельных дорожек."))
@@ -2908,9 +2931,9 @@ class FlowApp(App):
             checked = [track for track in selected if track in available]
             checked = checked or [row["id"] for row in choose(rows, languages)] or [rows[0]["id"]]
             dialog = AudioPicker(info.get("title") or _t("Видео"), rows, checked)
-            self.app.call_from_thread(self.push_screen, dialog, lambda result: self.audio_picked(source, canonical, result))
+            self.app.call_from_thread(present, self.push_screen, dialog, lambda result: self.audio_picked(source, canonical, result))
         except Exception as error:
-            self.app.call_from_thread(self.notify, str(error), severity="warning", timeout=8)
+            self.app.call_from_thread(present, self.notify, str(error), severity="warning", timeout=8)
 
     def audio_picked(self, source, canonical, result):
         if result is None:

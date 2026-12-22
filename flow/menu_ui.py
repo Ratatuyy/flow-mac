@@ -17,9 +17,10 @@ import weakref
 from itertools import count
 from pathlib import PurePosixPath
 
+from textual import on
 from textual.widgets import (
     Button, Checkbox, Collapsible, DataTable, Input, ListView, Markdown, ProgressBar,
-    Select, Static, Switch, TabbedContent, TextArea,
+    Select, Static, Switch, TabbedContent, TabPane, TextArea,
 )
 
 from . import dialogs, encoding_status, i18n
@@ -28,12 +29,12 @@ from .components import PACKAGES
 from .config import pretty_bytes
 from .db import Database
 from .help_view import HelpView
-from .history import history_window
+from .history import history_window, trend_rate
 from .history_view import HistoryGraph, clock
 from .menubar import time_text
 from .playback_view import PlaybackGraph
 from .queue_view import QueueTotals
-from .safety import redacted, remote
+from .safety import FlowError, redacted, remote
 from .ui import FlowApp, destination_label
 
 TABS = ("new", "queue", "library", "history", "settings", "help")
@@ -65,13 +66,24 @@ def chart(widget):
 
 def recorded_chart(window, phase):
     points = sorted({(b[f"{k}_at"], b[k]) for b in window["buckets"] for k in ("low", "high")})
-    return chart_data(points, window["start"], window["plot_end"], encoding=phase == "encoding")
+    data = chart_data(points, window["start"], window["plot_end"], encoding=phase == "encoding")
+    data["span"] = window["last"] - window["first"]
+    # Smooth the line only. Keep true extrema and timestamps for peak and hover.
+    if window["seconds"] != 60 and window["count"] > 90:
+        scale = 60 / max(.001, window["plot_end"] - window["start"])
+        buckets = window["buckets"]
+        data["trend"] = [
+            dict(age=(window["plot_end"] - (b["first_at"] + b["last_at"]) / 2) * scale,
+                 at=(b["first_at"] + b["last_at"]) / 2,
+                 value=trend_rate(buckets, i)) for i, b in enumerate(buckets)
+        ]
+    return data
 
 
 def chart_data(points, start, end, *, encoding=False, wall_offset=0):
     # The compact chart has a 60-unit viewport. Keep the real timestamp and
     # measured rate on each point, even for windows spanning several days.
-    samples = [dict(age=60 * (1 - (at-start) / max(end-start, .001)), value=speed,
+    samples = [dict(at=at, age=60 * (1 - (at-start) / max(end-start, .001)), value=speed,
                     clock=clock(at+wall_offset, end-start >= 86400),
                     rate=encoding_status.rate_label(speed) if encoding else pretty_bytes(speed)+i18n.translate("/с"))
                for at, speed in points]
@@ -139,6 +151,7 @@ def playback_field(screen, graph):
     duration = p.get("duration") or (screen.entry.get("Info") or {}).get("duration")
     at, reserve = p.get("position"), p.get("reserve")
     facts = dict(status=status, quality=picture(p), source="Mac" if local else ("Cloud" if en else "Облако"),
+                 waiting="1" if p.get("state") == "loading" or p.get("buffering") else "0",
                  speed=quantity(pretty_bytes(speed) + i18n.translate("/с")) if speed is not None else "—",
                  reserve=video_clock(reserve) if reserve is not None else "—")
     if duration and at is not None and screen.browser.show_progress:
@@ -172,14 +185,14 @@ def download_facts(app):
     elif languages := read("audio-language").strip():
         audio += " · " + languages.upper().replace(",", " ")
     names = {"original": "Original" if en else "Оригинал", "high": "≤4K", "qhd": "2K", "fhd": "Full HD", "small": "720p"}
-    plan = app.version_plan() or {"original": ["destination"]}
+    plan = app.version_plan() or {}
     target = app.cloud_destination if read("source-kind") == "cloud" else read("destination")
     cloud = remote(target)
     title = ("Cloud" if en else "Облако") if cloud else ("Folder" if en else "Папка")
     def versions(where):
         return " + ".join(names[key] for key, targets in plan.items() if where in targets)
     main, extra = versions("destination"), versions("local")
-    summary = main
+    summary = main if plan else ("Choose a version" if en else "Выберите версию")
     if extra:
         summary = (title + " · " + main + "\n" if main else "") + "Mac · " + extra
     if not app.versions_available():
@@ -203,11 +216,12 @@ def queue_chart(jid, period):
             last = conn.execute("SELECT phase FROM transfer_samples WHERE job_id=? "
                                 "ORDER BY at DESC, phase='encoding' DESC LIMIT 1", (jid,)).fetchone()
             phase = last[0] if last else ""
-        window = history_window(conn, jid, phase, period or None, 145, live=live) if phase else None
+        window = history_window(conn, jid, phase, period or None, 145 if period == 60 else 78, live=live) if phase else None
     if not window or not window["count"]:
-        return dict(period=period, style=phase, samples=[])
+        return dict(period=period, style=phase, samples=[], span=window["last"] - window["first"] if window else 0)
     data = recorded_chart(window, phase)
-    return dict(period=period, style=phase, samples=data["samples"], text=data["text"])
+    data.pop("kind")
+    return dict(period=period, style=phase, **data)
 
 
 def queue_summary(t):
@@ -267,8 +281,18 @@ def rows(widget):
     return result
 
 
+class MenuTabs(TabbedContent):
+    # In headless mode focus is only a side effect of mounting or hiding
+    # controls. A delayed Focused message must never override the native tab.
+    @on(TabPane.Focused)
+    def ignore_pane_focus(self, event):
+        event.prevent_default()
+        event.stop()
+
+
 class Workspace(FlowApp):
     companion = True
+    tabs_class = MenuTabs
 
     def __init__(self):
         super().__init__()
@@ -286,11 +310,12 @@ class Workspace(FlowApp):
         self.pick_event = threading.Event()
         self.pick_lock = threading.Lock()
         self.picked_path = None
+        self.prewarmed = False
 
     def notify(self, message, *, title="", severity="information", timeout=5, **kwargs):
         self.banner = redacted((title + "  " if title else "") + str(message))
         self.warning = severity != "information"
-        self.expiry = time.monotonic() + (timeout or 5)
+        self.expiry = time.monotonic() + min(timeout or 5, 2.2 if len(self.banner) <= 65 else 5)
 
     def handle(self, widget):
         if widget not in self.handles:
@@ -317,6 +342,28 @@ class Workspace(FlowApp):
             return
         uid = self.handle(widget)
         base = dict(id=uid, key=name, depth=depth, disabled=widget.is_disabled)
+        if name == "cloud-source-name":
+            if self.cloud_source:
+                yield base | dict(kind="source", text=self.cloud_source[1]["Name"],
+                                  style="folder" if self.cloud_source[1].get("IsDir") else "file")
+            return
+        if name == "formats":
+            # Use the existing editor instead of the raw codec listing.
+            if self.versions_available():
+                yield base | dict(kind="versions-shortcut")
+            return
+        if name == "select-missing" and (len(self.results) < 2 or not any(
+                r["state"] in ("present", "uncertain", "corrupt") for r in self.results)):
+            return
+        if name == "suggest-folder":
+            if self.preparing or not self.results:
+                return
+            try:
+                current, proposal, matched = self.folder_proposal()
+            except (FlowError, ValueError):
+                return
+            if matched or not proposal or proposal == current:
+                return
         opts = None
         if name == "watch-playback":
             yield base | playback_field(self.screen, widget.query_one(PlaybackGraph))
@@ -325,6 +372,15 @@ class Workspace(FlowApp):
             data = dict(kind="fold", text=words(widget.title), on=not widget.collapsed)
         elif isinstance(widget, Button):
             label = words(widget.label).replace("██████", "").strip()
+            en = i18n.LANGUAGE == "en"
+            if name == "cloud-source-picker":
+                label = "Browse Google Drive…" if en else "Открыть Google Диск…"
+            elif name == "analyze" and self.results:
+                label = "Refresh" if en else "Обновить"
+            elif name == "select-missing":
+                label = "Select missing files" if en else "Выбрать недостающие"
+            elif name == "destination-cloud-open":
+                label = "Browse cloud folders…" if en else "Выбрать папку в облаке…"
             data = dict(kind="button", text=label, style=widget.variant)
         elif isinstance(widget, (Checkbox, Switch)):
             label = words(getattr(widget, "label", ""))
@@ -355,6 +411,8 @@ class Workspace(FlowApp):
                     data.update(self.plot_data)
         elif isinstance(widget, (HistoryGraph, PlaybackGraph)):
             data = chart(widget)
+            if isinstance(widget, HistoryGraph) and widget.window:
+                data["span"] = widget.window["last"] - widget.window["first"]
             if not data:
                 return
         elif isinstance(widget, ProgressBar):
@@ -383,6 +441,7 @@ class Workspace(FlowApp):
                          if i18n.LANGUAGE == "en" else
                          f"Выбрано {sum(r['selected'] for r in self.results)} из {len(self.results)}")
             if name == "analysis-status" and value in {
+                i18n.translate("Всё готово к запуску. Проверьте папку и нажмите «Скачать выбранное»."),
                 i18n.translate("Нажмите «Начать загрузку». Для плейлиста откроется выбор серий."),
                 i18n.translate("Проверьте папку назначения перед передачей."),
                 i18n.translate("Файл или папка с Google Диска → Mac или подключённый диск."),
@@ -461,6 +520,27 @@ class Workspace(FlowApp):
             for child in widget.children:
                 yield from self.controls(child, depth+1)
 
+    def loading(self, tab, modal):
+        workers = {worker.name for worker in self.workers if worker.is_running}
+        if modal:
+            if type(self.screen).__name__ in {"CloudSourcePicker", "Browser"} and "load" in workers:
+                return "folder"
+            if "load_clouds" in workers or "measure" in workers:
+                return "info"
+            if getattr(self.screen, "monitoring", False) and not self.screen.playback:
+                return "player"
+        elif tab == "library":
+            if self.query_one("#watch-browser").loading_folder:
+                return "folder"
+        elif tab == "new":
+            if self.preparing or self.cloud_adding:
+                return "analysis"
+            if "load_audio_tracks" in workers:
+                return "audio"
+            if "native_cloud_source" in workers:
+                return "info"
+        return ""
+
     def view(self):
         tab = self.query_one("#tabs", TabbedContent).active or "new"
         modal = len(self.screen_stack) > 1
@@ -494,13 +574,19 @@ class Workspace(FlowApp):
             self.revision = str(next(self.serial))
         return dict(page=tab, modal=type(root).__name__ if modal else "", screen=self.handle(root),
                     revision=self.revision, choices=self.choice_revision, fields=fields, picker=self.picker,
-                    notice=self.banner if time.monotonic() < self.expiry else "", warning=self.warning)
+                    notice=self.banner if time.monotonic() < self.expiry else "", warning=self.warning,
+                    loading=self.loading(tab, modal))
 
     def apply(self, request):
         op = request.get("op")
         if op == "visible":
             self.visible_panel = bool(request.get("value"))
+            if not self.visible_panel:
+                self.workers.cancel_group(self, "audio-tracks")
             if self.visible_panel:
+                if self.prewarmed:
+                    self.prewarmed = False
+                    self.storage_refresh()
                 self.refresh_queue()
                 if getattr(self.screen, "monitoring", False):
                     self.screen.playback = None
@@ -519,6 +605,8 @@ class Workspace(FlowApp):
             page = request.get("value")
             if len(self.screen_stack) > 1 or page not in TABS:
                 return False
+            if page != "new":
+                self.workers.cancel_group(self, "audio-tracks")
             self.query_one("#tabs", TabbedContent).active = page
             self.banner = ""
             return True
@@ -542,6 +630,8 @@ class Workspace(FlowApp):
             self.plot_key = None
         elif op == "edit" and isinstance(value, str):
             if isinstance(widget, TextArea):
+                if widget.id == "sources" and widget.text != value:
+                    self.workers.cancel_group(self, "audio-tracks")
                 widget.text = value
             elif isinstance(widget, Input):
                 widget.value = value
@@ -551,8 +641,12 @@ class Workspace(FlowApp):
             if options != before[1] or request.get("choices") != current["choices"]:
                 return False
             if isinstance(widget, Select):
+                if widget.id == "source-kind":
+                    self.workers.cancel_group(self, "audio-tracks")
                 widget.value = options[value][1]
             elif isinstance(widget, DataTable):
+                if widget.id == "watch-files" and current["loading"] == "folder":
+                    return False
                 widget.move_cursor(row=value)
                 if widget.id in ("analysis", "tp-files", "watch-files"):
                     widget.action_select_cursor()
@@ -565,6 +659,9 @@ class Workspace(FlowApp):
             if isinstance(widget, Collapsible):
                 widget.collapsed = not value
             else:
+                if ((widget.id or "").startswith(("variant-dest-", "variant-local-")) and widget.value and not value
+                        and sum(box.value for box in self.query(".variant-row Checkbox")) == 1):
+                    return False
                 widget.value = value
         elif op == "press" and isinstance(widget, Button) and request.get("revision") == current["revision"]:
             widget.press()
@@ -580,10 +677,12 @@ class Workspace(FlowApp):
 async def serve(app, stream, send):
     serial = 0
     last = None
+    interactive_until = 0
     try:
         while app.is_running:
             try:
-                raw = await asyncio.wait_for(stream.readline(), timeout=.25 if app.visible_panel else 1)
+                tick = .075 if time.monotonic() < interactive_until else .25
+                raw = await asyncio.wait_for(stream.readline(), timeout=tick if app.visible_panel else 1)
             except asyncio.TimeoutError:
                 pass
             else:
@@ -596,7 +695,8 @@ async def serve(app, stream, send):
                                severity="warning")
                 # Allow the controller to handle the event (including a modal
                 # or a tab change) before acknowledging a native edit.
-                await asyncio.sleep(.035)
+                interactive_until = time.monotonic() + .5
+                await asyncio.sleep(.012 if request.get("op") in ("press", "choose", "check") else 0)
             if app.visible_panel and app.is_running and app.screen_stack:
                 view = app.view()
                 view["seq"] = serial
@@ -613,6 +713,9 @@ async def main():
     loop = asyncio.get_running_loop()
     transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(stream), sys.stdin.buffer)
     app = Workspace()
+    if "--prepare" in sys.argv:
+        app.visible_panel = False
+        app.prewarmed = True
     dialogs.panel_picker = app.choose_path
     with os.fdopen(os.dup(1), "wb") as output:
         # The protocol is the only writer on this pipe. Library output and

@@ -3,9 +3,36 @@ import Combine
 import SwiftUI
 
 // The helper only receives presentation data through a private pipe.
-struct Sample: Decodable {
+struct GraphPoint: Decodable, Equatable {
+    let age, value: Double
+    let at: Double
+
+    // Pair successive plots by observation time. The new end grows from
+    // the previous end, while the old samples slide left with the clock.
+    static func origins(from old: [Self], to next: [Self]) -> [Self] {
+        guard let last = old.last else { return next }
+        var i = 0
+        return next.map { point in
+            if point.at > last.at { return last }
+            while i + 1 < old.count && old[i + 1].at <= point.at { i += 1 }
+            let a = old[i]
+            if a.at == point.at || i + 1 >= old.count { return a }
+            let b = old[i + 1]
+            if a.age - b.age > 6 { return point }
+            return a.toward(b, fraction: max(0, (point.at - a.at) / max(0.000001, b.at - a.at)))
+        }
+    }
+
+    func toward(_ end: Self, fraction t: Double) -> Self {
+        Self(age: age + t * (end.age - age), value: value + t * (end.value - value), at: end.at)
+    }
+}
+
+struct Sample: Decodable, Equatable {
     let age, value: Double
     let clock, rate: String
+    var at: Double? = nil
+    var point: GraphPoint { GraphPoint(age: age, value: value, at: at ?? -age) }
 
     static func age(at x: CGFloat, width: CGFloat) -> Double {
         60 * (1 - min(1, max(0, (x-4) / max(1, width-8))))
@@ -182,16 +209,28 @@ private struct Mark: View {
     }
 }
 
+struct GraphFrame: Equatable {
+    let line: [GraphPoint]
+    let top: Double
+}
+
 struct SpeedGraph: View {
     @ObservedObject var model: Model
     let job: Item
     let tint: Color
     var range: String? = nil
     var height: CGFloat = 60
+    var trend: [GraphPoint]? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var previous: GraphFrame?
+    @State private var target: GraphFrame?
+    @State private var started: Date?
+    @State private var appeared = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let samples = job.graph
+        let frame = GraphFrame(line: trend ?? samples.map(\.point), top: max(0.001, samples.map(\.value).max() ?? 0))
         let selected = Sample.nearest(to: model.chartAge, in: samples)
         VStack(spacing: 5) {
             HStack(spacing: 4) {
@@ -202,77 +241,99 @@ struct SpeedGraph: View {
                     .foregroundStyle(selected == nil ? Color.secondary : tint)
             }.font(.system(size: 11.5)).monospacedDigit()
             GeometryReader { geo in
-                Canvas { ctx, size in
-                    let top = max(0.001, samples.map(\.value).max() ?? 0)
-                    func position(_ s: Sample) -> CGPoint {
-                        CGPoint(x: 4+(1-s.age/60)*(size.width-8), y: 5+(1-s.value/top)*(size.height-7))
-                    }
-                    for fraction in [0.5, 1.0] {
-                        let y = (size.height-1) * fraction
-                        var rule = Path()
-                        rule.move(to: CGPoint(x: 0, y: y))
-                        rule.addLine(to: CGPoint(x: size.width, y: y))
-                        ctx.stroke(rule, with: .color(.secondary.opacity(0.18)), style: .init(lineWidth: 0.6, dash: [2,4]))
-                    }
-                    var line = Path()
-                    var first: CGPoint?
-                    var last: CGPoint?
-                    let stroke = GraphicsContext.Shading.color(tint)
-                    func finish() {
-                        guard let start = first, let end = last else { return }
-                        var fill = line
-                        fill.addLine(to: CGPoint(x: end.x, y: size.height))
-                        fill.addLine(to: CGPoint(x: start.x, y: size.height))
-                        fill.closeSubpath()
-                        ctx.fill(fill, with: .linearGradient(Gradient(stops: [
-                            .init(color: tint.opacity(0.28), location: 0),
-                            .init(color: tint.opacity(0.14), location: 0.42),
-                            .init(color: tint.opacity(0.035), location: 0.82),
-                            .init(color: tint.opacity(0), location: 1)]),
-                            startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-                        // A narrow wash follows the curve, fading into the area below it.
-                        ctx.drawLayer { layer in
-                            layer.clip(to: fill)
-                            layer.opacity = 0.13
-                            layer.addFilter(.blur(radius: 4.5))
-                            layer.stroke(line, with: stroke, lineWidth: 10)
+                TimelineView(.animation(paused: started == nil || reduced || selected != nil)) { tick in
+                    let phase = started.map { min(1, max(0, tick.date.timeIntervalSince($0) / 0.42)) } ?? 1
+                    let t = reduced || selected != nil ? 1 : phase * phase * (3 - 2 * phase)
+                    let plot = reduced || selected != nil ? frame : target ?? frame
+                    Canvas { ctx, size in
+                        let origin = previous?.line ?? []
+                        let base = previous?.top ?? plot.top
+                        let top = base + t * (plot.top - base)
+                        func position(_ s: GraphPoint) -> CGPoint {
+                            CGPoint(x: 4+(1-s.age/60)*(size.width-8), y: 5+(1-s.value/top)*(size.height-7))
                         }
-                        ctx.stroke(line, with: stroke, style: .init(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
-                    }
-                    var prev: Double?
-                    for sample in samples {
-                        let xy = position(sample)
-                        if let before = prev, before-sample.age > 6 {
-                            finish()
-                            first = nil
-                            last = nil
-                            line = Path()
+                        for fraction in [0.5, 1.0] {
+                            let y = (size.height-1) * fraction
+                            var rule = Path()
+                            rule.move(to: CGPoint(x: 0, y: y))
+                            rule.addLine(to: CGPoint(x: size.width, y: y))
+                            ctx.stroke(rule, with: .color(.secondary.opacity(0.18)), style: .init(lineWidth: 0.6, dash: [2,4]))
                         }
-                        if let from = last {
-                            let mid = (from.x+xy.x)/2
-                            line.addCurve(to: xy, control1: CGPoint(x: mid, y: from.y), control2: CGPoint(x: mid, y: xy.y))
-                        } else {
-                            first = xy
-                            line.move(to: xy)
+                        var line = Path()
+                        var first: CGPoint?
+                        var last: CGPoint?
+                        let stroke = GraphicsContext.Shading.color(tint)
+                        func finish() {
+                            guard let start = first, let end = last else { return }
+                            var fill = line
+                            fill.addLine(to: CGPoint(x: end.x, y: size.height))
+                            fill.addLine(to: CGPoint(x: start.x, y: size.height))
+                            fill.closeSubpath()
+                            ctx.fill(fill, with: .linearGradient(Gradient(stops: [
+                                .init(color: tint.opacity(0.28), location: 0),
+                                .init(color: tint.opacity(0.14), location: 0.42),
+                                .init(color: tint.opacity(0.035), location: 0.82),
+                                .init(color: tint.opacity(0), location: 1)]),
+                                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+                            // A narrow wash follows the curve, fading into the area below it.
+                            ctx.drawLayer { layer in
+                                layer.clip(to: fill)
+                                layer.opacity = 0.13
+                                layer.addFilter(.blur(radius: 4.5))
+                                layer.stroke(line, with: stroke, lineWidth: 10)
+                            }
+                            ctx.stroke(line, with: stroke, style: .init(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
                         }
-                        last = xy
-                        prev = sample.age
-                    }
-                    finish()
-                    if let selected {
-                        let point = position(selected)
-                        var marker = Path()
-                        marker.move(to: CGPoint(x: point.x, y: 0))
-                        marker.addLine(to: CGPoint(x: point.x, y: size.height))
-                        ctx.stroke(marker, with: .color(.primary.opacity(0.5)), lineWidth: 0.8)
-                        func dot(_ r: CGFloat) -> Path {
-                            Path(ellipseIn: CGRect(x: point.x-r, y: point.y-r, width: r*2, height: r*2))
+                        var prev: Double?
+                        for (i, sample) in plot.line.enumerated() {
+                            let start = origin.indices.contains(i) ? origin[i] : sample
+                            let xy = position(t < 1 ? start.toward(sample, fraction: t) : sample)
+                            if let before = prev, before-sample.age > 6 {
+                                finish()
+                                first = nil
+                                last = nil
+                                line = Path()
+                            }
+                            if let from = last {
+                                let mid = (from.x+xy.x)/2
+                                line.addCurve(to: xy, control1: CGPoint(x: mid, y: from.y), control2: CGPoint(x: mid, y: xy.y))
+                            } else {
+                                first = xy
+                                line.move(to: xy)
+                            }
+                            last = xy
+                            prev = sample.age
                         }
-                        ctx.fill(dot(4), with: .color(scheme == .dark ? .white : .black))
-                        ctx.fill(dot(2.5), with: .color(scheme == .dark ? Color(white: 0.18) : .white))
-                    } else if let last {
-                        ctx.fill(Path(ellipseIn: CGRect(x: last.x-2, y: last.y-2, width: 4, height: 4)), with: .color(tint))
+                        finish()
+                        if let selected {
+                            let point = position(selected.point)
+                            var marker = Path()
+                            marker.move(to: CGPoint(x: point.x, y: 0))
+                            marker.addLine(to: CGPoint(x: point.x, y: size.height))
+                            ctx.stroke(marker, with: .color(.primary.opacity(0.5)), lineWidth: 0.8)
+                            func dot(_ r: CGFloat) -> Path {
+                                Path(ellipseIn: CGRect(x: point.x-r, y: point.y-r, width: r*2, height: r*2))
+                            }
+                            ctx.fill(dot(4), with: .color(scheme == .dark ? .white : .black))
+                            ctx.fill(dot(2.5), with: .color(scheme == .dark ? Color(white: 0.18) : .white))
+                        } else if let last {
+                            ctx.fill(Path(ellipseIn: CGRect(x: last.x-2, y: last.y-2, width: 4, height: 4)), with: .color(tint))
+                        }
                     }
+                }
+                .task(id: frame) {
+                    let old = target
+                    target = frame
+                    guard !reduced, let old, !old.line.isEmpty, !frame.line.isEmpty else {
+                        started = nil
+                        previous = nil
+                        return
+                    }
+                    previous = GraphFrame(line: GraphPoint.origins(from: old.line, to: frame.line), top: old.top)
+                    started = Date()
+                    do { try await Task.sleep(nanoseconds: 440_000_000) } catch { return }
+                    started = nil
+                    previous = nil
                 }
                 .contentShape(Rectangle())
                 .onContinuousHover { phase in
@@ -283,6 +344,8 @@ struct SpeedGraph: View {
                 .onDisappear { model.chartAge = nil }
             }.frame(height: height)
         }
+        .opacity(appeared || reduced ? 1 : 0)
+        .onAppear { withAnimation(reduced ? nil : .easeOut(duration: 0.22)) { appeared = true } }
     }
 }
 
@@ -1017,6 +1080,9 @@ private struct Dashboard: View {
         model.chartAge = nil
         panel.present(measuredSize(), below: button)
         guard panel.presented else { secondaryTracking = false; return }
+        #if !FLOW_SMOKE
+        if !settings && model.hub.route.isEmpty { model.hub.prepare() }
+        #endif
         highlightButton()
         #if !FLOW_SMOKE
         outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {

@@ -12,6 +12,7 @@ from textual.widgets import Button, DataTable, Input, Static, ProgressBar
 
 from .config import config, pretty_bytes
 from .safety import FlowError, join
+from .storage import entry_order
 from .watch_catalog import file_label
 from .playback_view import PlaybackGraph, presentation
 from .i18n import translate as _t
@@ -256,6 +257,7 @@ class WatchBrowser(Vertical):
         self.show_progress = True
         self.positions = {}
         self.generation = 0
+        self.loading_folder = False
         self.loaded = False
         self.layout_key = None
         self.opening = False
@@ -300,6 +302,7 @@ class WatchBrowser(Vertical):
     def load_folder(self, path='', refresh=False):
         self.generation += 1
         generation = self.generation
+        self.loading_folder = True
         self.app.call_from_thread(self.query_one('#watch-status', Static).update, _t('Открываем папку…'))
         try:
             from .watch import start
@@ -321,18 +324,20 @@ class WatchBrowser(Vertical):
                     pass  # A slow metadata request must not prevent playing a file.
         except Exception as error:
             if generation == self.generation and self.is_mounted:
+                self.loading_folder = False
                 self.app.call_from_thread(self.query_one('#watch-status', Static).update,
                                           Text(_t('Не удалось открыть папку: ') + str(error)))
 
     def show_folder(self, data, generation):
         if generation != self.generation:
             return
+        self.loading_folder = False
         self.root, self.folder = data['root'], data['path']
         self.totals = None
         self.positions = data['positions']
         self.entries = [{**f, 'rel': join(self.folder, f['Path']) if self.folder else f['Path']}
                         for f in data['entries']]
-        self.entries.sort(key=lambda f: (not f['IsDir'], f['Name'].casefold()))
+        self.entries.sort(key=entry_order)
         self.loaded = True
         self.query_one('#watch-search', Input).value = ''
         self.update_path()
