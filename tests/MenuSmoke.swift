@@ -183,8 +183,12 @@ import SwiftUI
     model.prefs = Preferences()
     model.receive(Snapshot(items: [movie,next], count: 2))
     precondition(app.displayedTitle == "74,0%" && app.status.button?.image != nil)
-    let idleWidth = app.status.button?.image?.size.width
-    precondition((app.status.button?.cell as? NSButtonCell)?.highlightsBy.isEmpty == true)
+    let idleImage = app.status.button!.image!
+    #if compiler(>=6.4)
+    if #available(macOS 27, *) {
+        precondition(app.status.expandedInterfaceDelegate === app)
+    }
+    #endif
     let reading = TransferReading(id: movie.id, state: movie.state, at: 100, fraction: 0.745)
     precondition(model.progress(reading) == 0.745)
     var newer = movie
@@ -196,7 +200,13 @@ import SwiftUI
         try? await Task.sleep(nanoseconds: 600_000_000)
         print("Menu", app.status.isVisible, app.status.button?.window?.frame ?? .zero)
         app.show(settings: false)
-        try? await Task.sleep(nanoseconds: 700_000_000)
+        // Feedback belongs to the status button. A second capsule baked
+        // into the image used to flash on release even at a constant width.
+        for _ in 0..<24 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            precondition(app.status.button?.image === idleImage, "Press repainted the percentage")
+        }
+        try? await Task.sleep(nanoseconds: 450_000_000)
         guard app.panel.isVisible else {
             print("Popover could not open", host.view.frame, app.status.button?.window?.isVisible ?? false)
             exit(1)
@@ -207,7 +217,7 @@ import SwiftUI
         let left = app.panel.frame.minX
         let curve = app.panel.contentView!.layer?.cornerRadius
         precondition(curve == 26 && button.image != nil && app.displayedTitle == "74,0%")
-        precondition(button.image?.size.width == idleWidth, "Highlight changed status item width")
+        precondition(button.image === idleImage)
         precondition(app.panel.collectionBehavior.contains(.canJoinAllSpaces))
         let local = URL(fileURLWithPath: "/tmp/Flow example.mp4")
         let paths = await LocalDrop.paths([NSItemProvider(object: local as NSURL)])
@@ -393,16 +403,26 @@ import SwiftUI
 
         // Reproduce the system-wide mouse-down followed by the button action.
         let anchor = buttonWindow.frame
+        let logo = button.image!
         app.outsideClick(at: NSPoint(x: anchor.midX, y: anchor.midY), type: .leftMouseDown)
         precondition(panel.presented)
         app.show(settings: false)
         precondition(!panel.presented && !button.isHighlighted)
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        for _ in 0..<15 {
+            try? await Task.sleep(nanoseconds: 12_000_000)
+            precondition(button.image === logo, "Dismissal repainted the logo")
+        }
         precondition(!panel.isVisible)
         app.show(settings: true)
         precondition(panel.presented && model.settings)
         let outside = NSPoint(x: panel.frame.minX - 50, y: panel.frame.minY - 50)
         app.outsideClick(at: outside, type: .leftMouseDown)
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) {
+            app.statusItemDidEndExpandedInterfaceSession(app.status, animated: false)
+            precondition(panel.presented, "Ending the system highlight cancelled a potential file drop")
+        }
+        #endif
         app.outsideClick(at: .init(x: outside.x + 12, y: outside.y), type: .leftMouseDragged)
         app.outsideClick(at: outside, type: .leftMouseUp)
         precondition(panel.presented)
@@ -416,8 +436,17 @@ import SwiftUI
         app.show(settings: false)
         try? await Task.sleep(nanoseconds: 360_000_000)
         precondition(panel.presented && !model.settings && button.image != nil && panel.alphaValue == 1)
+        precondition(button.image === logo)
         panel.cancelOperation(nil)
         precondition(!panel.isVisible && !button.isHighlighted)
+        // Programmatic button actions exercise AppKit's momentary fallback.
+        // After the action returns AppKit clears the pressed state internally.
+        button.performClick(nil)
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        precondition(panel.presented && button.isHighlighted && button.image === logo)
+        button.performClick(nil)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        precondition(!panel.isVisible && !button.isHighlighted && button.image === logo)
         NSApp.terminate(nil)
     }
 }

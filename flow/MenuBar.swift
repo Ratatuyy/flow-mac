@@ -1310,15 +1310,14 @@ private struct Dashboard: View {
             button.target = self
             button.action = #selector(tapped)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            // Keep an independent panel. The system menu-tracking session ends
-            // on mouse-down in Finder, before a drag can even reach Flow.
-            // NSStatusBarButton normally draws its own rectangular pressed
-            // state. Keep one template through mouse-down, release and close.
-            button.isBordered = false
-            if let cell = button.cell as? NSButtonCell {
-                cell.highlightsBy = []
-                cell.showsStateBy = []
+            #if compiler(>=6.4)
+            if #available(macOS 27, *) {
+                // The menu bar host owns the pressed state from mouse-down
+                // through dismissal. Never toggle twice for the same click.
+                status.expandedInterfaceDelegate = self
+                button.sendAction(on: .rightMouseUp)
             }
+            #endif
             button.imagePosition = .imageOnly
             button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         }
@@ -1339,13 +1338,11 @@ private struct Dashboard: View {
     }
 
     private let paintMotion = MenuMotion()
-    private var highlight: CGFloat = 0
-    private var targetHighlight: CGFloat = 0
     private var visibleIndicators = [String]()
     private var displayedRate: String?
     private(set) var displayedTitle: String?
 
-    private func indicatorImage(_ title: String, font: NSFont, background: CGFloat,
+    private func indicatorImage(_ title: String, font: NSFont,
                                 previous: String?, blend: CGFloat, rolling: Bool) -> NSImage {
         func label(_ value: String, _ alpha: CGFloat) -> NSAttributedString {
             NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: NSColor.black.withAlphaComponent(alpha)])
@@ -1354,8 +1351,6 @@ private struct Dashboard: View {
         let size = title.isEmpty ? mark.size : next.size()
         let width = (title.isEmpty ? size.width : ceil(old.size().width * (1-blend) + size.width * blend)) + 12
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { [mark] rect in
-            NSColor.black.withAlphaComponent(0.18 * background).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: rect.height/2, yRadius: rect.height/2).fill()
             if title.isEmpty {
                 mark.draw(in: rect.insetBy(dx: 6, dy: 2))
             } else {
@@ -1393,7 +1388,7 @@ private struct Dashboard: View {
 
     private func paint(previous: String?, blend: CGFloat, rolling: Bool = false) {
         guard let button = status.button, let font = button.font, let title = displayedTitle else { return }
-        button.image = indicatorImage(title, font: font, background: highlight, previous: previous, blend: blend, rolling: rolling)
+        button.image = indicatorImage(title, font: font, previous: previous, blend: blend, rolling: rolling)
     }
 
     func update() {
@@ -1406,33 +1401,25 @@ private struct Dashboard: View {
             button.setAccessibilityLabel(tip)
         }
         let active = model.prefs.indicators.filter { !model.prefs.hidden.contains($0) }
-        let target: CGFloat = panel.presented ? 1 : 0
-        guard displayedTitle != title || target != targetHighlight || visibleIndicators != active else { return }
+        guard displayedTitle != title || visibleIndicators != active else { return }
         let last = displayedTitle
         let morph = active != visibleIndicators && last?.isEmpty == false && !title.isEmpty
         let previousRate = displayedRate
         displayedRate = active.contains("speed") ? first?.rate : nil
-        let roll = !morph && target == targetHighlight && previousRate != displayedRate &&
+        let roll = !morph && previousRate != displayedRate &&
             previousRate?.contains(where: \.isNumber) == true && displayedRate?.contains(where: \.isNumber) == true
         let prior = roll ? active.map { $0 == "speed" ? (previousRate ?? "") : model.indicator($0, first) }
             .joined(separator: "  ") : last
         visibleIndicators = active
         displayedTitle = title
-        if !morph && target == targetHighlight, paintMotion.running { return }
+        if !morph && !title.isEmpty && paintMotion.running { return }
         paintMotion.cancel()
-        targetHighlight = target
-        guard (target != highlight || morph || roll), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            highlight = target
+        guard (morph || roll), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             paint(previous: nil, blend: 1)
             return
         }
-        // Transfer ticks never restart a running appearance animation.
-        let from = highlight
-        let duration = morph || roll ? 0.22 : (target == 1 ? 0.18 : 0.11)
-        paintMotion.run(in: button.window, duration: duration) { [weak self] eased in
-            guard let self else { return }
-            self.highlight = from + (target-from)*eased
-            self.paint(previous: prior, blend: morph || roll ? eased : 1, rolling: roll)
+        paintMotion.run(in: button.window, duration: 0.22) { [weak self] eased in
+            self?.paint(previous: prior, blend: eased, rolling: roll)
         }
     }
 
@@ -1440,6 +1427,15 @@ private struct Dashboard: View {
         let event = NSApp.currentEvent
         let right = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
         show(settings: right)
+        // A momentary button resets at the end of action delivery. Restore
+        // selection only if this panel is still open and has no system session.
+        if panel.presented && !trackingStatusItem {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.panel.presented, !self.trackingStatusItem,
+                      let button = self.status.button, !button.isHighlighted else { return }
+                button.highlight(true)
+            }
+        }
     }
     func show(settings: Bool) {
         guard let button = status.button else { return }
@@ -1456,7 +1452,6 @@ private struct Dashboard: View {
         model.chartAge = nil
         panel.present(measuredSize(), below: button)
         guard panel.presented else { return }
-        update()
         #if !FLOW_SMOKE
         if !settings && model.hub.route.isEmpty { model.hub.prepare() }
         #endif
@@ -1495,13 +1490,42 @@ private struct Dashboard: View {
     func applicationWillTerminate(_ notification: Notification) { model.hub.stop() }
 
     private func didClose() {
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) { status.expandedInterfaceSession?.cancel() }
+        #endif
+        if status.button?.isHighlighted == true { status.button?.highlight(false) }
         model.hub.visible(false)
         if let outside { NSEvent.removeMonitor(outside) }
         outside = nil
         outsidePress = nil
-        update()
+    }
+
+    private var trackingStatusItem: Bool {
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) { return status.expandedInterfaceSession != nil }
+        #endif
+        return false
     }
 }
+
+#if compiler(>=6.4)
+@available(macOS 27, *)
+extension Delegate: @MainActor NSStatusItemExpandedInterfaceDelegate {
+    func statusItem(_ item: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
+        show(settings: NSEvent.modifierFlags.contains(.control))
+        if !panel.presented && item.expandedInterfaceSession === session { session.cancel() }
+    }
+
+    func statusItemDidEndExpandedInterfaceSession(_ item: NSStatusItem, animated: Bool) {
+        guard !trackingStatusItem, panel.presented, !panel.choosing, panel.attachedSheet == nil else { return }
+        // The system session can end on the first press in Finder. Let the
+        // existing outside monitor distinguish a click from a file drag.
+        if outsidePress != nil || (NSEvent.pressedMouseButtons & 1 != 0 &&
+            item.button?.window?.frame.contains(NSEvent.mouseLocation) != true) { return }
+        panel.dismiss(animated: animated)
+    }
+}
+#endif
 
 @main struct FlowMenu {
     @MainActor static func main() {
