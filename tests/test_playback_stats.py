@@ -163,7 +163,51 @@ def test_status_api_uses_only_cached_local_values_and_is_authenticated(monkeypat
         assert response.status_code == 200
         assert response.json()['player']['state'] == 'waiting'
         assert response.json()['transfer']['received'] == 0
+        sample = base.replace("playback-status", "browser-sample")
+        data = {"path": "own.mp4", "position": 12, "duration": 52, "reserve": 26, "paused": True}
+        with httpx.Client(trust_env=False) as api:
+            assert api.post(sample, json=data).status_code == 403
+            auth = {"token": token()}
+            assert api.post(sample, json=data, params=auth, headers={"Origin": "https://example.invalid"}).status_code == 403
+            assert api.post(sample, json=data, params=auth).status_code == 200
+            params = dict(auth, path="own.mp4", player="browser")
+            player = api.get(base, params=params).json()["player"]
+            assert player["fresh"] and player["paused"] and player["reserve"] == 26
+            assert not api.get(base, params=dict(params, player="iina")).json()["player"]["fresh"]
+            assert not api.get(base, params=dict(params, path="new.mp4")).json()["player"]["fresh"]
         assert httpx.get(base, params={'token': token(), 'path': '../outside'}, trust_env=False).status_code == 502
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_browser_readings_expire_and_local_reads_do_not_inflate_cloud_metrics():
+    now = [10]
+    stats = PlaybackStats(lambda: now[0])
+    path = 'test:local.mp4'
+    stats.source(path, "local", 3000)
+    stats.browser_report(path, {"position": 7, "reserve": -1})
+    assert stats.browser_snapshot(path)["reserve"] is None
+    stats.delivered(path, 2048)
+    now[0] += 2
+    stats.browser_report(path, {"position": 9, "reserve": 25, "width": 1920})
+    assert stats.browser_snapshot(path)["input_speed"] == 1024
+    assert stats.snapshot(path)["received"] == 0
+    assert not stats.browser_snapshot('other:local.mp4')["fresh"]
+    now[0] += 9
+    assert stats.browser_snapshot(path) == {"fresh": False, "state": "waiting"}
+    for i in range(12):
+        stats.browser_report(str(i), {"reserve": i})
+    assert len(stats.browsers) == 8
+
+
+def test_readings_accumulate_while_menu_hidden_without_polling():
+    now = [0]
+    stats = PlaybackStats(lambda: now[0])
+    stats.source("file", "cloud", 50000)
+    for second in range(1, 10):
+        now[0] = second
+        stats.received("file", 2500)
+    value = stats.snapshot("file")
+    assert value["received"] == 22500
+    assert value["samples"] == [(i, 2500) for i in range(1, 10)]

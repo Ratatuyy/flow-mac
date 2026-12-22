@@ -176,7 +176,7 @@ async function play(path, name, requestedPosition = null, autoplay = false) {
   video.onplay = () => { $('play-browser').hidden=true; showBuffer(); };
   video.onseeking = () => { serverReadySeconds=0; $('play-status').textContent='Подготавливаем выбранное место…'; };
   video.onwaiting = () => { $('play-status').textContent='Подгружаем следующие фрагменты из облака…'; };
-  video.onplaying = showBuffer;
+  video.onplaying = () => {showBuffer(); reportPlayback();};
   video.onerror = () => {if(current===playVersion && video.getAttribute('src')) playbackError(path,video.error?.code);};
   const index = playlist.findIndex(f => f.path === playing);
   $('previous').disabled = index <= 0; $('next').disabled = index < 0 || index >= playlist.length-1;
@@ -251,8 +251,26 @@ $('seek').onchange=()=>play(playing,$('title').textContent,Number($('seek').valu
 $('video').ontimeupdate = () => {
   if(originalPlayback) {const at=originalStart+$('video').currentTime; $('seek').value=at; $('seek-time').textContent=time(at)+' / '+time(originalDuration);}
  if (Date.now()-saved >= 10000) { saved = Date.now(); savePosition(); } };
-$('video').onpause = () => { savePosition(); showBuffer(); };
+$('video').onpause = () => { savePosition(); showBuffer(); reportPlayback(); };
+// Only a player opened by the menu sends this small, local observation.
+// Never seek, probe a file or wait for the menu in the playback path.
+let reporting = false;
+const monitor = new URLSearchParams(location.search).get('monitor') === '1';
+function reportPlayback() {
+  const video = $('video');
+  if (!monitor || reporting || !positionReady || !playing || video.hidden || browserSuspended || video.seeking || video.error) return;
+  const sample = {
+    path: playing, position: video.currentTime + (originalPlayback ? originalStart : 0),
+    duration: originalPlayback ? originalDuration : video.duration, width: video.videoWidth, height: video.videoHeight,
+    reserve: video.buffered.length ? bufferedSeconds() : null, paused: video.paused,
+    buffering: !video.paused && video.readyState < 3, ended: video.ended
+  };
+  reporting = true;
+  fetch(endpoint('/api/browser-sample'), {method:'POST', signal:AbortSignal.timeout?.(4000), headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(sample)}).catch(()=>{}).finally(()=>{reporting=false;});
+}
 setInterval(async()=>{
+  reportPlayback();
   const session=browserSession; if(!session || !playing) return;
   try { const response=await fetch(endpoint('/api/browser-status',{session,position:$('video').currentTime}));
     if(response.ok && session===browserSession) {serverReadySeconds=(await response.json()).ready_seconds;showBuffer();}

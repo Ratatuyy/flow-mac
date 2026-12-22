@@ -88,6 +88,9 @@ async def test_menu_local_file_to_history(app, tmp_path, monkeypatch):
         assert find(await tab(app, pilot, "history"), "history-table")["rows"][0][0] == source.name
         view = await act(app, pilot, "history-details")
         assert view["modal"] == "Details"
+        status = find(view, "detail-status")
+        assert status["progress"] == 1 and status["facts"]["percent"] == "100%"
+        assert str(dest) in status["facts"]["destination"]
         await act(app, pilot, "close")
         assert not find(await tab(app, pilot, "new"), "sources")["value"]
 
@@ -223,6 +226,13 @@ async def test_menu_sources_versions_and_torrent_selection(app, tmp_path):
         await pilot.pause()
         view = app.view()
         assert len(find(view, "source-kind")["options"]) == 4
+        facts = find(view, "save-heading")["facts"]
+        assert "MKV" in facts["video"] and facts["versions"] == "Оригинал"
+        await act(app, pilot, "download-options", "check", True)
+        await act(app, pilot, "quality", "choose", 1)
+        await act(app, pilot, "container", "choose", 1)
+        folded = await act(app, pilot, "download-options", "check", False)
+        assert find(folded, "save-heading")["facts"]["video"] == "4K · MP4"
         link = "https://example.invalid/foo?secret=1"
         await act(app, pilot, "sources", "edit", link)
         await tab(app, pilot, "history")
@@ -234,6 +244,8 @@ async def test_menu_sources_versions_and_torrent_selection(app, tmp_path):
         assert app.version_plan()["high"] == ["destination"]
         view = await act(app, pilot, "variant-local-qhd", "check", True)
         assert find(view, "variants-local-dir")
+        summary = find(view, "save-heading")["facts"]["versions"]
+        assert "Оригинал + ≤4K" in summary and "Mac · 2K" in summary
         view = await act(app, pilot, "source-kind", "choose", 3)
         assert find(view, "cloud-source-picker") and all(f["key"] != "sources" for f in view["fields"])
         await act(app, pilot, "source-kind", "choose", 1)
@@ -259,13 +271,16 @@ async def test_menu_watch_preferences_and_help(app, monkeypatch):
     async with app.run_test(size=(140, 45)) as pilot:
         view = await tab(app, pilot, "library")
         assert "4K" in find(view, "watch-files")["rows"][0][0]
+        row = find(view, "watch-files")["media"][0]
+        assert row["name"] == "Nature" and "4K" in row["caption"] and "2:00" in row["caption"]
         view = await act(app, pilot, "watch-files", "choose", 0)
         assert view["modal"] == "WatchActions"
         for key in ("play-iina", "play-web", "download-video", "prepare-video"):
             assert find(view, key)
         await act(app, pilot, "watch-dismiss")
         await tab(app, pilot, "settings")
-        await act(app, pilot, "prefs-picker", "choose", 1)
+        prefs = await act(app, pilot, "prefs-picker", "choose", 1)
+        assert find(prefs, "setting-parallelism")["facts"]["preference"]
         await act(app, pilot, "setting-parallelism", "edit", "3")
         await act(app, pilot, "save-settings")
         assert config()["parallelism"] == 3
@@ -350,3 +365,43 @@ def test_playback_hover_uses_local_time_instead_of_system_uptime(monkeypatch):
     graph = menu_ui.chart(SimpleNamespace(points=[(98, 1300000), (100, 2500000)]))
     assert [s["clock"] for s in graph["samples"]] == [clock(899999998), clock(900000000)]
     assert [s["value"] for s in graph["samples"]] == [1300000, 2500000]
+
+
+async def test_menu_switches_player_without_stale_data_or_exposing_hidden_progress(app, monkeypatch):
+    def sample(browser):
+        entry = dict(Name="One.mp4", Path="One.mp4", IsDir=False, Size=10_000_000, Info={"duration": 100})
+        browser.show_folder(dict(root="drive:", path="", entries=[entry], positions={"One.mp4": 25}), browser.generation)
+        browser.show_totals(dict(state="ready", bytes=50_000_000), browser.generation)
+
+    opens = []
+    def reading(self, route, **params):
+        assert route == "/api/playback-status" and params["path"] == "One.mp4"
+        at = time.monotonic()
+        width = 1920 if params.get("player") == "browser" else 3840
+        return dict(player=dict(position=25, reserve=80, fresh=True, width=width, height=1080),
+                    transfer=dict(speed=3_000_000, source="cloud", samples=[[at-2, 1_000_000], [at, 3_000_000]]))
+
+    monkeypatch.setattr(WatchBrowser, "activate", sample)
+    monkeypatch.setattr(WatchBrowser, "request", reading)
+    monkeypatch.setattr(WatchBrowser, "open_video", lambda self, path, **kw: opens.append(kw["web"]))
+    save_config({"watch_show_progress": False})
+    async with app.run_test(size=(140, 45)) as pilot:
+        view = await tab(app, pilot, "library")
+        assert find(view, "watch-status")["facts"]["size"] == "50 МБ"
+        assert not find(view, "watch-files")["media"][0]["position"]
+        view = await act(app, pilot, "watch-files", "choose", 0)
+        assert not find(view, "watch-item")["media"][0]["position"]
+        for key, quality in [("play-iina", "4K"), ("play-web", "Full HD")]:
+            await act(app, pilot, key)
+            for _ in range(30):
+                status = find(app.view(), "playback-status")
+                if status["facts"].get("quality") == quality:
+                    break
+                await pilot.pause(.05)
+            assert status["facts"]["quality"] == quality
+            assert status["facts"]["reserve"] == "1:20" and "time" not in status["facts"]
+            assert status["samples"][-1]["value"] == 3_000_000
+        assert opens == [False, True]
+        app.screen.show_playback({"player": {"fresh": False}})
+        assert not find(app.view(), "playback-status").get("samples")
+        await act(app, pilot, "watch-dismiss")

@@ -258,7 +258,13 @@ class Details(ModalScreen):
             graph.set_window(self.window, self.phase)
             self.history_key = key
         self.query_one("#detail-chart-note", Static).update(_t("Линия — замеры движка. Наведение — реальный замер, время по часам Mac.") if self.period == 60 else _t("Линия — сглаженная средняя; приглушённые точки — пики и просадки. Наведение — реальный замер, время по часам Mac."))
-        self.query_one("#detail-status", Static).update(Text(STATES[job["state"]] + (" · " + job["meta"]["active_variant"] if job["meta"].get("active_variant") else "") + " · " + (("≈" if encoded["approximate_progress"] else "") + encoding.percent_label(encoded["fraction"]) if encoded else encoding.percent_label(job["progress"])) + " · " + (encoding.amount_label(encoded) if encoded else byte_progress(job))))
+        state = STATES[job["state"]]
+        if job["meta"].get("active_variant"):
+            state += " · " + job["meta"]["active_variant"]
+        fraction = encoded["fraction"] if encoded else job["progress"]
+        percent = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
+        amount = encoding.amount_label(encoded) if encoded else byte_progress(job)
+        self.query_one("#detail-status", Static).update(Text(" · ".join((state, percent, amount))))
         current = _t("Сейчас: —")
         if phase == self.phase and self.phase in ("downloading", "uploading", "processing", "encoding"):
             if (encoded["fresh"] if self.phase == "encoding" and encoded else 0 <= time.time() - job.get("progress_at", 0) < 8):
@@ -284,6 +290,16 @@ class Details(ModalScreen):
             if at:
                 dates.append(label + ": " + datetime.fromtimestamp(at).astimezone().strftime("%d.%m.%Y %H:%M:%S"))
         eta = encoded["eta"] if encoded else transfer_eta(job)
+        if self.app.companion:
+            average = "—"
+            if w and w["count"]:
+                average = (encoding.rate_label(w["average"]) if self.phase == "encoding"
+                           else pretty_bytes(w["average"]) + _t("/с"))
+            self.menu_facts = dict(state=state, percent=percent, amount=amount, average=average,
+                                   destination=destination_label(job["dest"]), elapsed=remaining_label(elapsed),
+                                   eta="≈ " + remaining_label(eta) if eta is not None else "—",
+                                   error=job["error"] or "")
+            self.menu_fraction = fraction
         info = (_t('Прошло активного времени: {}    Осталось: {}\n').format(remaining_label(elapsed), '≈ ' + remaining_label(eta) if eta is not None else '—')
                 + " · ".join(dates) + _t("\nНазначение: ") + destination_label(job["dest"]))
         if job['kind'] == 'cloud':
@@ -780,7 +796,7 @@ class FlowApp(App):
                             prompt=_t("Избранные и недавние папки"),
                             id="favorite",
                         )
-                    yield Static(_t("3. Что сохранится"), classes="section")
+                    yield Static(_t("3. Что сохранится"), id="save-heading", classes="section")
                     yield Static("", id="download-summary", classes="muted")
                     yield Static("", id="version-plan", classes="muted")
                     with Horizontal(id="format-actions"):

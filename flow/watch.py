@@ -212,8 +212,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise FlowError(_t('Выберите видео'))
                 root = config()['watch_root']
                 # Cached local values only: no stat/probe/Drive request on this path.
-                self.reply(200, {'player': self.server.player_sync.playback_snapshot(root, rel),
-                                 'transfer': self.server.playback.snapshot(join(root, rel))})
+                path = join(root, rel)
+                player = (self.server.playback.browser_snapshot(path) if q.get("player") == ["browser"]
+                          else self.server.player_sync.playback_snapshot(root, rel))
+                self.reply(200, {'player': player, 'transfer': self.server.playback.snapshot(path)})
             elif parsed.path == '/api/prepare-status':
                 rel = safe_relative(q.get('path', [''])[0])
                 if not rel:
@@ -305,7 +307,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data = json.loads(self.rfile.read(length))
-            if parsed.path == "/api/position":
+            if parsed.path == "/api/browser-sample":
+                rel = safe_relative(str(data["path"]))
+                if not rel:
+                    raise FlowError(_t("Выберите видео"))
+                self.server.playback.browser_report(join(config()["watch_root"], rel), data)
+                self.reply(200, {"ok": True})
+            elif parsed.path == "/api/position":
                 key = safe_relative(str(data["path"]))
                 position = float(data["position"])
                 watch_positions(config()["watch_root"], key, position)

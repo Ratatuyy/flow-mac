@@ -15,6 +15,7 @@ import threading
 import time
 import weakref
 from itertools import count
+from pathlib import PurePosixPath
 
 from textual.widgets import (
     Button, Checkbox, Collapsible, DataTable, Input, ListView, Markdown, ProgressBar,
@@ -22,6 +23,8 @@ from textual.widgets import (
 )
 
 from . import dialogs, encoding_status, i18n
+from .appearance import PALETTES
+from .components import PACKAGES
 from .config import pretty_bytes
 from .db import Database
 from .help_view import HelpView
@@ -30,7 +33,7 @@ from .history_view import HistoryGraph, clock
 from .menubar import time_text
 from .playback_view import PlaybackGraph
 from .queue_view import QueueTotals
-from .safety import redacted
+from .safety import redacted, remote
 from .ui import FlowApp, destination_label
 
 TABS = ("new", "queue", "library", "history", "settings", "help")
@@ -72,12 +75,118 @@ def chart_data(points, start, end, *, encoding=False, wall_offset=0):
                     clock=clock(at+wall_offset, end-start >= 86400),
                     rate=encoding_status.rate_label(speed) if encoding else pretty_bytes(speed)+i18n.translate("/с"))
                for at, speed in points]
+    for sample in samples:
+        sample["rate"] = quantity(sample["rate"])
     return {"kind": "graph", "samples": samples, "text": max(samples, key=lambda s: s["value"])["rate"]}
 
 
 def quantity(label):
     value = label.replace(".0 ", " ")
     return value if i18n.LANGUAGE == "en" else value.replace(".", ",")
+
+
+def video_clock(value):
+    minutes, seconds = divmod(int(value), 60)
+    return (f"{minutes // 60}:{minutes % 60:02}" if minutes >= 60 else str(minutes)) + f":{seconds:02}"
+
+
+def picture(info):
+    width, height = int(info.get("width") or 0), int(info.get("height") or 0)
+    if not width or not height:
+        return ""
+    edge = max(width, height)
+    return next((label for limit, label in ((15360, "16K"), (7680, "8K"), (3800, "4K"), (2560, "2K"),
+                                             (1920, "Full HD"), (1280, "HD")) if edge >= limit), f"{width}×{height}")
+
+
+def media_info(browser, entry):
+    """The library and its action sheet share the same cached row, including privacy preferences."""
+    name = PurePosixPath(entry["Name"])
+    if entry["IsDir"]:
+        return dict(name=entry["Name"], folder=True, caption="")
+    info = entry.get("Info") or {}
+    duration = info.get("duration")
+    at = browser.positions.get(entry["rel"], 0) if browser.show_progress else 0
+    caption = [video_clock(duration) if duration else "", quantity(pretty_bytes(entry["Size"]))
+               if (entry.get("Size") or 0) > 0 else "", picture(info), name.suffix[1:].upper()]
+    return dict(name=name.stem, folder=False, caption="  ·  ".join(filter(None, caption)),
+                position=video_clock(at) if at else "", fraction=min(1, at/duration) if at and duration else None)
+
+
+def playback_field(screen, graph):
+    """Only current player observations. The graph measures bytes read, never a bitrate estimate."""
+    en = i18n.LANGUAGE == "en"
+    result = dict(key="playback-status", kind="viewing", style="browser" if screen.web else "iina")
+    data = screen.playback or {}
+    p, transfer = data.get("player", {}), data.get("transfer", {})
+    if not p.get("fresh") or p.get("state") == "inactive" or p.get("ended"):
+        if p.get("ended") or p.get("state") == "inactive":
+            status = "Playback stopped" if en else "Просмотр завершён"
+        else:
+            status = "Waiting for player…" if en else "Ждём данные плеера…"
+        return result | dict(facts={"status": status})
+    status = "Playing" if en else "Идёт просмотр"
+    if p.get("state") == "loading":
+        status = "Opening…" if en else "Открываем…"
+    elif p.get("buffering"):
+        status = "Buffering…" if en else "Буферизация…"
+    elif p.get("paused"):
+        status = "Paused" if en else "Пауза"
+    elif p.get("idle") or p.get("remaining_cached"):
+        status = "Buffered" if en else "Запас набран"
+    local = transfer.get("source") == "local"
+    speed = p.get("input_speed") if local else transfer.get("speed")
+    duration = p.get("duration") or (screen.entry.get("Info") or {}).get("duration")
+    at, reserve = p.get("position"), p.get("reserve")
+    facts = dict(status=status, quality=picture(p), source="Mac" if local else ("Cloud" if en else "Облако"),
+                 speed=quantity(pretty_bytes(speed) + i18n.translate("/с")) if speed is not None else "—",
+                 reserve=video_clock(reserve) if reserve is not None else "—")
+    if duration and at is not None and screen.browser.show_progress:
+        facts["time"] = video_clock(at) + " / " + video_clock(duration)
+        result["progress"] = min(1, max(0, at/duration))
+    plot = chart(graph) if not local or speed is not None else {}
+    return result | dict(facts=facts, text=quantity(plot.get("text", "")), samples=plot.get("samples", []))
+
+
+def download_facts(app):
+    en = i18n.LANGUAGE == "en"
+    def read(key):
+        return app.query_one("#" + key).value
+
+    requested = read("quality")
+    quality = {"best": "Best" if en else "Лучшее", "2160": "4K"}.get(requested, f"{requested}p")
+    format_id = read("format-id").strip()
+    video = quality + " · " + read("container").upper()
+    if read("audio-only"):
+        video = ("Audio" if en else "Аудио") + " · " + read("audio-format").upper()
+    elif format_id:
+        video = "ID " + format_id
+    mode = {"fast": "Parallel" if en else "Параллельно", "stream": "Stream" if en else "Поток"}.get(read("mode"))
+    if mode:
+        video += " · " + mode
+    audio = "Auto" if en else "Авто"
+    if app.audio_selections and not (format_id or read("audio-only")):
+        audio = "Manual" if en else "Вручную"
+        if len(app.audio_selections) == 1:
+            audio += " · " + str(len(next(iter(app.audio_selections.values()))))
+    elif languages := read("audio-language").strip():
+        audio += " · " + languages.upper().replace(",", " ")
+    names = {"original": "Original" if en else "Оригинал", "high": "≤4K", "qhd": "2K", "fhd": "Full HD", "small": "720p"}
+    plan = app.version_plan() or {"original": ["destination"]}
+    target = app.cloud_destination if read("source-kind") == "cloud" else read("destination")
+    cloud = remote(target)
+    title = ("Cloud" if en else "Облако") if cloud else ("Folder" if en else "Папка")
+    def versions(where):
+        return " + ".join(names[key] for key, targets in plan.items() if where in targets)
+    main, extra = versions("destination"), versions("local")
+    summary = main
+    if extra:
+        summary = (title + " · " + main + "\n" if main else "") + "Mac · " + extra
+    if not app.versions_available():
+        summary = "Unavailable" if en else "Недоступны"
+    return dict(video=video, audio=audio, versions=summary, target=title,
+                folder=("Film or season folder" if en else "Папка фильма или сезона")
+                if cloud and read("movie-folders") else "")
 
 
 def queue_chart(jid, period):
@@ -98,9 +207,7 @@ def queue_chart(jid, period):
     if not window or not window["count"]:
         return dict(period=period, style=phase, samples=[])
     data = recorded_chart(window, phase)
-    for sample in data["samples"]:
-        sample["rate"] = quantity(sample["rate"])
-    return dict(period=period, style=phase, samples=data["samples"], text=quantity(data["text"]))
+    return dict(period=period, style=phase, samples=data["samples"], text=data["text"])
 
 
 def queue_summary(t):
@@ -211,6 +318,9 @@ class Workspace(FlowApp):
         uid = self.handle(widget)
         base = dict(id=uid, key=name, depth=depth, disabled=widget.is_disabled)
         opts = None
+        if name == "watch-playback":
+            yield base | playback_field(self.screen, widget.query_one(PlaybackGraph))
+            return
         if isinstance(widget, Collapsible):
             data = dict(kind="fold", text=words(widget.title), on=not widget.collapsed)
         elif isinstance(widget, Button):
@@ -285,18 +395,66 @@ class Workspace(FlowApp):
             if name == "detail-chart-note":
                 value = ("Hover for a measured rate and its local time." if i18n.LANGUAGE == "en" else
                          "Наведите на график, чтобы увидеть время и скорость замера.")
+            if "prefs-intro" in widget.classes and widget.parent.id in {"page-downloads", "page-system", "page-folders", "page-tools"}:
+                return
             if "prefs-intro" in widget.classes and widget.parent.id == "page-look":
-                value = ("Theme and layout apply to Terminal. The menu uses the system appearance."
-                         if i18n.LANGUAGE == "en" else "Тема и вид меняются в терминале. В меню действует оформление macOS.")
+                value = ("Terminal themes. This menu follows macOS."
+                         if i18n.LANGUAGE == "en" else "Темы терминала. Меню следует теме macOS.")
             if name == "setup-manual" or value.startswith("{"):
                 value = redacted(value)
             style = ("heading" if "section" in widget.classes else "note" if "muted" in widget.classes
                      else "label" if "pref-label" in widget.classes else "text")
+            if "prefs-intro" in widget.classes or name in {"setup-consent", "layout-caption"}:
+                style = "note"
             data = dict(kind=style, text=value)
         else:
             for child in widget.children:
                 yield from self.controls(child, depth)
             return
+        if name.startswith("palette-") and name[8:] in PALETTES:
+            palette = PALETTES[name[8:]]
+            data.update(text=palette.label, on="chosen" in widget.classes,
+                        facts=dict(accent=palette.primary, surface=palette.surface))
+        if name == "preview-info":
+            data["rows"] = [re.split(r"  +", line, maxsplit=1) for line in data["text"].splitlines()]
+        if name == "watch-files":
+            browser = widget.parent
+            if len(browser.shown) == len(opts):
+                data["media"] = [media_info(browser, entry) for entry in browser.shown]
+        if name in {"watch-item", "watch-download-path"}:
+            data["media"] = [media_info(self.screen.browser, self.screen.entry)]
+        if name == "watch-status":
+            browser = widget.parent
+            if browser.loaded and text(widget) == getattr(browser, "rendered_summary", None):
+                total = browser.totals or {}
+                if total.get("state") == "ready":
+                    data["facts"] = dict(count=str(len(browser.shown)), total=str(len(browser.entries)),
+                                         size=("≥ " if total.get("unknown") else "") + quantity(pretty_bytes(total["bytes"])))
+        if name == "save-heading":
+            data["facts"] = download_facts(self)
+        if name == "detail-status" and hasattr(self.screen, "menu_facts"):
+            info = self.screen.menu_facts.copy()
+            for label in ("average", "amount"):
+                info[label] = quantity(info[label])
+            for label in ("elapsed", "eta"):
+                info[label] = re.sub(r"(?<=[дчмhdm])(?=\d)", " ", info[label])
+            data.update(facts=info, progress=self.screen.menu_fraction)
+        if name == "detail-current-speed" and not data["text"].endswith("—"):
+            data["text"] = quantity(data["text"])
+        if name == "setup-ready":
+            data["text"] = re.sub(r" +· +", " · ", data["text"]).replace("✓  ", "✓ ")
+            if all(self.screen.tools.get(key) == "ok" for key in ("brew", *PACKAGES)):
+                total = len(PACKAGES)
+                data["text"] = (f"Homebrew ready · {total} of {total} installed" if i18n.LANGUAGE == "en"
+                                else f"Homebrew готов · Установлено {total} из {total}")
+        if name == "setup-step":
+            data.update(index=self.screen.step, options=list(self.screen.steps))
+        if name.startswith(("pkg-", "state-", "need-")):
+            from .setup_view import package_title
+            key = name.split("-", 1)[1]
+            if key in PACKAGES:
+                data["facts"] = dict(task=PACKAGES[key][0], tool=package_title(key),
+                                     state=self.screen.tools.get(key, ""))
         self.actions[uid] = widget, opts
         yield base | data
         if isinstance(widget, Collapsible) and not widget.collapsed:
@@ -309,6 +467,15 @@ class Workspace(FlowApp):
         root = self.screen if modal else self.query_one("#" + tab)
         self.actions = {}
         fields = list(self.controls(root))
+        if tab == "settings" and not modal:
+            # One accessible row for each label and its setting.
+            compact = []
+            for f in fields:
+                if (compact and compact[-1]["kind"] == "label" and
+                        (f["kind"] in {"toggle", "select"} or f["key"] in {"setting-retries", "setting-parallelism"})):
+                    f["facts"] = dict(preference=compact.pop()["text"])
+                compact.append(f)
+            fields = compact
         target = []
         choices = []
         for uid, (widget, keys) in self.actions.items():
@@ -335,6 +502,9 @@ class Workspace(FlowApp):
             self.visible_panel = bool(request.get("value"))
             if self.visible_panel:
                 self.refresh_queue()
+                if getattr(self.screen, "monitoring", False):
+                    self.screen.playback = None
+                    self.screen.refresh_playback()
             return True
         if op == "picked":
             if self.picker and request.get("id") == self.picker["id"]:

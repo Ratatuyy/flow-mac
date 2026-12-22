@@ -24,12 +24,15 @@ class WatchActions(ModalScreen):
         super().__init__()
         self.browser, self.entry = browser, entry
         self.monitoring = monitoring
+        self.web = False
+        self.playback = None
+        self.player_generation = 0
 
     def compose(self):
         rel = self.entry['rel']
         with Vertical(id='dialog'):
             with VerticalScroll(id='watch-actions-body'):
-                yield Static(Text(self.entry['Name'], style='bold'))
+                yield Static(Text(self.entry['Name'], style='bold'), id='watch-item')
                 yield Static(Text(file_label(self.entry, self.entry.get('Info'),
                                         self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
                 yield Static(_t('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.'), id='watch-resume-hint', classes='muted')
@@ -70,16 +73,22 @@ class WatchActions(ModalScreen):
         if (not self.monitoring or not self.is_mounted or self.app.screen is not self
                 or not getattr(self.app, "visible_panel", True)):
             return
+        serial = self.player_generation
         try:
-            data = self.browser.request('/api/playback-status', path=self.entry['rel'])
-            self.app.call_from_thread(self.show_playback, data)
+            params = {"player": "browser"} if self.web else {}
+            data = self.browser.request('/api/playback-status', path=self.entry['rel'], **params)
         except Exception:
-            if self.is_mounted:
-                self.app.call_from_thread(self.query_one('#playback-status', Static).update,
-                    _t('Статистика пока недоступна. Само воспроизведение работает независимо от этого окна.'))
+            data = None
+        if self.is_mounted:
+            self.app.call_from_thread(self.show_playback, data, serial)
 
-    def show_playback(self, data):
-        if not self.is_mounted:
+    def show_playback(self, data, serial=None):
+        if not self.is_mounted or (serial is not None and serial != self.player_generation):
+            return
+        self.playback = data
+        if not data:
+            self.query_one('#playback-status', Static).update(
+                _t('Статистика пока недоступна. Само воспроизведение работает независимо от этого окна.'))
             return
         view = presentation(data, self.entry)
         for key, widget in (('state', 'status'), ('heading', 'rate'), ('left', 'left'),
@@ -91,9 +100,15 @@ class WatchActions(ModalScreen):
     def pressed(self, event):
         event.stop()
         action = event.button.id
-        if action == 'play-iina':
+        if action == 'play-iina' or (action == 'play-web' and getattr(self.app, 'companion', False)):
+            if self.browser.opening:
+                return
+            self.player_generation += 1
+            self.playback = None
+            self.web = action == 'play-web'
+            self.query_one('#playback-graph', PlaybackGraph).local.clear()
             self.show_monitor()
-            self.browser.open_video(self.entry['rel'], monitor=False)
+            self.browser.open_video(self.entry['rel'], web=self.web, monitor=False)
             return
         self.dismiss()
         if action == 'prepare-video':
@@ -118,7 +133,7 @@ class WatchDownload(ModalScreen):
             yield Static(_t('Скачать файл'), classes='section')
             yield Static(Text(self.entry['Name'], style='bold'))
             yield Static(Text(file_label(self.entry, self.entry.get('Info'))))
-            yield Static(Text(str(Path(self.folder) / download_name(self.entry['Name']))))
+            yield Static(Text(str(Path(self.folder) / download_name(self.entry['Name']))), id='watch-download-path')
             yield Static(_t('Выбранный файл сохранится без сжатия и изменения качества. Оригинал на Google Drive останется. Прогресс и управление будут в «Очереди».'), classes='muted')
             with Horizontal(classes='buttons'):
                 yield Button(_t('Скачать'), id='download-confirm', variant='primary')
@@ -237,6 +252,8 @@ class WatchBrowser(Vertical):
         self.folder = ''
         self.root = None
         self.entries = []
+        self.shown = []
+        self.show_progress = True
         self.positions = {}
         self.generation = 0
         self.loaded = False
@@ -273,7 +290,7 @@ class WatchBrowser(Vertical):
         base = address().split('/?', 1)[0]
         response = httpx.request('POST' if body is not None else 'GET', base + route,
                                  params={'token': token(), **params}, json=body,
-                                 timeout=65, trust_env=False)
+                                 timeout=2 if route == '/api/playback-status' else 65, trust_env=False)
         data = response.json()
         if not response.is_success:
             raise FlowError(data.get('error', _t('Не удалось открыть Google Drive')))
@@ -383,6 +400,7 @@ class WatchBrowser(Vertical):
     def render_files(self, new_folder=False):
         table = self.query_one('#watch-files', DataTable)
         cfg = config()
+        self.show_progress = cfg['watch_show_progress']
         table.set_class(not cfg['watch_table_background'], 'plain-list')
         selected = self.selected()
         key = selected['rel'] if selected else None
@@ -413,6 +431,7 @@ class WatchBrowser(Vertical):
         summary = self.folder_summary(self.shown)
         if search:
             summary = _t('Показано {} из {} · ').format(len(self.shown), len(self.entries)) + summary
+        self.rendered_summary = summary
         self.query_one('#watch-status', Static).update(summary)
         self.update_buttons()
 
@@ -502,8 +521,10 @@ class WatchBrowser(Vertical):
             from .watch import address, start, token
             start(open_browser=False)
             if web:
-                url = address().split('/?', 1)[0] + '/player?' + urlencode({
-                    'token': token(), 'path': rel, 'from_start': '1' if from_start else '0'})
+                query = {'token': token(), 'path': rel, 'from_start': '1' if from_start else '0'}
+                if getattr(self.app, 'companion', False):
+                    query['monitor'] = '1'
+                url = address().split('/?', 1)[0] + '/player?' + urlencode(query)
                 webbrowser.open(url, new=1)
             else:
                 self.request('/api/open-player', body={'path': rel, 'from_start': from_start})

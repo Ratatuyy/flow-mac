@@ -8,6 +8,13 @@ struct QueueSummary: Decodable {
     let target, amount, rate, elapsed, scope, eta: String
 }
 
+struct LibraryEntry: Decodable {
+    let name, caption: String
+    let folder: Bool
+    let position: String?
+    let fraction: Double?
+}
+
 struct Field: Decodable, Identifiable {
     let id, key, kind: String
     let text, style, value: String?
@@ -17,11 +24,17 @@ struct Field: Decodable, Identifiable {
     let index: Int?
     let options: [String]?
     let rows: [[String]]?
+    let facts: [String: String]?
+    let media: [LibraryEntry]?
     let progress: Double?
     let summary: QueueSummary?
     let period: Int?
     let samples: [Sample]?
     var label: String { text ?? "" }
+    var selectedTitle: String {
+        if let index, let options, options.indices.contains(index) { return options[index] }
+        return label
+    }
 }
 
 struct WorkspacePage: Decodable {
@@ -39,13 +52,25 @@ struct WorkspacePage: Decodable {
     var preferredHeight: CGFloat {
         switch modal {
         case "Confirm", "InstallDialog": return 262
-        case "WatchActions": return field("playback-status") == nil ? 267 : 558
-        case "WatchDownload": return 327
+        case "WatchActions":
+            if field("playback-status") != nil { return 434 }
+            return field("watch-item")?.media?.first?.position?.isEmpty == false ? 233 : 214
+        case "WatchDownload": return 209
         case "WatchPreparation": return 332
         case "DestinationPicker": return field("destination-cloud") == nil ? 243 : 370
         case "FilePreview": return 339
-        case "AudioPicker": return 370
+        case "AudioPicker":
+            let rows = fields.filter { $0.key.hasPrefix("audio-track-") }.count
+            return min(470, 177 + CGFloat(rows) * 32)
+        case "QuickSetup":
+            if let n = field("setup-step")?.index, n == 2 || n == 3 { return 368 }
+            return 520
         case "":
+            if page == "library", let total = field("watch-status")?.facts?["total"], let count = Int(total) {
+                // Filtering the current folder should never move the search field or resize the panel.
+                return min(558, 215 + CGFloat(max(count, 2)) * 62)
+            }
+            if page == "settings" && field("prefs-picker")?.index == 0 { return 526 }
             if field("jobs")?.rows?.isEmpty == true { return Self.emptyQueueHeight }
             if let history = field("history-table")?.rows, history.count < 4 {
                 return history.isEmpty ? 355 : 182 + CGFloat(history.count) * 76
@@ -417,7 +442,8 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 Button { hub.goBack() } label: {
-                    Image(systemName: "chevron.backward").frame(width: 26, height: 26).contentShape(Circle())
+                    Image(systemName: "chevron.backward").foregroundStyle(Color(nsColor: .labelColor))
+                        .frame(width: 26, height: 26).contentShape(Circle())
                 }.buttonStyle(Press()).glass().help(modal ? tr("Назад", "Back") : tr("К сводке", "Back to summary"))
                 Text(!modal && ["queue", "new", "library", "history"].contains(hub.route) ? "Flow" : title).font(.system(size: 15, weight: .medium)).lineLimit(1)
                 Spacer()
@@ -470,6 +496,7 @@ private struct FormBody: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var pointer = ""
     @State private var showTotals = false
+    @State private var showFile = false
     @Environment(\.colorScheme) private var scheme
     var secondaryInk: Color { Color.primary.opacity(scheme == .dark ? 0.80 : 0.76) }
     func tr(_ ru: String, _ en: String) -> String { model.tr(ru, en) }
@@ -494,9 +521,20 @@ private struct FormBody: View {
         }
     }
     var fields: [Field] {
-        page.fields.filter { field in
+        var result = page.fields.filter { field in
             if footerKeys.contains(field.key) { return false }
+            if page.modal == "WatchActions" { return ["watch-item", "playback-status"].contains(field.key) }
+            if page.modal == "WatchDownload" { return field.key == "watch-download-path" }
+            if ["AudioPicker", "FilePreview"].contains(page.modal) && field.kind == "heading" { return false }
+            if field.key.hasPrefix("palette-") { return field.key == "palette-flow-dark" }
+            if page.modal == "DestinationPicker", field.id == page.fields.first?.id { return false }
+            if field.kind == "heading", field.label == page.field("prefs-picker")?.selectedTitle { return false }
             switch field.key {
+            case "version-plan", "watch-home", "detail-stats", "detail-chart-note", "detail-current-speed",
+                 "setup-language": return false
+            case "download-summary": return page.field("source-kind")?.index != 0
+            case "variants-intro": return page.field("variant-dest-original")?.disabled != true
+            case "watch-status": return field.facts == nil
             case "source-hint": return page.field("source-kind")?.index != 0
             case "watch-iina", "watch-web", "analysis-status", "queue-totals": return false
             case "browse", "watch-tools", "watch-up", "watch-refresh", "prefs-language", "native-source-folder",
@@ -507,10 +545,16 @@ private struct FormBody: View {
             default: return !field.key.hasPrefix("variant-local-") && !field.key.hasPrefix("variant-dest-")
             }
         }
+        if let audio = result.firstIndex(where: { $0.key == "choose-audio-tracks" }),
+           let versions = result.firstIndex(where: { $0.key == "viewing-options" }), audio < versions {
+            let row = result.remove(at: audio)
+            result.insert(row, at: versions - 1)
+        }
+        return result
     }
     var pairs: [String: String] {
         ["destination-summary":"browse", "library-summary":"watch-tools", "setup-open":"prefs-language",
-         "native-file":"native-source-folder", "play-iina":"play-web", "prepare-video":"download-video",
+         "native-file":"native-source-folder",
          "tp-all":"tp-none", "help-setup":"help-more"]
     }
     var pairedKeys: Set<String> {
@@ -544,6 +588,13 @@ private struct FormBody: View {
                     }
                 }
                 .onChange(of: page.page) { _ in reader.scrollTo("form-start", anchor: .top) }
+                .onChange(of: page.field("setup-step")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
+                .onChange(of: page.field("prefs-picker")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
+                .onChange(of: showFile) { opened in
+                    if opened, let id = page.field("detail-file")?.id {
+                        withAnimation(reduced ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(id, anchor: .top) }
+                    }
+                }
                 .onChange(of: page.field("jobs")?.period != nil) { shown in
                     if shown {
                         withAnimation(reduced ? nil : .easeInOut(duration: 0.21)) {
@@ -561,6 +612,10 @@ private struct FormBody: View {
                     .lineLimit(4).help(page.notice).padding(.vertical, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let status = page.field("watch-status"), let facts = status.facts {
+                Divider().padding(.vertical, 7)
+                librarySummary(facts).help(status.label)
+            }
             if let status = page.field("analysis-status") {
                 Text(status.label).font(.system(size: 12)).foregroundStyle(tint).lineLimit(3)
                     .help(status.label).padding(.top, 4)
@@ -577,6 +632,7 @@ private struct FormBody: View {
                     ForEach(footer) { f in
                         if f.id == footer.last?.id && footer.count > 1 { Spacer(minLength: 0) }
                         action(f, main: f.style == "primary" || f.key == "details", compact: true)
+                            .frame(maxWidth: footer.count == 1 ? .infinity : nil)
                     }
                 }
             }
@@ -632,25 +688,70 @@ private struct FormBody: View {
     }
 
     @ViewBuilder func line(_ f: Field) -> some View {
-        if f.key == "destination-summary" || f.key == "library-summary" {
-            HStack(spacing: 8) {
-                Image(systemName: f.key == "library-summary" ? "icloud" : "folder")
-                    .foregroundStyle(tint).font(.system(size: 15))
-                Text(f.label).lineLimit(3).truncationMode(.middle).help(f.label)
-                Spacer(minLength: 0)
-                if let key = pairs[f.key], let partner = page.field(key) { action(partner, compact: true) }
-            }.frame(minHeight: 27)
-        } else if f.key == "watch-home" {
-            HStack(spacing: 16) {
-                ForEach(["watch-home", "watch-up", "watch-refresh"], id: \.self) { key in
-                    if let button = page.field(key) { action(button) }
-                }
+        if f.key == "library-summary" {
+            libraryPath(f)
+        } else if f.key == "watch-item", let entry = f.media?.first {
+            playerPicker(entry, field: f)
+        } else if f.key == "watch-download-path" {
+            Label(f.label, systemImage: "folder").lineLimit(4).truncationMode(.middle).help(f.label)
+            if let entry = f.media?.first {
+                Text(entry.caption).font(.system(size: 12)).foregroundStyle(tint)
             }
+            Text(tr("Сохраним без сжатия. Оригинал останется на Диске.", "Full quality. The original stays on Drive."))
+                .foregroundStyle(secondaryInk).font(.system(size: 12))
+        } else if f.kind == "viewing" {
+            playback(f)
+        } else if f.key == "destination-summary" {
+            HStack(spacing: 8) {
+                Image(systemName: "folder").foregroundStyle(tint).font(.system(size: 15))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(f.label).lineLimit(3).truncationMode(.middle).help(f.label)
+                    if let note = page.field("save-heading")?.facts?["folder"], !note.isEmpty {
+                        Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                if let change = page.field("browse") { action(change, compact: true) }
+            }.frame(minHeight: 30)
+        } else if ["download-options", "choose-audio-tracks", "viewing-options"].contains(f.key) {
+            optionRow(f)
+        } else if ["quality", "container", "mode", "detail-phase"].contains(f.key) {
+            let titles = ["quality": tr("Качество", "Quality"), "container": tr("Формат", "Format"),
+                          "mode": tr("Загрузка", "Download"), "detail-phase": tr("Этап", "Stage")]
+            labeled(f, titles[f.key] ?? "")
+        } else if f.key.hasPrefix("detail-") {
+            details(f)
+        } else if f.key == "palette-flow-dark" {
+            palettes
+        } else if f.key == "preview-info", let rows = f.rows {
+            ForEach(rows.indices, id: \.self) { i in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(rows[i].first ?? "").foregroundStyle(secondaryInk)
+                    if rows[i].count == 2 {
+                        Spacer()
+                        Text(rows[i][1]).multilineTextAlignment(.trailing)
+                    }
+                }.font(.system(size: 12)).padding(.vertical, 2)
+            }
+        } else if f.key == "setup-title" || f.key == "preview-title" {
+            Text(f.label).font(.system(size: 15, weight: .medium)).padding(.bottom, 2)
+        } else if f.key == "setup-location" {
+            Label(f.label, systemImage: "folder").lineLimit(3).truncationMode(.middle).help(f.label)
+        } else if f.key == "setup-ready" {
+            Text(f.label).font(.system(size: 12)).foregroundStyle(secondaryInk).padding(.bottom, 4)
+        } else if f.key == "setup-login" {
+            action(f, main: true)
+        } else if f.key == "setup-step" {
+            setupStep(f)
+        } else if f.facts?["task"] != nil {
+            toolLine(f)
+        } else if let name = f.facts?["preference"] {
+            labeled(f, name)
         } else if let key = pairs[f.key], let partner = page.field(key) {
             HStack(spacing: 8) {
-                action(f, main: f.key == "play-iina")
+                action(f)
                 Spacer(minLength: 0)
-                action(partner, main: f.key == "play-iina")
+                action(partner)
             }
         } else if f.key == "source-kind" {
             HStack(spacing: 5) {
@@ -672,7 +773,7 @@ private struct FormBody: View {
                 Text(name).font(.system(size: 11.5))
             }.frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
                 .foregroundStyle(selected ? tint : .primary)
-                .background(tint.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                .background(tint.opacity(selected ? 0.12 : 0), in: Capsule(style: .circular))
         }.buttonStyle(Press()).disabled(field.disabled).accessibilityAddTraits(selected ? .isSelected : [])
             .animation(reduced ? nil : .easeInOut(duration: 0.16), value: selected)
     }
@@ -686,7 +787,8 @@ private struct FormBody: View {
         switch f.kind {
         case "heading":
             if page.fields.first?.id != f.id { Divider().padding(.vertical, 2) }
-            Text(f.label).font(.system(size: 13, weight: .medium))
+            Text(f.key == "save-heading" ? tr("3. Параметры", "3. Options") : f.label)
+                .font(.system(size: 13, weight: .medium))
         case "button": action(f, main: f.style == "primary")
         case "text" where f.key == "help-map":
             Label(tr("1. Выберите файл или ссылку", "1. Choose a file or link"), systemImage: "link")
@@ -706,7 +808,6 @@ private struct FormBody: View {
             }.buttonStyle(Press()).foregroundStyle(f.on == true ? tint : .primary)
         case "select":
             let options = f.options ?? []
-            let index = f.index ?? -1
             Menu {
                 ForEach(options.indices, id: \.self) { i in
                     Button { hub.send("choose", id: f.id, value: i, from: page) } label: {
@@ -716,7 +817,7 @@ private struct FormBody: View {
                 }
             } label: {
                 HStack(spacing: 7) {
-                    Text(options.indices.contains(index) ? options[index] : f.label)
+                    Text(menuTitle(f))
                         .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10, weight: .medium)).foregroundStyle(secondaryInk)
@@ -724,10 +825,19 @@ private struct FormBody: View {
                     .background(.primary.opacity(0.085), in: Capsule())
             }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
         case "input":
+            let prompt = placeholders[f.key] ?? (f.key == "help-search" ? tr("Поиск по вопросам", "Search questions") : f.label)
+            let value = hub.edit(f)
             HStack(spacing: 6) {
                 if f.key.contains("search") { Image(systemName: "magnifyingglass").foregroundStyle(secondaryInk) }
-                TextField(placeholders[f.key] ?? (f.key == "help-search" ? tr("Поиск по вопросам", "Search questions") : f.label), text: hub.edit(f), axis: f.key == "sources" ? .vertical : .horizontal)
-                    .textFieldStyle(.plain).lineLimit(1...4)
+                ZStack(alignment: .leading) {
+                    if value.wrappedValue.isEmpty {
+                        Text(prompt).lineLimit(1).font(.system(size: 12.5))
+                            .foregroundStyle(Color.primary.opacity(scheme == .dark ? 0.48 : 0.54))
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    TextField("", text: value, axis: f.key == "sources" ? .vertical : .horizontal)
+                        .textFieldStyle(.plain).lineLimit(1...4).accessibilityLabel(prompt)
+                }
                 if f.key == "sources" {
                     Button {
                         if let value = NSPasteboard.general.string(forType: .string) { hub.edit(f).wrappedValue = value }
@@ -735,8 +845,8 @@ private struct FormBody: View {
                         Image(systemName: "doc.on.clipboard").frame(width: 22, height: 20).contentShape(Rectangle())
                     }.buttonStyle(Press()).help(tr("Вставить", "Paste"))
                 }
-            }.padding(.horizontal, 10).frame(minHeight: 33).padding(.vertical, 1)
-                .background(.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }.padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: 34)
+                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 17, style: .circular))
         case "toggle": toggle(f, label: f.label)
         case "label": Text(f.label).foregroundStyle(secondaryInk).font(.system(size: 12))
         case "capacity":
@@ -761,21 +871,8 @@ private struct FormBody: View {
                     .font(.system(size: paragraph.hasPrefix("#") ? 14 : 12, weight: paragraph.hasPrefix("#") ? .medium : .regular))
                     .textSelection(.enabled)
             }
-        case "graph":
-            let item = Item(id: f.id, title: "", stage: "", state: "", amount: "", rate: "", eta: "", action: "",
-                            fraction: nil, graph: f.samples ?? [], peak: f.label)
-            SpeedGraph(model: model, job: item, tint: tint, range: tr("Скорость", "Speed"), height: 100)
-        case "version":
-            HStack {
-                Text(f.label).font(.system(size: 12)).lineLimit(2)
-                Spacer()
-                if let dest = page.field("variant-dest-" + f.key) {
-                    toggle(dest, label: tr("Папка", "Folder")).accessibilityLabel(f.label + tr(" в выбранной папке", " in destination"))
-                }
-                if let local = page.field("variant-local-" + f.key) {
-                    toggle(local, label: "Mac").accessibilityLabel(f.label + tr(" на Mac", " on Mac"))
-                }
-            }
+        case "graph": plot(f, title: tr("Скорость", "Speed"), height: 100)
+        case "version": versionLine(f)
         default: Text(f.label).textSelection(.enabled)
         }
     }
@@ -812,7 +909,13 @@ private struct FormBody: View {
 
     @ViewBuilder func table(_ field: Field) -> some View {
         let items = field.rows ?? []
-        if items.isEmpty && ["jobs", "history-table"].contains(field.key) {
+        if items.isEmpty && field.key == "watch-files" && page.field("watch-status")?.facts != nil {
+            let filtered = page.field("watch-search")?.value?.isEmpty == false
+            VStack(spacing: 8) {
+                Image(systemName: filtered ? "magnifyingglass" : "folder").font(.system(size: 22))
+                Text(filtered ? tr("Ничего не найдено", "No matches") : tr("Папка пуста", "Empty folder"))
+            }.foregroundStyle(secondaryInk).frame(maxWidth: .infinity).padding(.vertical, 28)
+        } else if items.isEmpty && ["jobs", "history-table"].contains(field.key) {
             VStack(spacing: 12) {
                 Image(systemName: field.key == "jobs" ? "tray" : "clock").font(.system(size: 30)).foregroundStyle(secondaryInk)
                 Text(field.key == "jobs" ? tr("Очередь пуста", "Queue is empty") : tr("История пуста", "No history yet"))
@@ -826,7 +929,13 @@ private struct FormBody: View {
                 let selectedJob = field.key == "jobs" && active && items[i].count >= 7
                 VStack(spacing: 0) {
                     Button { hub.send("choose", id: field.id, value: i, from: page) } label: {
-                        record(field.key, items[i], selectedJob: selectedJob).padding(8)
+                        Group {
+                            if let rows = field.media, rows.indices.contains(i) {
+                                libraryItem(rows[i]).padding(.horizontal, 5).padding(.vertical, 7)
+                            } else {
+                                record(field.key, items[i], selectedJob: selectedJob).padding(8)
+                            }
+                        }
                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(Press())
                     if selectedJob {
@@ -947,6 +1056,332 @@ private struct FormBody: View {
                     }
                 }
             }
+        }
+    }
+}
+
+// Compact rows keep the actual selection visible when the editors are folded.
+private extension FormBody {
+    func menuTitle(_ f: Field) -> String {
+        switch f.key {
+        case "container", "mode":
+            return f.selectedTitle.components(separatedBy: " · ").first ?? f.selectedTitle
+        default: return f.selectedTitle
+        }
+    }
+
+    @ViewBuilder func labeled(_ f: Field, _ name: String) -> some View {
+        if f.kind == "toggle" {
+            toggle(f, label: name).padding(.vertical, 3)
+        } else {
+            HStack(spacing: 5) {
+                Text(name).foregroundStyle(secondaryInk).font(.system(size: 12))
+                Spacer(minLength: 2)
+                control(f).frame(maxWidth: f.kind == "input" ? 62 : nil, alignment: .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .disabled(f.disabled).opacity(f.disabled ? 0.52 : 1)
+            }
+        }
+    }
+
+    func optionRow(_ f: Field) -> some View {
+        let video = f.key == "download-options", audio = f.key == "choose-audio-tracks"
+        let title = video ? tr("Видео", "Video") : audio ? tr("Аудиодорожки", "Audio tracks") : tr("Версии", "Versions")
+        let value = page.field("save-heading")?.facts?[video ? "video" : audio ? "audio" : "versions"] ?? ""
+        let icon = video ? "film" : audio ? "waveform" : "square.stack"
+        return Button {
+            if audio { hub.send("press", id: f.id, from: page) }
+            else { hub.send("check", id: f.id, value: f.on != true, from: page) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 13)).foregroundStyle(tint)
+                    .frame(width: 28, height: 28).background(tint.opacity(0.09), in: Circle())
+                Text(title).layoutPriority(1)
+                Spacer(minLength: 0)
+                Text(value).font(.system(size: 12)).multilineTextAlignment(.trailing)
+                    .foregroundStyle(secondaryInk).lineLimit(4).minimumScaleFactor(0.91)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary).rotationEffect(.degrees(f.on == true ? 90 : 0))
+                    .animation(reduced ? nil : .easeInOut(duration: 0.18), value: f.on)
+            }.padding(.trailing, 5).frame(minHeight: 31).contentShape(Capsule())
+        }.buttonStyle(Press()).disabled(f.disabled).opacity(f.disabled ? 0.5 : 1)
+            .help(f.label + " · " + value)
+    }
+
+    @ViewBuilder func versionLine(_ f: Field) -> some View {
+        let target = page.field("save-heading")?.facts?["target"] ?? tr("Папка", "Folder")
+        if f.key == "original" {
+            if page.field("variant-dest-original")?.disabled == true {
+                Text(tr("Версии недоступны для аудио и потокового режима.", "Versions are unavailable in audio-only and streaming modes."))
+                    .font(.system(size: 12)).foregroundStyle(secondaryInk)
+            }
+            HStack(spacing: 4) {
+                Text(tr("Версия", "Version"))
+                Spacer()
+                Text(target).frame(width: 62)
+                Text("Mac").frame(width: 45)
+            }.font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        HStack(spacing: 4) {
+            Text(f.label).font(.system(size: 12)).lineLimit(2)
+            Spacer()
+            ForEach(["dest", "local"], id: \.self) { kind in
+                if let field = page.field("variant-" + kind + "-" + f.key) {
+                    Button {
+                        hub.send("check", id: field.id, value: field.on != true, from: page)
+                    } label: {
+                        Image(systemName: field.on == true ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 16)).foregroundStyle(field.on == true ? tint : .primary.opacity(0.34))
+                            .frame(width: kind == "dest" ? 62 : 45, height: 21).contentShape(Capsule())
+                    }.buttonStyle(Press()).disabled(field.disabled).opacity(field.disabled ? 0.45 : 1)
+                        .accessibilityLabel(f.label + " · " + (kind == "dest" ? target : "Mac"))
+                        .accessibilityAddTraits(field.on == true ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private func swatch(_ hex: String?) -> Color {
+        guard let hex, let rgb = UInt32(hex.dropFirst(), radix: 16) else { return .secondary }
+        return Color(red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    private var palettes: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
+            ForEach(page.fields.filter { $0.key.hasPrefix("palette-") }) { theme in
+                Button { hub.send("press", id: theme.id, from: page) } label: {
+                    HStack(spacing: 7) {
+                        Circle().fill(swatch(theme.facts?["surface"])).frame(width: 18, height: 18)
+                            .overlay(Circle().fill(swatch(theme.facts?["accent"])).frame(width: 10, height: 10))
+                            .overlay(Circle().stroke(.primary.opacity(0.16)))
+                        Text(theme.label).lineLimit(1).font(.system(size: 12))
+                        Spacer(minLength: 0)
+                        if theme.on == true { Image(systemName: "checkmark").foregroundStyle(tint).font(.system(size: 11)) }
+                    }.padding(.horizontal, 10).frame(height: 31).contentShape(Capsule())
+                        .background(theme.on == true ? tint.opacity(0.13) : .primary.opacity(0.065), in: Capsule())
+                }.buttonStyle(Press()).disabled(theme.disabled).accessibilityAddTraits(theme.on == true ? .isSelected : [])
+            }
+        }
+    }
+
+    func setupStep(_ f: Field) -> some View {
+        HStack(spacing: 10) {
+            Text(f.selectedTitle).font(.system(size: 12)).foregroundStyle(secondaryInk)
+            HStack(spacing: 4) {
+                ForEach((f.options ?? []).indices, id: \.self) { i in
+                    Capsule().fill(i <= (f.index ?? 0) ? tint : .primary.opacity(0.12))
+                }
+            }.frame(width: 74, height: 4).accessibilityLabel(f.label)
+            Spacer()
+            if let language = page.field("setup-language") { action(language, compact: true) }
+        }.frame(minHeight: 23)
+    }
+
+    func toolLine(_ f: Field) -> some View {
+        let name = f.facts?["task"] ?? ""
+        let ready = f.facts?["state"] == "ok"
+        let broken = f.facts?["state"] == "broken"
+        return HStack(spacing: 8) {
+            if f.kind == "toggle" { toggle(f, label: name) }
+            else {
+                Image(systemName: ready ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .foregroundStyle(ready ? tint : Color.secondary)
+                Text(name)
+            }
+            Spacer(minLength: 0)
+            if broken { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
+            Text(f.facts?["tool"] ?? "").foregroundStyle(secondaryInk).font(.system(size: 12))
+        }.frame(minHeight: 22).help(f.label)
+    }
+}
+
+private extension FormBody {
+    func libraryPath(_ f: Field) -> some View {
+        HStack(spacing: 7) {
+            if let home = page.field("watch-home") { action(home) }
+            if let up = page.field("watch-up") { action(up) }
+            let path = f.label.components(separatedBy: " › ")
+            VStack(alignment: .leading, spacing: 2) {
+                if path.count > 1 {
+                    Text(path.dropLast().joined(separator: " › ")).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                Text(path.last ?? f.label).font(.system(size: 13, weight: .medium))
+            }.lineLimit(1).truncationMode(.middle).help(f.label).accessibilityLabel(f.label)
+            Spacer(minLength: 0)
+            if let refresh = page.field("watch-refresh") { action(refresh) }
+            if let more = page.field("watch-tools") { action(more) }
+        }
+    }
+
+    func librarySummary(_ facts: [String: String]) -> some View {
+        let count = facts["count"] ?? "", total = facts["total"] ?? ""
+        return HStack {
+            Text(count == total ? tr("Объектов  ", "Items  ") + count :
+                    tr("Показано  ", "Showing  ") + count + " / " + total)
+            Spacer()
+            Text(tr("Вся папка  ", "Folder  ") + (facts["size"] ?? ""))
+        }.font(.system(size: 11.5)).foregroundStyle(secondaryInk).monospacedDigit()
+    }
+
+    func libraryItem(_ entry: LibraryEntry) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: entry.folder ? "folder.fill" : "play.circle.fill")
+                .font(.system(size: 18)).frame(width: 23, height: 24).foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.name).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading).help(entry.name)
+                if !entry.folder {
+                    Text(entry.caption).foregroundStyle(secondaryInk).font(.system(size: 11.5)).lineLimit(2)
+                    if let position = entry.position, !position.isEmpty {
+                        HStack(spacing: 7) {
+                            if let progress = entry.fraction {
+                                TransferBar(fraction: progress, tint: tint).frame(width: 65, height: 3)
+                            }
+                            Text(position).font(.system(size: 11)).monospacedDigit().foregroundStyle(tint)
+                        }.padding(.top, 1)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+    }
+
+    func playerPicker(_ entry: LibraryEntry, field: Field) -> some View {
+        let monitor = page.field("playback-status")
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(entry.name).font(.system(size: 15, weight: .medium)).lineLimit(2)
+                    .truncationMode(.middle).help(field.label)
+                Text(entry.caption).font(.system(size: 12)).foregroundStyle(secondaryInk)
+                if monitor == nil, let time = entry.position, !time.isEmpty {
+                    HStack(spacing: 8) {
+                        if let progress = entry.fraction {
+                            TransferBar(fraction: progress, tint: tint).frame(width: 67, height: 3)
+                        }
+                        Text(tr("Продолжить с ", "Resume at ") + time).font(.system(size: 11.5)).foregroundStyle(tint)
+                    }
+                }
+            }
+            HStack(spacing: 9) {
+                playerAction("play-iina", "play.fill", "IINA", active: monitor?.style == "iina")
+                playerAction("play-web", "safari", tr("Браузер", "Browser"), active: monitor?.style == "browser")
+            }
+            HStack(spacing: 9) {
+                playerAction("prepare-video", "externaldrive", tr("Подготовить", "Prepare"), minor: true)
+                playerAction("download-video", "arrow.down.to.line", tr("Скачать…", "Download…"), minor: true)
+            }
+        }
+    }
+
+    @ViewBuilder func playerAction(_ key: String, _ icon: String, _ label: String,
+                                   active: Bool = false, minor: Bool = false) -> some View {
+        if let f = page.field(key) {
+            Button { hub.send("press", id: f.id, from: page) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: icon)
+                    Text(label)
+                }.font(.system(size: minor ? 12 : 13, weight: minor ? .regular : .medium))
+                    .foregroundStyle(active || minor ? tint : .primary)
+                    .frame(maxWidth: .infinity, minHeight: minor ? 24 : 34)
+                    .contentShape(Capsule())
+                    .background { if !minor { Color.clear.glass() } }
+            }.buttonStyle(Press()).disabled(f.disabled).accessibilityAddTraits(active ? .isSelected : [])
+                .help(f.label)
+        }
+    }
+
+    @ViewBuilder func plot(_ f: Field, title: String, height: CGFloat) -> some View {
+        let item = Item(id: f.id, title: "", stage: "", state: "", amount: "", rate: "", eta: "",
+                        action: "", fraction: nil, graph: f.samples ?? [], peak: f.label)
+        SpeedGraph(model: model, job: item, tint: tint, range: title, height: height)
+    }
+
+    @ViewBuilder func playback(_ f: Field) -> some View {
+        let info = f.facts ?? [:]
+        Divider().padding(.vertical, 3)
+        HStack {
+            Text(info["status"] ?? "").foregroundStyle(tint)
+            Spacer()
+            Text(info["time"] ?? "").monospacedDigit().foregroundStyle(secondaryInk)
+        }.font(.system(size: 12))
+        if let fraction = f.progress {
+            TransferBar(fraction: fraction, tint: tint).frame(height: 4)
+        }
+        if let source = info["source"] {
+            if f.samples?.isEmpty == false {
+                plot(f, title: tr("Чтение · ", "Reading · ") + source, height: 87)
+            } else {
+                Text(source == "Mac" ? tr("Копия на Mac", "Local copy on Mac") :
+                        tr("Ждём замеры скорости…", "Waiting for speed samples…"))
+                    .font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 64)
+            }
+            HStack(spacing: 6) {
+                metric(tr("Сейчас", "Now"), info["speed"] ?? "—", .leading)
+                metric(tr("Запас", "Buffered"), info["reserve"] ?? "—", .center)
+                let quality = info["quality"] ?? ""
+                metric(tr("В плеере", "Resolution"), quality.isEmpty ? "—" : quality, .trailing)
+            }.lineLimit(1).minimumScaleFactor(0.84).monospacedDigit()
+        }
+    }
+}
+
+private extension FormBody {
+    @ViewBuilder func details(_ f: Field) -> some View {
+        let info = page.field("detail-status")?.facts ?? [:]
+        switch f.key {
+        case "detail-status" where !info.isEmpty:
+            HStack(spacing: 8) {
+                Text(info["state"] ?? "").foregroundStyle(tint)
+                Spacer(minLength: 1)
+                Text(info["percent"] ?? "").monospacedDigit()
+            }
+            if let fraction = f.progress {
+                TransferBar(fraction: fraction, tint: tint).frame(height: 4)
+            }
+            HStack(spacing: 8) {
+                Text(info["amount"] ?? "").layoutPriority(1)
+                Spacer(minLength: 1)
+                Text(info["destination"] ?? "").lineLimit(1).truncationMode(.middle).help(info["destination"] ?? "")
+            }.font(.system(size: 11.5)).foregroundStyle(secondaryInk)
+            if let error = info["error"], !error.isEmpty {
+                Text(error).foregroundStyle(.orange).font(.system(size: 12)).textSelection(.enabled)
+            }
+        case "detail-period":
+            FlowSegments(labels: [60, 600, 3600, 0].map(periodLabel), selected: f.index, target: scrollTarget, compact: true) { i in
+                if f.index != i { hub.send("choose", id: f.id, value: i, from: page) }
+            }
+        case "detail-graph":
+            if f.samples?.isEmpty == false {
+                let speed = page.field("detail-current-speed")?.label ?? ""
+                plot(f, title: speed.hasSuffix("—") ? tr("Скорость", "Speed") : speed, height: 108)
+                    .id(page.field("detail-period")?.selectedTitle)
+            } else {
+                Text(tr("За этот период нет замеров", "No readings for this period"))
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+            }
+            HStack(spacing: 6) {
+                metric(tr("Средняя", "Average"), info["average"] ?? "—", .leading)
+                metric(tr("Прошло", "Elapsed"), info["elapsed"] ?? "—", .center)
+                metric(tr("Осталось", "Left"), info["eta"] ?? "—", .trailing)
+            }.lineLimit(1).minimumScaleFactor(0.82).monospacedDigit()
+        case "detail-file":
+            Divider().padding(.vertical, 3)
+            Button {
+                withAnimation(reduced ? nil : .easeInOut(duration: 0.17)) { showFile.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                        .rotationEffect(.degrees(showFile ? 90 : 0))
+                        .frame(width: 19, height: 19).background(.primary.opacity(0.06), in: Circle())
+                    Text(tr("О файле", "About the file"))
+                    Spacer()
+                }.frame(minHeight: 25).contentShape(Capsule())
+            }.buttonStyle(Press()).foregroundStyle(showFile ? tint : .primary)
+            if showFile {
+                Text(f.label).font(.system(size: 12)).foregroundStyle(secondaryInk).textSelection(.enabled)
+            }
+        default: control(f)
         }
     }
 }

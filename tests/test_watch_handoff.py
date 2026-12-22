@@ -95,3 +95,33 @@ def test_browser_handoff_pauses_only_the_matching_flow_player():
     manager.request = lambda cmd: commands.append(cmd) or 'another-file'
     manager.handoff_to_browser('cloud:', 'own.mp4')
     assert commands == [['get_property', 'path']]
+
+
+def test_browser_monitor_only_reports_current_media_and_original_position():
+    source = (Path(__file__).parents[1] / 'flow/watch.js').read_text()
+    buffered = source[source.index('function bufferedSeconds()'):source.index('function showBuffer()')]
+    observation = source[source.index('let reporting ='):source.index('setInterval(async()=>{', source.index('let reporting ='))]
+    script = r'''
+    const assert=require('node:assert/strict');
+    const calls=[], endpoint=path=>path, location={search:process.argv[1]};
+    const video={currentTime:4, videoWidth:1920, videoHeight:1080, paused:false, readyState:4,
+        buffered:{length:1,start(){return 0},end(){return 22}}};
+    const $=id=>video, fetch=async (path,req)=>calls.push([path,JSON.parse(req.body)]);
+    let positionReady=false, playing='film.mp4', browserSuspended=false, originalPlayback=true,
+        originalStart=30, originalDuration=75, browserSession='', serverReadySeconds=0;
+    ''' + buffered + observation + r'''
+    reportPlayback();
+    positionReady=true; video.seeking=true; reportPlayback();
+    video.seeking=false; browserSuspended=true; reportPlayback();
+    assert.equal(calls.length,0);
+    browserSuspended=false; reportPlayback(); reportPlayback();
+    if(location.search==='?monitor=1'){
+        assert.equal(calls.length,1);
+        assert.equal(calls[0][0],'/api/browser-sample');
+        const p=calls[0][1];
+        assert.equal(p.position,34);assert.equal(p.duration,75);
+        assert.equal(p.reserve,18);assert.equal(p.width,1920);assert.equal(p.path,'film.mp4');
+    }else assert.equal(calls.length,0);
+    '''
+    for search in ('?monitor=1', ''):
+        subprocess.run(['node', '-e', script, search], check=True, timeout=10)
