@@ -284,6 +284,82 @@ struct GraphFrame: Equatable {
     }
 }
 
+private extension GraphFrame {
+    func position(_ sample: GraphPoint, in size: CGSize) -> CGPoint {
+        CGPoint(x: 4 + (1 - sample.age/60) * (size.width-8),
+                y: 5 + (1 - sample.value/top) * (size.height-7))
+    }
+}
+
+// A moving cursor only needs the marker, not a new path, gradient and glow.
+private struct GraphTrace: View, Equatable {
+    let plot: GraphFrame
+    let allowedGap: Double
+    let tint: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            for fraction in [0.5, 1.0] {
+                let y = (size.height-1) * fraction
+                var rule = Path()
+                rule.move(to: CGPoint(x: 0, y: y))
+                rule.addLine(to: CGPoint(x: size.width, y: y))
+                ctx.stroke(rule, with: .color(.secondary.opacity(0.18)), style: .init(lineWidth: 0.6, dash: [2,4]))
+            }
+            var line = Path()
+            var first: CGPoint?
+            var last: CGPoint?
+            let stroke = GraphicsContext.Shading.color(tint)
+            func finish() {
+                guard let start = first, let end = last else { return }
+                if start == end {
+                    ctx.fill(Path(ellipseIn: CGRect(x: end.x - 1.6, y: end.y - 1.6,
+                                                   width: 3.2, height: 3.2)), with: stroke)
+                    return
+                }
+                var fill = line
+                fill.addLine(to: CGPoint(x: end.x, y: size.height))
+                fill.addLine(to: CGPoint(x: start.x, y: size.height))
+                fill.closeSubpath()
+                ctx.fill(fill, with: .linearGradient(Gradient(stops: [
+                    .init(color: tint.opacity(0.28), location: 0),
+                    .init(color: tint.opacity(0.14), location: 0.42),
+                    .init(color: tint.opacity(0.035), location: 0.82),
+                    .init(color: tint.opacity(0), location: 1)]),
+                    startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+                // Clip a soft shoulder to the fill. Avoid an offscreen
+                // blur surface for each path on every display tick.
+                var wash = ctx
+                wash.clip(to: fill)
+                for w: CGFloat in [15, 10, 5] {
+                    wash.stroke(line, with: .color(tint.opacity(0.035)), lineWidth: w)
+                }
+                ctx.stroke(line, with: stroke, style: .init(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
+            }
+            var prev: Double?
+            for sample in plot.line {
+                let xy = plot.position(sample, in: size)
+                if let before = prev, before-sample.age > allowedGap {
+                    finish()
+                    first = nil
+                    last = nil
+                    line = Path()
+                }
+                if let from = last {
+                    let mid = (from.x+xy.x)/2
+                    line.addCurve(to: xy, control1: CGPoint(x: mid, y: from.y), control2: CGPoint(x: mid, y: xy.y))
+                } else {
+                    first = xy
+                    line.move(to: xy)
+                }
+                last = xy
+                prev = sample.age
+            }
+            finish()
+        }
+    }
+}
+
 struct SpeedGraph: View {
     @ObservedObject var model: Model
     let job: Item
@@ -345,81 +421,25 @@ struct SpeedGraph: View {
                         .foregroundStyle(selected == nil ? Color.secondary : tint)
                 }.font(.system(size: 11.5)).monospacedDigit()
                 GeometryReader { geo in
-                    Canvas { ctx, size in
-                        let top = plot.top
-                        func position(_ s: GraphPoint) -> CGPoint {
-                            CGPoint(x: 4+(1-s.age/60)*(size.width-8), y: 5+(1-s.value/top)*(size.height-7))
-                        }
-                        for fraction in [0.5, 1.0] {
-                            let y = (size.height-1) * fraction
-                            var rule = Path()
-                            rule.move(to: CGPoint(x: 0, y: y))
-                            rule.addLine(to: CGPoint(x: size.width, y: y))
-                            ctx.stroke(rule, with: .color(.secondary.opacity(0.18)), style: .init(lineWidth: 0.6, dash: [2,4]))
-                        }
-                        var line = Path()
-                        var first: CGPoint?
-                        var last: CGPoint?
-                        let stroke = GraphicsContext.Shading.color(tint)
-                        func finish() {
-                            guard let start = first, let end = last else { return }
-                            if start == end {
-                                ctx.fill(Path(ellipseIn: CGRect(x: end.x - 1.6, y: end.y - 1.6,
-                                                               width: 3.2, height: 3.2)), with: stroke)
+                    GraphTrace(plot: plot, allowedGap: allowedGap, tint: tint)
+                    .equatable()
+                    .overlay {
+                        Canvas { ctx, size in
+                            guard let sample = selected ?? plot.line.last else { return }
+                            let point = plot.position(sample, in: size)
+                            func dot(_ r: CGFloat) -> Path {
+                                Path(ellipseIn: CGRect(x: point.x-r, y: point.y-r, width: r*2, height: r*2))
+                            }
+                            if selected == nil {
+                                ctx.fill(dot(2), with: .color(tint))
                                 return
                             }
-                            var fill = line
-                            fill.addLine(to: CGPoint(x: end.x, y: size.height))
-                            fill.addLine(to: CGPoint(x: start.x, y: size.height))
-                            fill.closeSubpath()
-                            ctx.fill(fill, with: .linearGradient(Gradient(stops: [
-                                .init(color: tint.opacity(0.28), location: 0),
-                                .init(color: tint.opacity(0.14), location: 0.42),
-                                .init(color: tint.opacity(0.035), location: 0.82),
-                                .init(color: tint.opacity(0), location: 1)]),
-                                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-                            // Clip a soft shoulder to the fill. Avoid an offscreen
-                            // blur surface for each path on every display tick.
-                            var wash = ctx
-                            wash.clip(to: fill)
-                            for w: CGFloat in [15, 10, 5] {
-                                wash.stroke(line, with: .color(tint.opacity(0.035)), lineWidth: w)
-                            }
-                            ctx.stroke(line, with: stroke, style: .init(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
-                        }
-                        var prev: Double?
-                        for sample in plot.line {
-                            let xy = position(sample)
-                            if let before = prev, before-sample.age > allowedGap {
-                                finish()
-                                first = nil
-                                last = nil
-                                line = Path()
-                            }
-                            if let from = last {
-                                let mid = (from.x+xy.x)/2
-                                line.addCurve(to: xy, control1: CGPoint(x: mid, y: from.y), control2: CGPoint(x: mid, y: xy.y))
-                            } else {
-                                first = xy
-                                line.move(to: xy)
-                            }
-                            last = xy
-                            prev = sample.age
-                        }
-                        finish()
-                        if let selected {
-                            let point = position(selected)
                             var marker = Path()
                             marker.move(to: CGPoint(x: point.x, y: 0))
                             marker.addLine(to: CGPoint(x: point.x, y: size.height))
                             ctx.stroke(marker, with: .color(.primary.opacity(0.5)), lineWidth: 0.8)
-                            func dot(_ r: CGFloat) -> Path {
-                                Path(ellipseIn: CGRect(x: point.x-r, y: point.y-r, width: r*2, height: r*2))
-                            }
                             ctx.fill(dot(4), with: .color(scheme == .dark ? .white : .black))
                             ctx.fill(dot(2.5), with: .color(scheme == .dark ? Color(white: 0.18) : .white))
-                        } else if let last {
-                            ctx.fill(Path(ellipseIn: CGRect(x: last.x-2, y: last.y-2, width: 4, height: 4)), with: .color(tint))
                         }
                     }
                     .clipped().mask(LinearGradient(stops: [
@@ -995,16 +1015,72 @@ private struct Dashboard: View {
     }
 }
 
+// A short-lived display clock for AppKit work. SwiftUI handles its own
+// animations. Keep a timer fallback for macOS 13 and detached windows.
+@MainActor final class MenuMotion: NSObject {
+    private var invalidate: (() -> Void)?
+    private var update: ((CGFloat) -> Void)?
+    private var start: CFTimeInterval = 0
+    private var duration: CFTimeInterval = 0
+    var running: Bool { update != nil }
+
+    func cancel() {
+        invalidate?()
+        invalidate = nil
+        update = nil
+    }
+
+    func run(in window: NSWindow?, duration: CFTimeInterval, update: @escaping (CGFloat) -> Void) {
+        cancel()
+        self.update = update
+        self.duration = duration
+        start = CACurrentMediaTime()
+        let fps = min(120, max(1, window?.screen?.maximumFramesPerSecond ?? 60))
+        if #available(macOS 14, *), let window {
+            let link = window.displayLink(target: self, selector: #selector(frame(_:)))
+            let rate = Float(fps)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, rate), maximum: rate, preferred: rate)
+            invalidate = { link.invalidate() }
+            link.add(to: .main, forMode: .common)
+        } else {
+            let timer = Timer(timeInterval: 1 / Double(fps), repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.advance(to: CACurrentMediaTime())
+                }
+            }
+            invalidate = { timer.invalidate() }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        // Sleep or occlusion can suspend display callbacks. Complete only
+        // this run, never a replacement started by another click.
+        let stamp = start
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { [weak self] in
+            guard let self, self.start == stamp else { return }
+            self.advance(to: CACurrentMediaTime())
+        }
+    }
+
+    @available(macOS 14, *)
+    @objc private func frame(_ link: CADisplayLink) { advance(to: link.targetTimestamp) }
+
+    private func advance(to time: CFTimeInterval) {
+        guard let update else { return }
+        let t = max(0, min(1, (time - start) / duration))
+        if t == 1 { cancel() }
+        update(t*t*(3 - 2*t))
+    }
+}
+
 @MainActor final class MenuPanel: NSPanel {
     var choosing = false
     var onDismiss: () -> Void = {}
     private var closing: UUID?
     var presented: Bool { isVisible && closing == nil }
     var growthRoom: CGFloat { max(0, min(588, (screen?.visibleFrame.height ?? 720) - 32) - frame.height) }
-    private var stopResize: (() -> Void)?
+    private let resize = MenuMotion()
     private var startHeight: CGFloat = 0
     private var endHeight: CGFloat = 0
-    private var started: CFTimeInterval = 0
     private var reduced: Bool {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return true }
         // Window fades and frame callbacks can stall until the display wakes.
@@ -1054,81 +1130,49 @@ private struct Dashboard: View {
 
     func freezeHeight() {
         followingFold = false
-        stopResize?()
-        stopResize = nil
+        resize.cancel()
         endHeight = frame.height
     }
 
     // Only the lower edge moves. Never let a new width of the status text
     // move an open panel out from under the user's mouse.
-    // SwiftUI already eased these frames. Running them through a second
-    // display link lets the footer drift away from the graph during a fold.
+    // Coalesce SwiftUI's intermediate measurements to one resize per display
+    // tick. The disclosure is already eased, so apply its latest size directly.
     private(set) var followingFold = false
 
     func followFold(height: CGFloat) {
         guard presented, height > 0 else { return }
-        if stopResize != nil { freezeHeight() }
-        followingFold = true
         endHeight = height
-        // The measurement arrives during SwiftUI layout. A nested AppKit resize
-        // can leave the glass surface at the previous size even after the
-        // window has settled. Apply just the latest measurement after layout.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.presented, self.followingFold, self.endHeight == height else { return }
-            self.setHeight(height)
+        if followingFold && resize.running { return }
+        followingFold = true
+        resize.run(in: self, duration: FoldMotion.duration + 0.08) { [weak self] _ in
+            guard let self, self.followingFold, self.presented else { return }
+            self.setHeight(self.endHeight)
         }
     }
 
     func fit(height: CGFloat) {
-        let wasFollowing = followingFold
-        followingFold = false
         guard presented, height > 0 else { return }
-        if height == endHeight {
-            if wasFollowing { setHeight(height) }
-            return
+        if followingFold {
+            resize.cancel()
+            followingFold = false
+            setHeight(endHeight)
         }
-        // A disclosure reports intermediate content heights. Retarget the
-        // same movement instead of restarting the easing for every frame.
-        if stopResize == nil, abs(height - frame.height) <= 2 {
-            endHeight = height
-            setHeight(height)
-            return
-        }
-        if stopResize != nil, (height - frame.height) * (endHeight - startHeight) >= 0 {
+        guard height != endHeight else { return }
+        if resize.running, (height - frame.height) * (endHeight - startHeight) >= 0 {
             endHeight = height
             return
         }
         freezeHeight()
         startHeight = frame.height
         endHeight = height
-        guard startHeight != endHeight else { return }
-        if #available(macOS 14, *), !reduced {
-            started = CACurrentMediaTime()
-            let link = displayLink(target: self, selector: #selector(step(_:)))
-            stopResize = { link.invalidate() }
-            link.add(to: .main, forMode: .common)
-            // A sleeping display can stop sending ticks in the middle of a
-            // resize. Finish only this transition, never a newer one.
-            let stamp = started
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
-                guard let self, self.stopResize != nil, self.started == stamp else { return }
-                self.stopResize?()
-                self.stopResize = nil
-                self.setHeight(self.endHeight)
-            }
-        } else {
+        guard abs(height - startHeight) > 2, !reduced else {
             setHeight(height)
+            return
         }
-    }
-
-    @available(macOS 14, *)
-    @objc private func step(_ link: CADisplayLink) {
-        let t = max(0, min(1, (link.targetTimestamp - started) / 0.235))
-        let eased = t*t*(3 - 2*t)
-        setHeight(startHeight + (endHeight-startHeight)*eased)
-        if t >= 1 {
-            link.invalidate()
-            stopResize = nil
+        resize.run(in: self, duration: 0.235) { [weak self] eased in
+            guard let self else { return }
+            self.setHeight(self.startHeight + (self.endHeight - self.startHeight) * eased)
         }
     }
 
@@ -1294,7 +1338,7 @@ private struct Dashboard: View {
         #endif
     }
 
-    private var paintTimer: Timer?
+    private let paintMotion = MenuMotion()
     private var highlight: CGFloat = 0
     private var targetHighlight: CGFloat = 0
     private var visibleIndicators = [String]()
@@ -1374,9 +1418,8 @@ private struct Dashboard: View {
             .joined(separator: "  ") : last
         visibleIndicators = active
         displayedTitle = title
-        if !morph && target == targetHighlight, paintTimer != nil { return }
-        paintTimer?.invalidate()
-        paintTimer = nil
+        if !morph && target == targetHighlight, paintMotion.running { return }
+        paintMotion.cancel()
         targetHighlight = target
         guard (target != highlight || morph || roll), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             highlight = target
@@ -1384,25 +1427,13 @@ private struct Dashboard: View {
             return
         }
         // Transfer ticks never restart a running appearance animation.
-        let start = CACurrentMediaTime(), from = highlight
+        let from = highlight
         let duration = morph || roll ? 0.22 : (target == 1 ? 0.18 : 0.11)
-        let fps = max(60, button.window?.screen?.maximumFramesPerSecond ?? 60)
-        let timer = Timer(timeInterval: 1.0/Double(fps), repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                let t = min(1, (CACurrentMediaTime()-start)/duration)
-                let eased = t*t*(3-2*t)
-                self.highlight = from + (target-from)*eased
-                self.paint(previous: prior, blend: morph || roll ? eased : 1, rolling: roll)
-                if t >= 1 {
-                    timer.invalidate()
-                    self.paintTimer = nil
-                }
-            }
+        paintMotion.run(in: button.window, duration: duration) { [weak self] eased in
+            guard let self else { return }
+            self.highlight = from + (target-from)*eased
+            self.paint(previous: prior, blend: morph || roll ? eased : 1, rolling: roll)
         }
-        paintTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-        timer.fire()
     }
 
     @objc func tapped() {

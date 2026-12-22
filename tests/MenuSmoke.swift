@@ -219,6 +219,7 @@ import SwiftUI
             precondition(app.panel.contentView is NSGlassEffectView)
         }
         #endif
+        let monitorHeight = app.panel.frame.height
         capture(host, "monitor")
         await verifySegments(app.panel)
         await verifyHistory(app.panel, model: model)
@@ -274,6 +275,14 @@ import SwiftUI
         model.hub.page = fixture("")
         await verifyTransition(growing: true)
         precondition(app.panel.frame.height == fullHeight)
+        // Send only to the fixture panel. Do not move the pointer or click the desktop.
+        let panel = app.panel
+        @MainActor func mouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
+            let point = NSPoint(x: x, y: panel.frame.height - y)
+            let e = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+                                      windowNumber:panel.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            panel.sendEvent(e)
+        }
         // Totals, an unknown size and the inline chart must all fit the same window.
         var closedQueue: WorkspacePage?
         for (fraction, period) in [("0.28", "null"), ("null", "60"), ("0.91", "0"),
@@ -287,7 +296,10 @@ import SwiftUI
                "rows":[["Movie","Downloading","0,5%","1 MB / 200 MB","1 MB/s","—","1s"]]},
               {"id":"2","key":"queue-totals","kind":"total","depth":0,"disabled":false,
                "summary":{"fraction":\(fraction),"ready":1,"count":2,"target":"Google Drive",
-               "amount":"2 GB / 5 GB","rate":"1 MB/s","elapsed":"2 min","scope":"To Drive","eta":"—"}}]}
+               "amount":"2 GB / 5 GB","rate":"1 MB/s","elapsed":"2 min","scope":"To Drive","eta":"—"}},
+              {"id":"3","key":"details","kind":"button","text":"Подробности","depth":0,"disabled":false},
+              {"id":"4","key":"pause","kind":"button","text":"Пауза","depth":0,"disabled":false},
+              {"id":"5","key":"remove","kind":"button","text":"Удалить","depth":0,"disabled":false}]}
             """
             model.hub.route = "queue"
             model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
@@ -304,21 +316,35 @@ import SwiftUI
         model.hub.page = openQueue
         try? await Task.sleep(nanoseconds: 600_000_000)
         precondition(app.panel.frame.height == before && abs(host.view.bounds.height - before) < 1)
-        model.hub.back()
+        // Disclose the totals with the real footer in place. Even a second
+        // click in mid-fold must leave the original top and bottom intact.
+        model.hub.page = closedQueue!
         await verifyTransition(growing: false)
+        let folded = panel.frame.height
+        let y = folded - 67
+        @MainActor func totals() {
+            mouse(.leftMouseDown, 100, y)
+            mouse(.leftMouseUp, 100, y)
+        }
+        totals()
+        await verifyTransition(growing: true)
+        precondition(panel.frame.height > folded)
+        capture(host, "totals")
+        totals()
+        await verifyTransition(growing: false)
+        precondition(panel.frame.height == folded)
+        totals()
+        try? await Task.sleep(nanoseconds: 115_000_000)
+        totals()
+        try? await Task.sleep(nanoseconds: 550_000_000)
+        precondition(panel.frame.height == folded && panel.frame.maxY == top)
+        model.hub.back()
+        await verifyTransition(growing: folded < monitorHeight)
 
         app.show(settings: true)
         await verifyTransition(growing: true)
         capture(host, "editor")
         precondition(model.settings)
-        // Send only to the fixture panel. Do not move the pointer or click the desktop.
-        let panel = app.panel
-        @MainActor func mouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
-            let point = NSPoint(x: x, y: panel.frame.height - y)
-            let e = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
-                                      windowNumber:panel.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
-            panel.sendEvent(e)
-        }
         mouse(.leftMouseDown,53,140)
         mouse(.leftMouseUp,53,140)
         try? await Task.sleep(nanoseconds: 250_000_000)

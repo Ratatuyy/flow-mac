@@ -369,13 +369,19 @@ private struct MenuTab: Identifiable {
 @MainActor final class ScrollTarget: ObservableObject {
     weak var view: NSScrollView?
     let anchors = NSMapTable<NSString, NSView>.strongToWeakObjects()
-    var motion: Task<Void, Never>?
+    private var lookup: Task<Void, Never>?
+    private let motion = MenuMotion()
+
+    func stop() {
+        lookup?.cancel()
+        motion.cancel()
+    }
 
     func reveal(_ id: String, inset: CGFloat, reduced: Bool) {
-        motion?.cancel()
+        stop()
         // Scroll against the growing document, not the old, clamped range
         // SwiftUI has when it receives the disclosure action.
-        motion = Task { @MainActor [weak self] in
+        lookup = Task { @MainActor [weak self] in
             guard let self else { return }
             // During dismissal a short-lived picker and the restored form
             // can coexist. Resolve the actual header's own scroll view.
@@ -395,22 +401,22 @@ private struct MenuTab: Identifiable {
             // Scroll only the overflow that will still exist after the
             // panel has grown. A short queue never needs to move its bar.
             let spare = max(0, (scroll.window as? MenuPanel)?.growthRoom ?? 0)
-            let start = CACurrentMediaTime()
-            let interval = 1_000_000_000 / max(60, scroll.window?.screen?.maximumFramesPerSecond ?? 60)
-            while !Task.isCancelled, clip.window != nil {
-                let t = reduced ? 1 : min(1, (CACurrentMediaTime() - start)/0.255)
+            guard end > origin.y else { return }
+            let advance: (CGFloat) -> Void = { [weak scroll] progress in
+                guard let scroll, scroll.window != nil, scroll.documentView === doc else { return }
                 var bounds = clip.bounds
-                let growth = max(0, spare - (clip.bounds.height - originalHeight))
-                let maximum = max(origin.y, doc.bounds.height - bounds.height - growth)
-                let goal = min(max(origin.y, end), maximum)
-                if goal > origin.y {
-                    bounds.origin.y = min(goal, origin.y + (end - origin.y)*t*t*(3-2*t))
-                } else if t == 1 { return }
-                clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-                scroll.reflectScrolledClipView(clip)
-                if t == 1 { return }
-                try? await Task.sleep(nanoseconds: UInt64(interval))
+                let growth = max(0, spare - (bounds.height - originalHeight))
+                let goal = min(origin.y + (end - origin.y) * progress, doc.bounds.height - bounds.height - growth)
+                guard goal > origin.y else { return }
+                bounds.origin.y = goal
+                let target = clip.constrainBoundsRect(bounds).origin
+                if target != clip.bounds.origin {
+                    clip.scroll(to: target)
+                    scroll.reflectScrolledClipView(clip)
+                }
             }
+            if reduced { advance(1) }
+            else { motion.run(in: scroll.window, duration: FoldMotion.duration, update: advance) }
         }
     }
 }
@@ -456,7 +462,7 @@ private struct SegmentTracking: NSViewRepresentable {
                   let doc = list.documentView else { super.scrollWheel(with: event); return }
             // A HostingScrollView can ignore a wheel event outside its hit
             // area. Apply the system's deltas (including momentum) only once.
-            tracking?.target?.motion?.cancel()
+            tracking?.target?.stop()
             let clip = list.contentView
             var bounds = clip.bounds
             let unit: CGFloat = event.hasPreciseScrollingDeltas ? 1 : list.verticalLineScroll
@@ -595,18 +601,29 @@ struct FlowSegments: View {
 // header. Measuring at full height keeps labels from re-wrapping mid-flight.
 private struct RevealLayout: Layout {
     let fraction: CGFloat
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    // Only the clip changes during a disclosure. SwiftUI rebuilds the cache
+    // on subview changes. Remeasure as well if the proposed width changes.
+    struct Cache {
+        var width: CGFloat?
+        var fullSize: CGSize?
+    }
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard let child = subviews.first else { return .zero }
-        let size = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        if cache.width != proposal.width || cache.fullSize == nil {
+            cache.width = proposal.width
+            cache.fullSize = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        }
+        let size = cache.fullSize ?? .zero
         return CGSize(width: size.width, height: size.height * max(0, min(1, fraction)))
     }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: nil))
     }
 }
 
-private enum FoldMotion {
+enum FoldMotion {
     static let duration = 0.255
     static let settle = UInt64((duration + 0.055) * 1e9)
 }
@@ -695,9 +712,11 @@ private extension WorkspacePage {
 struct WorkspaceView: View {
     @State private var sizes: [String: CGFloat] = [:]
 
+    private var heightLimit: CGFloat {
+        min(558, max(220, (hub.panel?.screen?.visibleFrame.height ?? 720) - 62))
+    }
     private func height(document: CGFloat, footer: CGFloat) -> CGFloat {
-        let screenLimit = max(220, (hub.panel?.screen?.visibleFrame.height ?? 720) - 62)
-        return min(558, screenLimit, max(142, 37 + document + footer))
+        min(heightLimit, max(142, 37 + document + footer))
     }
 
     private var contentHeight: CGFloat {
@@ -778,7 +797,8 @@ struct WorkspaceView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let page = hub.page {
                 ZStack(alignment: .top) {
-                    FormBody(hub: hub, model: model, page: page, tint: tint, scrollTarget: scrollTarget)
+                    FormBody(hub: hub, model: model, page: page, tint: tint, scrollTarget: scrollTarget,
+                             documentHeight: sizes[page.screen + ".doc"], availableHeight: heightLimit - 37)
                         .id(page.screen).allowsHitTesting(page.page == hub.route).transition(.opacity)
                         .opacity(page.page == hub.route ? 1 : 0.55)
                         .animation(transition, value: hub.route)
@@ -815,19 +835,32 @@ struct WorkspaceView: View {
     }
 }
 
+// A pointer crossing a library row should only update that row's background.
+private struct RowHighlight: ViewModifier {
+    let active: Bool
+    @State private var inside = false
+    func body(content: Content) -> some View {
+        content.background(Color.primary.opacity(active ? 0.105 : inside ? 0.06 : 0),
+                           in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .onHover { inside = $0 }
+    }
+}
+
 private struct FormBody: View {
     @ObservedObject var hub: Workspace
     @ObservedObject var model: Model
     let page: WorkspacePage
     let tint: Color
     let scrollTarget: ScrollTarget
+    let documentHeight: CGFloat?
+    let availableHeight: CGFloat
     var underTabs: Bool { page.modal.isEmpty }
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var pointer = ""
     @State private var showTotals = false
     @State private var showFile = false
     @State private var jumpToVersions = 0
     @State private var foldID: UUID?
+    @State private var movingTotals = false
 
     private var folds: Set<String> {
         var result = expanded
@@ -839,7 +872,7 @@ private struct FormBody: View {
     private func reveal(_ id: String?) {
         if let id {
             scrollTarget.reveal(id, inset: underTabs ? WorkspaceControls.height + 14 : 15, reduced: reduced)
-        } else { scrollTarget.motion?.cancel() }
+        } else { scrollTarget.stop() }
     }
     var unfold: Animation? { reduced ? nil : .easeInOut(duration: FoldMotion.duration) }
     @Environment(\.colorScheme) private var scheme
@@ -871,6 +904,8 @@ private struct FormBody: View {
         }
     }
     var fields: [Field] {
+        let footerKeys = self.footerKeys
+        let pairedKeys = self.pairedKeys
         var result = page.fields.filter { field in
             if footerKeys.contains(field.key) { return false }
             if page.modal == "WatchActions" { return ["watch-item", "playback-status"].contains(field.key) }
@@ -882,8 +917,7 @@ private struct FormBody: View {
             switch field.key {
             case "version-plan", "watch-home", "detail-stats", "detail-chart-note", "detail-current-speed",
                     "setup-language": return false
-            case "cloud-retry": return page.loading != "folder" && page.field("directories")?.rows?.isEmpty == true
-            case "cloud-list-status": return page.loading != "folder" && page.field("directories")?.rows?.isEmpty == true
+            case "cloud-retry", "cloud-list-status": return page.loading != "folder" && page.field("directories")?.rows?.isEmpty == true
             case "cloud-up": return false
             case "download-summary": return [1, 3].contains(page.field("source-kind")?.index ?? 0)
             case "variants-intro": return page.field("variant-dest-original")?.disabled != true
@@ -969,7 +1003,12 @@ private struct FormBody: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let fields = self.fields
+        // While totals move, size the list against the available screen, not
+        // the previous frame's window. Its bottom stays fixed until the list
+        // and footer together reach the panel limit.
+        let pinList = movingTotals && foldID != nil && documentHeight != nil
+        return VStack(spacing: 0) {
             ScrollViewReader { reader in
                 ScrollView {
                     rows(fields)
@@ -1013,14 +1052,20 @@ private struct FormBody: View {
                     if loading == "analysis", next != "analysis", let f = page.field("selection"), hub.checked(f) {
                         reveal(f.id)
                     }
-                }.onDisappear { scrollTarget.motion?.cancel() }
-            }
+                }.onDisappear { scrollTarget.stop() }
+            }.frame(maxHeight: pinList ? documentHeight : nil)
             bottomBar.fixedSize(horizontal: false, vertical: true).measured(for: page, part: ".foot")
-        }.animation(reduced ? nil : .easeInOut(duration: 0.19), value: page.notice)
+        }
+        .frame(height: pinList ? availableHeight : nil, alignment: .top)
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+        .animation(reduced ? nil : .easeInOut(duration: 0.19), value: page.notice)
         // The scroll view can coalesce a child's preferences while clipping it.
         // Track the whole fold on the outer form, including rapid reversals.
-        .onChange(of: folds) { _ in
-            if page.fitsContent && !reduced { foldID = UUID() }
+        .onChange(of: folds) { [before = folds] after in
+            if page.fitsContent && !reduced {
+                movingTotals = before.symmetricDifference(after) == [".totals"]
+                foldID = UUID()
+            }
         }
         .transformPreference(FormSize.self) { sizes in
             if foldID != nil { sizes[page.screen + ".moving"] = 1 }
@@ -1033,7 +1078,8 @@ private struct FormBody: View {
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 0) {
+        let footer = self.footer
+        return VStack(spacing: 0) {
             if let state = page.loading, ["folder", "audio", "info"].contains(state) {
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.small)
@@ -1089,7 +1135,7 @@ private struct FormBody: View {
         let remaining = totals.scope + " " + totals.eta
         return VStack(spacing: 0) {
             Button {
-                withAnimation(unfold) { showTotals.toggle() }
+                showTotals.toggle()
             } label: {
                 HStack(spacing: 7) {
                     Text(tr("Итого", "Total")).foregroundStyle(secondaryInk)
@@ -1109,21 +1155,25 @@ private struct FormBody: View {
                 .accessibilityLabel(tr("Итоги очереди", "Queue totals"))
                 .accessibilityValue([percent, totals.target, totals.amount, count, remaining].joined(separator: ", "))
                 .help(showTotals ? tr("Свернуть итоги", "Collapse totals") : tr("Все показатели очереди", "Show all totals"))
-            FlowFold(value: showTotals ? totals : nil) { totals in
-                VStack(spacing: 6) {
-                    HStack(spacing: 10) {
-                        Text(totals.target).help(totals.target)
-                        Spacer(minLength: 0)
-                        Text(tr("Готово ", "Completed ") + count)
-                    }
-                    HStack(spacing: 5) {
-                        metric(tr("Средняя", "Average"), totals.rate, .leading)
-                        metric(tr("Прошло", "Elapsed"), totals.elapsed, .center)
-                        metric(totals.scope, totals.eta, .trailing)
-                    }.padding(.bottom, 3)
-                }.padding(.top, 6)
+            // Totals never leave the snapshot while the queue is running.
+            // Keep the two rows mounted so neither edge needs a first layout.
+            VStack(spacing: 6) {
+                HStack(spacing: 10) {
+                    Text(totals.target).help(totals.target)
+                    Spacer(minLength: 0)
+                    Text(tr("Готово ", "Completed ") + count)
+                }
+                HStack(spacing: 5) {
+                    metric(tr("Средняя", "Average"), totals.rate, .leading)
+                    metric(tr("Прошло", "Elapsed"), totals.elapsed, .center)
+                    metric(totals.scope, totals.eta, .trailing)
+                }.padding(.bottom, 3)
             }
+            .padding(.top, 6).fixedSize(horizontal: false, vertical: true)
+            .modifier(Reveal(fraction: showTotals ? 1 : 0))
+            .allowsHitTesting(showTotals).accessibilityHidden(!showTotals)
         }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+            .animation(unfold, value: showTotals)
     }
 
     func metric(_ label: String, _ value: String, _ alignment: HorizontalAlignment) -> some View {
@@ -1370,6 +1420,8 @@ private struct FormBody: View {
         let icon = ["remove":"trash", "forget":"trash", "queue-later":"clock.arrow.circlepath", "watch-tools":"ellipsis", "watch-refresh":"arrow.clockwise",
                     "watch-home":"house", "watch-up":"chevron.backward", "prefs-undo":"arrow.uturn.backward"][field.key]
         let playback = ["pause", "resume"].contains(field.key)
+        let controlHeight: CGFloat = 32
+        let diameter: CGFloat = field.key == "remove" ? controlHeight : 26
         let label = ["pause": tr("Приостановить", "Pause"),
                      "queue-later": tr("В последовательную очередь", "Return to sequential queue"),
                      "browse": tr("Изменить…", "Change…"),
@@ -1384,14 +1436,14 @@ private struct FormBody: View {
                         Text(label).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
                     }.frame(minWidth: model.data.en ? 69 : 109)
                 } else if let icon {
-                    Image(systemName: icon).frame(width: 26, height: 26)
+                    Image(systemName: icon).frame(width: diameter, height: diameter)
                         .background(.primary.opacity(0.07), in: Circle())
                 } else {
                     Text(label).font(.system(size: compact ? 12 : 13, weight: main ? .medium : .regular))
                         .lineLimit(field.key == "enqueue" ? 1 : 2).minimumScaleFactor(0.84)
                 }
             }.foregroundStyle(destructive ? Color.red : main ? ink : tint)
-                .padding(.horizontal, playback ? 15 : main ? 11 : 0).frame(minHeight: playback ? 32 : main ? 30 : 23).contentShape(Rectangle())
+                .padding(.horizontal, playback ? 15 : main ? 11 : 0).frame(minHeight: playback ? controlHeight : main ? 30 : 23).contentShape(Rectangle())
                 .background { if main { Color.clear.glass() } }
         }.buttonStyle(Press()).help(label).accessibilityLabel(label)
             .disabled(field.disabled).opacity(field.disabled ? 0.45 : 1)
@@ -1444,9 +1496,7 @@ private struct FormBody: View {
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(Press())
-                        .background(Color.primary.opacity(active ? 0.105 : pointer == key ? 0.06 : 0),
-                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .onHover { pointer = $0 ? key : "" }
+                        .modifier(RowHighlight(active: active))
                         .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
                     }
                 }
