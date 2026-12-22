@@ -73,6 +73,24 @@ async def tab(app, pilot, name):
     return view
 
 
+async def open_sample_library(app, pilot, monkeypatch, sample):
+    # TabbedContent.active changes before TabActivated populates WatchBrowser.
+    # Read after our fixture supplied its data, even on a busy CI runner.
+    ready = asyncio.Event()
+
+    def activate(browser):
+        sample(browser)
+        ready.set()
+
+    monkeypatch.setattr(WatchBrowser, "activate", activate)
+    assert app.apply(dict(op="tab", value="library"))
+    await asyncio.wait_for(ready.wait(), timeout=5)
+    await pilot.pause()
+    view = app.view()
+    assert view["page"] == "library" and not view["modal"]
+    return view
+
+
 async def test_native_tab_wins_over_late_focus_and_audio_probe(app, tmp_path, monkeypatch):
     db = Database()
     for name, end in (("first", 20), ("second", 50), ("third", 30)):
@@ -475,9 +493,8 @@ async def test_menu_watch_preferences_and_help(app, monkeypatch):
                      Info={"width": 3840, "height": 2160, "duration": 120})
         browser.show_folder(dict(root="drive:", path="", entries=[entry], positions={}), browser.generation)
 
-    monkeypatch.setattr(WatchBrowser, "activate", sample)
     async with app.run_test(size=(140, 45)) as pilot:
-        view = await tab(app, pilot, "library")
+        view = await open_sample_library(app, pilot, monkeypatch, sample)
         assert "4K" in find(view, "watch-files")["rows"][0][0]
         row = find(view, "watch-files")["media"][0]
         assert row["name"] == "Nature" and "4K" in row["caption"] and "2:00" in row["caption"]
@@ -700,12 +717,11 @@ async def test_menu_switches_player_without_stale_data_or_exposing_hidden_progre
         return dict(player=dict(position=25, reserve=80, fresh=True, width=width, height=1080),
                     transfer=dict(speed=3_000_000, source="cloud", samples=[[at-2, 1_000_000], [at, 3_000_000]]))
 
-    monkeypatch.setattr(WatchBrowser, "activate", sample)
     monkeypatch.setattr(WatchBrowser, "request", reading)
     monkeypatch.setattr(WatchBrowser, "open_video", lambda self, path, **kw: opens.append(kw["web"]))
     save_config({"watch_show_progress": False})
     async with app.run_test(size=(140, 45)) as pilot:
-        view = await tab(app, pilot, "library")
+        view = await open_sample_library(app, pilot, monkeypatch, sample)
         assert find(view, "watch-status")["facts"]["size"] == "50 МБ"
         assert not find(view, "watch-files")["media"][0]["position"]
         view = await act(app, pilot, "watch-files", "choose", 0)
