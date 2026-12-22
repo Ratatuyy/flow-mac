@@ -140,6 +140,10 @@ import SwiftUI
         }
         // Exercise the native form and a short dialog without invoking a real
         // controller or reading the user's configuration.
+        let short = LibraryEntry(name: "Clip", caption: "4K", folder: false, position: nil, fraction: nil)
+        let long = LibraryEntry(name: String(repeating: "Episode ", count: 12), caption: "4K",
+                                folder: false, position: "3:17", fraction: 0.5)
+        precondition(short.titleAllowance == 0 && long.titleAllowance >= 20)
         @MainActor func fixture(_ modal: String) -> WorkspacePage {
             let key = modal.isEmpty ? "sources" : "watch-dismiss"
             let kind = modal.isEmpty ? "input" : "button"

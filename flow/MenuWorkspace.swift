@@ -13,6 +13,14 @@ struct LibraryEntry: Decodable {
     let folder: Bool
     let position: String?
     let fraction: Double?
+
+    // The panel is 334 pt wide with 17 pt side insets and a 3 pt scroll inset.
+    // Size the sheet before presentation, so the action rows never jump after layout.
+    var titleAllowance: CGFloat {
+        let font = NSFont.systemFont(ofSize: 15, weight: .medium)
+        let width = (name as NSString).size(withAttributes: [.font: font]).width
+        return width > 288 || name.contains(where: \.isNewline) ? 24 : 0
+    }
 }
 
 struct Field: Decodable, Identifiable {
@@ -53,9 +61,10 @@ struct WorkspacePage: Decodable {
         switch modal {
         case "Confirm", "InstallDialog": return 262
         case "WatchActions":
-            if field("playback-status") != nil { return 434 }
-            return field("watch-item")?.media?.first?.position?.isEmpty == false ? 233 : 214
-        case "WatchDownload": return 209
+            let item = field("watch-item")?.media?.first
+            let base: CGFloat = item?.position?.isEmpty == false ? 233 : 214
+            return (field("playback-status") == nil ? base : 434) + (item?.titleAllowance ?? 0)
+        case "WatchDownload": return 234
         case "WatchPreparation": return 332
         case "DestinationPicker": return field("destination-cloud") == nil ? 243 : 370
         case "FilePreview": return 339
