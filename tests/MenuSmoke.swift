@@ -70,6 +70,55 @@ import SwiftUI
     precondition(routes == [3, 1])
 }
 
+@MainActor private func verifyHistory(_ panel: NSPanel, model: Model) async {
+    let zoom = HistoryViewport(source: "download", start: 10, end: 15, page: 0, pages: 0, zoomed: true)
+    let seconds = GraphFrame(line: [GraphPoint(age: 60, value: 10, at: 10),
+                                    GraphPoint(age: 48, value: 12, at: 11)], top: 12)
+    precondition(seconds.reading(54, allowedGap: zoom.allowedGap)?.at == 10.5)
+    precondition(zoom.allowedGap == 48)
+    var commands = [[String: Any]]()
+    func navigation(_ pages: Int) -> HistoryNavigation {
+        let view = HistoryViewport(source: "download", start: 100, end: 160, page: min(2, pages),
+                                   pages: pages, zoomed: false)
+        return HistoryNavigation(view: view, height: 108, tint: .blue, model: model) { commands.append($0) }
+    }
+    let chart = Color.gray.frame(width: 300, height: 108)
+    let host = NSHostingView(rootView: chart.modifier(navigation(0)))
+    host.frame = NSRect(x: 8, y: 35, width: 300, height: 135)
+    panel.contentView!.addSubview(host)
+    defer { host.removeFromSuperview() }
+    try? await Task.sleep(nanoseconds: 120_000_000)
+    func mouse(_ type: NSEvent.EventType, _ x: CGFloat) {
+        let point = host.convert(NSPoint(x: x, y: host.bounds.midY), to: nil)
+        panel.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+    }
+    mouse(.leftMouseDown, 223)
+    mouse(.leftMouseDragged, 150)
+    mouse(.leftMouseDragged, 77)
+    precondition(commands.isEmpty, "Zoom committed before release")
+    mouse(.leftMouseUp, 77)
+    try? await Task.sleep(nanoseconds: 80_000_000)
+    precondition(commands.count == 1 && commands[0]["action"] as? String == "zoom")
+    precondition(abs((commands[0]["start"] as! Double) - 115) < 0.5)
+    precondition(abs((commands[0]["end"] as! Double) - 145) < 0.5)
+
+    host.rootView = chart.modifier(navigation(3))
+    try? await Task.sleep(nanoseconds: 120_000_000)
+    func surface(_ view: NSView) -> HistorySwipe.Surface? {
+        if let swipe = view as? HistorySwipe.Surface { return swipe }
+        return view.subviews.compactMap(surface).first
+    }
+    let swipe = surface(host)!
+    for (x, y): (Int32, Int32) in [(0, 64), (64, 0), (-64, 0)] {
+        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                            wheel1: y, wheel2: x, wheel3: 0)!
+        swipe.scrollWheel(with: NSEvent(cgEvent: wheel)!)
+    }
+    precondition(commands.compactMap { $0["action"] as? String } == ["zoom", "older", "newer"])
+}
+
 @MainActor func smoke(_ app: Delegate) {
     precondition(WorkspaceControls.periods(for: nil) == [60, 0])
     precondition(WorkspaceControls.periods(for: 599.9) == [60, 0])
@@ -91,6 +140,20 @@ import SwiftUI
                                 .init(age: 58.5, value: 1, at: 13)], top: 2)
     let edge = now.extendingEdge(from: past)
     precondition(edge.line.first?.age == 60.5 && edge.reading(60) != nil && edge.top == 2)
+    let pastBatch = GraphFrame(line: (0...14).map {
+        GraphPoint(age: 60 - Double($0) / 2, value: Double($0), at: Double($0))
+    }, top: 14)
+    let batch = GraphFrame(line: (6...16).map {
+        GraphPoint(age: 60 - Double($0 - 6) / 2, value: Double($0), at: Double($0))
+    }, top: 16).extendingEdge(from: pastBatch)
+    let start = GraphFrame(line: GraphPoint.origins(from: pastBatch.line, to: batch.line), top: pastBatch.top)
+    precondition(start.reading(59.75) == pastBatch.reading(59.75))
+    for step in 0...30 {
+        precondition(batch.moving(from: start, fraction: Double(step)/30).reading(60) != nil)
+    }
+    let afterPause = GraphFrame(line: [.init(age: 60, value: 1, at: 99),
+                                      .init(age: 59, value: 2, at: 100)], top: 2)
+    precondition(afterPause.extendingEdge(from: batch) == afterPause)
     precondition(Item.percent(0.9999, en: true) == "99.9%" && Item.percent(0.0189, en: false) == "1,9%")
     let origins = GraphPoint.origins(from: old, to: moved)
     precondition(origins[0].age == 4 && origins[0].value == 6)
@@ -119,7 +182,9 @@ import SwiftUI
                     rate: "—", eta: "—", action: "", fraction: nil, graph: [], peak: "")
     model.prefs = Preferences()
     model.receive(Snapshot(items: [movie,next], count: 2))
-    precondition(app.status.button?.title == "74,0%")
+    precondition(app.displayedTitle == "74,0%" && app.status.button?.image != nil)
+    let idleWidth = app.status.button?.image?.size.width
+    precondition((app.status.button?.cell as? NSButtonCell)?.highlightsBy.isEmpty == true)
     let reading = TransferReading(id: movie.id, state: movie.state, at: 100, fraction: 0.745)
     precondition(model.progress(reading) == 0.745)
     var newer = movie
@@ -142,6 +207,7 @@ import SwiftUI
         let left = app.panel.frame.minX
         let curve = app.panel.contentView!.layer?.cornerRadius
         precondition(curve == 26 && button.image != nil && app.displayedTitle == "74,0%")
+        precondition(button.image?.size.width == idleWidth, "Highlight changed status item width")
         precondition(app.panel.collectionBehavior.contains(.canJoinAllSpaces))
         let local = URL(fileURLWithPath: "/tmp/Flow example.mp4")
         let paths = await LocalDrop.paths([NSItemProvider(object: local as NSURL)])
@@ -155,6 +221,7 @@ import SwiftUI
         #endif
         capture(host, "monitor")
         await verifySegments(app.panel)
+        await verifyHistory(app.panel, model: model)
         precondition(host.view.bounds.width <= 340 && host.view.bounds.height <= 425)
         precondition(Sample.age(at: 0, width: 300) == 60)
         precondition(Sample.age(at: 300, width: 300) == 0)
@@ -205,7 +272,8 @@ import SwiftUI
         await verifyTransition(growing: true)
         precondition(app.panel.frame.height == fullHeight)
         // Totals, an unknown size and the inline chart must all fit the same window.
-        for (fraction, period) in [("0.28", "null"), ("null", "60"), ("0.91", "0")] {
+        for (fraction, period) in [("0.28", "null"), ("null", "60"), ("0.91", "0"),
+                                   ("0.91", "null"), ("0.91", "0")] {
             let raw = """
             {"seq":1,"page":"queue","modal":"","screen":"Q","revision":"1",
              "choices":"1","notice":"","warning":false,"fields":[

@@ -188,6 +188,8 @@ class Details(ModalScreen):
         elif phases and job["state"] not in ("downloading", "uploading", "processing"):
             self.phase = phases[0][0]
         self.period = None
+        self.minute = 0
+        self.zoom = None
         self.follow_phase = True
         self.window = None
         self.history_key = None
@@ -206,6 +208,12 @@ class Details(ModalScreen):
                 yield HistoryGraph(self.job["id"], self.phase, id="detail-graph")
                 yield Static("", id="detail-chart-note", classes="muted")
                 yield Static("", id="detail-stats")
+                if self.app.companion and self.job["kind"] == "torrent":
+                    for key, title in (("torrent-summary", _t("Торрент · пиры и сиды")),
+                                       ("torrent-sources", _t("От кого скачиваем")),
+                                       ("torrent-recipients", _t("Кому отдаём"))):
+                        with Collapsible(title=title, collapsed=key != "torrent-summary", id=key):
+                            yield Static(" ", id=key + "-rows")
                 yield Static("", id="detail-file", classes="muted")
                 if self.job["kind"] == "torrent":
                     yield Button(_t("Изменить выбранные файлы…"), id="torrent-info", disabled=self.job["state"] != "paused")
@@ -232,6 +240,8 @@ class Details(ModalScreen):
             if self.phase != str(event.value):
                 self.follow_phase = False
             self.phase = str(event.value)
+        self.minute = 0
+        self.zoom = None
         self.history_key = None
         self.refresh_details()
 
@@ -259,11 +269,12 @@ class Details(ModalScreen):
         columns = max(2, graph.content_size.width - graph.AXIS)
         if self.app.companion and self.period != 60:
             columns = 78
-        key = (int(time.time()) if phase == self.phase else None, job["state"], self.phase, self.period, columns)
+        key = (int(time.time()) if phase == self.phase else None, job["state"], self.phase, self.period,
+               columns, self.minute, self.zoom)
         if self.history_key != key:
             with db.connect() as c:
                 self.window = history_window(c, job["id"], self.phase, self.period, columns,
-                                             live=phase == self.phase)
+                                             live=phase == self.phase, minute=self.minute, zoom=self.zoom)
             graph.set_window(self.window, self.phase)
             self.history_key = key
         self.query_one("#detail-chart-note", Static).update(_t("Линия — замеры движка. Наведение — реальный замер, время по часам Mac.") if self.period == 60 else _t("Линия — сглаженная средняя; приглушённые точки — пики и просадки. Наведение — реальный замер, время по часам Mac."))
@@ -314,6 +325,11 @@ class Details(ModalScreen):
                                    eta="≈ " + remaining_label(eta) if eta is not None else "—",
                                    error=job["error"] or "")
             self.menu_fraction = fraction
+            if job["kind"] == "torrent":
+                from .torrent_stats import sections
+                self.menu_torrent = sections(job)
+                for key, rows in self.menu_torrent.items():
+                    self.query_one("#" + key, Collapsible).display = bool(rows)
         info = (_t('Прошло активного времени: {}    Осталось: {}\n').format(remaining_label(elapsed), '≈ ' + remaining_label(eta) if eta is not None else '—')
                 + " · ".join(dates) + _t("\nНазначение: ") + destination_label(job["dest"]))
         if self.app.companion:
@@ -1535,6 +1551,10 @@ class FlowApp(App):
         prefs = self.query_one(Preferences)
         if cfg["menu_bar"] != prefs.original["menu_bar"] and prefs.query("#setting-menu_bar"):
             prefs.remember(menu_bar=cfg["menu_bar"])
+        # Follow a save in the other interface without losing a local preview.
+        if cfg["theme"] != prefs.original["theme"] and prefs.preview_theme == prefs.original["theme"]:
+            prefs.remember(theme=cfg["theme"])
+            self.set_appearance(cfg["theme"], prefs.layout_name)
         self.capacity_info["mac"] = shutil.disk_usage(Path.home()).free
         health = capacity_label(self.capacity_info, active, float(cfg["min_free_gib"]), self.size.width - 2)
         self.query_one("#health", Static).update(Text(health))

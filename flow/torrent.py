@@ -88,7 +88,11 @@ class Transmission:
             self.select(tid, selected)
         return (tid, True) if return_created else tid
 
-    def info(self, tid):
+    def info(self, tid, *, with_peers=False):
+        # Only the worker's existing progress poll needs the peer list.
+        # Previews can become persistent job metadata, so never add peers there.
+        extra = ["peers", "peersConnected", "peersSendingToUs", "peersGettingFromUs",
+                 "webseedsSendingToUs", "uploadLimit", "uploadLimited"] if with_peers else []
         r = self.call(
             "torrent-get",
             {
@@ -103,7 +107,9 @@ class Transmission:
                     "percentDone",
                     "rateDownload",
                     "rateUpload",
+                    "downloadedEver",
                     "uploadedEver",
+                    *extra,
                     "eta",
                     "status",
                     "errorString",

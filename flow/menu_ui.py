@@ -31,7 +31,7 @@ from .db import Database
 from .help_view import HelpView
 from .history import history_window, trend_rate
 from .history_view import HistoryGraph, clock
-from .menubar import time_text
+from .menubar import menu_theme, time_text
 from .playback_view import PlaybackGraph
 from .queue_view import QueueTotals
 from .safety import FlowError, redacted, remote
@@ -62,6 +62,44 @@ def chart(widget):
     if not points:
         return {}
     return chart_data(points, points[0][0], points[-1][0], wall_offset=time.time() - time.monotonic())
+
+
+def history_viewport(graph):
+    window = graph.window
+    period = window["seconds"]
+    source = f"{graph.phase}/{period or 0}"
+    if window["zoomed"]:
+        source += f'/{window["start"]}/{window["end"]}'
+    return dict(source=source, start=window["start"], end=window["end"],
+                pages=window["minutes"] if period == 60 else 0,
+                page=window["minutes"] - window["minute"] if period == 60 else 0,
+                zoomed=window["zoomed"])
+
+
+def inspect_history(screen, graph, value):
+    if not graph.window or not isinstance(value, dict):
+        return False
+    view = history_viewport(graph)
+    if value.get("source") != view["source"]:
+        return False
+    action = value.get("action")
+    if view["pages"]:
+        if action not in ("older", "newer"):
+            return False
+        step = 1 if action == "older" else -1
+        screen.minute = max(0, min(view["pages"] - 1, screen.minute + step))
+    elif action == "reset":
+        screen.zoom = None
+    elif action == "zoom":
+        start, end = value.get("start"), value.get("end")
+        if (type(start) not in (int, float) or type(end) not in (int, float)
+                or not view["start"] <= start < end <= view["end"] or end - start < .001):
+            return False
+        screen.zoom = start, end
+    else:
+        return False
+    screen.refresh_details()
+    return True
 
 
 def recorded_chart(window, phase):
@@ -345,6 +383,10 @@ class Workspace(FlowApp):
             return
         uid = self.handle(widget)
         base = dict(id=uid, key=name, depth=depth, disabled=widget.is_disabled)
+        if name.startswith("torrent-") and name.endswith("-rows"):
+            readings = getattr(self.screen, "menu_torrent", {}).get(name.removesuffix("-rows"), [])
+            yield base | dict(kind="torrent-stats", rows=[[label, quantity(value)] for label, value in readings])
+            return
         if name == "detail-events":
             yield base | dict(kind="timeline", rows=getattr(self.screen, "menu_events", []))
             return
@@ -431,6 +473,8 @@ class Workspace(FlowApp):
             data = chart(widget)
             if isinstance(widget, HistoryGraph) and widget.window:
                 data["span"] = widget.window["last"] - widget.window["first"]
+                if self.query_one("#tabs").active == "history":
+                    data["viewport"] = history_viewport(widget)
             if not data:
                 return
         elif isinstance(widget, ProgressBar):
@@ -471,8 +515,8 @@ class Workspace(FlowApp):
             if "prefs-intro" in widget.classes and widget.parent.id in {"page-downloads", "page-system", "page-folders", "page-tools"}:
                 return
             if "prefs-intro" in widget.classes and widget.parent.id == "page-look":
-                value = ("Terminal themes. This menu follows macOS."
-                         if i18n.LANGUAGE == "en" else "Темы терминала. Меню следует теме macOS.")
+                value = ("Themes apply to the menu and terminal. Pine follows macOS in the menu."
+                         if i18n.LANGUAGE == "en" else "Тема для меню и терминала. В меню «Хвоя» следует оформлению macOS.")
             if name == "setup-manual" or value.startswith("{"):
                 value = redacted(value)
             style = ("heading" if "section" in widget.classes else "note" if "muted" in widget.classes
@@ -589,7 +633,7 @@ class Workspace(FlowApp):
         return dict(page=tab, modal=type(root).__name__ if modal else "", screen=self.handle(root),
                     revision=self.revision, choices=self.choice_revision, fields=fields, picker=self.picker,
                     notice=self.banner if time.monotonic() < self.expiry else "", warning=self.warning,
-                    loading=self.loading(tab, modal))
+                    loading=self.loading(tab, modal), theme=menu_theme(self.theme))
 
     def apply(self, request):
         op = request.get("op")
@@ -658,6 +702,11 @@ class Workspace(FlowApp):
                 return False
             self.queue_plot = None if value == -1 else (options[widget.cursor_row], value)
             self.plot_key = None
+        elif op == "history-graph":
+            if (current["page"] != "history" or current["modal"] != "Details"
+                    or not isinstance(widget, HistoryGraph) or request.get("revision") != current["revision"]):
+                return False
+            return inspect_history(self.screen, widget, value)
         elif op == "edit" and isinstance(value, str):
             if isinstance(widget, TextArea):
                 if widget.id == "sources" and widget.text != value:
@@ -710,6 +759,9 @@ class Workspace(FlowApp):
     def refresh_queue(self):
         if self.visible_panel:
             super().refresh_queue()
+            for button in self.query("#setup-open"):
+                if button.display and Database().setting("setup_done"):
+                    button.display = False
 
 
 async def serve(app, stream, send):
@@ -735,7 +787,9 @@ async def serve(app, stream, send):
                 # or a tab change) before acknowledging a native edit.
                 interactive_until = time.monotonic() + .5
                 await asyncio.sleep(.012 if request.get("op") in ("press", "choose", "check", "drop") else 0)
-            if app.visible_panel and app.is_running and app.screen_stack:
+            # A modal joins the stack before its on_mount populates facts and
+            # actions. Never replace a complete page with this partial form.
+            if app.visible_panel and app.is_running and app.screen_stack and app.screen.is_mounted:
                 view = app.view()
                 view["seq"] = serial
                 if view != last:

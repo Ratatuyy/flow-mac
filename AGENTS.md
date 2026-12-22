@@ -76,3 +76,17 @@ For cross-interface work, check [current status](docs/STATUS.md),
 follow-ups. It does not authorize changes outside the user's task. Keep these
 notes aligned with decisions that affect future work. Keep account details,
 personal screenshots, local paths and transient test logs outside the repository.
+
+## Native menu changes
+
+- Start with the [menu ownership map](docs/ARCHITECTURE.md#menu-map). Check
+  both sides of any changed field, action, unit or timestamp. The worker owns
+  transfers. The menu must never start a second engine or query peers itself.
+- For Swift changes, run the [native fixture](docs/DEVELOPMENT.md#native-check)
+  on a Mac when available. Linux CI does not run AppKit. Report that separately.
+  Exercise a non-key panel, both directions of each fold and rapid reversal.
+  Check intermediate frames as well as the final size. A settled screenshot
+  will miss a transient height jump or a chart that disappears mid-collapse.
+- Distinguish simulated input, a real controller with temporary state and an
+  installed build. Check the active launcher and queue before an update.
+  A restart must never resume an unrelated paused job.

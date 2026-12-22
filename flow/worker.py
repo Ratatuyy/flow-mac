@@ -76,11 +76,14 @@ class Executor:
             if shutil.disk_usage(p).free < float(self.cfg["min_free_gib"]) * GIB:
                 raise WaitSpace(_t("На накопителе назначения достигнут резерв свободного места"))
 
-    def progress(self, value, speed=0, eta=0, state=None, *, downloaded=None, total=None, approximate=False):
+    def progress(self, value, speed=0, eta=0, state=None, *, downloaded=None, total=None, approximate=False,
+                 torrent_stats=None):
         if value < 1 and time.monotonic() - self.last_progress < 0.4:
             return
         self.last_progress = time.monotonic()
         fields = {"progress": min(1, max(0, value)), "speed": speed, "eta": eta, "progress_at": time.time()}
+        if torrent_stats is not None:
+            fields["torrent_stats"] = dict(torrent_stats, at=fields["progress_at"])
         if state:
             fields["state"] = state
         if downloaded is not None:
@@ -494,6 +497,7 @@ class Executor:
 
     def torrent(self):
         from .torrent import Transmission
+        from .torrent_stats import snapshot
 
         tr = Transmission()
         tr.ensure()
@@ -560,15 +564,17 @@ class Executor:
             if info["percentDone"] < 1:
                 self.guard()
                 tr.start(tid)
+            stats = meta.get("torrent_stats", {})
             while True:
                 self.guard()
-                info = tr.info(tid)
+                info = tr.info(tid, with_peers=True)
                 if info.get("errorString"):
                     raise FlowError(info["errorString"])
                 if info.get("status") == 0 and info["percentDone"] < 1:
                     # Honor an explicit pause even if it arrived during the RPC.
                     self.guard()
                     raise FlowError(_t("Transmission остановил торрент. Данные сохранены; запустите вручную."))
+                stats = snapshot(info, stats)
                 if info["percentDone"] >= 1:
                     tr.pause(tid)
                     stop_deadline = time.monotonic() + 5
@@ -582,11 +588,13 @@ class Executor:
                         time.sleep(0.1)
                     if info["status"] != 0:
                         raise FlowError(_t("Transmission не подтвердил остановку. Файлы сохранены."))
+                    stats = snapshot(info, stats)
                 current = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
                 total = sum(f["length"] for f in current)
                 done = total if info["percentDone"] >= 1 else sum(f.get("bytesCompleted", 0) for f in current)
                 self.progress(
-                    info["percentDone"], info.get("rateDownload", 0), info.get("eta", 0), downloaded=done, total=total
+                    info["percentDone"], info.get("rateDownload", 0), info.get("eta", 0),
+                    downloaded=done, total=total, torrent_stats=stats,
                 )
                 if info["percentDone"] >= 1:
                     break
@@ -595,7 +603,7 @@ class Executor:
             meta = {
                 **self.db.get(self.job["id"])["meta"],
                 "torrent_downloaded_bytes": total_size,
-                "torrent_uploaded_bytes": info.get("uploadedEver", 0),
+                "torrent_uploaded_bytes": stats.get("uploaded"),
             }
             self.db.update(self.job["id"], meta=meta)
             if remote(self.job["dest"]):

@@ -191,7 +191,7 @@ class Database:
                     result[row["job_id"]].append(dict(row))
         return result
 
-    def update(self, jid, **values):
+    def update(self, jid, *, torrent_stats=None, **values):
         allowed = {
             "state",
             "progress",
@@ -212,14 +212,18 @@ class Database:
             "progress_at",
             "run_requested",
         }
-        if not values or not set(values) <= allowed:
+        if not values or not set(values) <= allowed or (torrent_stats is not None and "meta" in values):
             raise ValueError(_t("Недопустимое поле задания"))
+        updates = [k + "=?" for k in values]
+        params = [json.dumps(v) if k in ("meta", "options") else v for k, v in values.items()]
+        if torrent_stats is not None:
+            # Publish the same observation as the progress timestamp without
+            # overwriting other metadata that changed during the RPC.
+            updates.append("meta=json_set(meta,'$.torrent_stats',json(?))")
+            params.append(json.dumps(torrent_stats))
         with self.connect() as c:
             previous = c.execute("SELECT state FROM jobs WHERE id=?", (jid,)).fetchone()
-            c.execute(
-                "UPDATE jobs SET " + ",".join(k + "=?" for k in values) + " WHERE id=?",
-                [json.dumps(v) if k in ("meta", "options") else v for k, v in values.items()] + [jid],
-            )
+            c.execute("UPDATE jobs SET " + ",".join(updates) + " WHERE id=?", [*params, jid])
             if values.get("state") == "done":
                 c.execute("DELETE FROM job_parts WHERE job_id=?", (jid,))
             if "state" in values and (previous is None or previous[0] != values["state"]):

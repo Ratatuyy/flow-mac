@@ -99,11 +99,13 @@ The optional installer flag `--with-tools` adds missing command-line tools inclu
 
 ## Flow in the macOS menu bar
 
-During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. Hover over the line to see the local time and speed of the nearest measurement. **Add**, **Queue** and **Watch** open inside the menu.
+During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. Hover over the line for local time and speed. The ≈ symbol marks an estimate. **Add**, **Queue** and **Watch** open inside the menu.
 
 To start, click **Add**, choose the source, check the folder and start the transfer. You can check available file sizes first. Open the versions section to choose copies for the destination and the Mac separately. Flow keeps the original by default.
 
 Select a queue item to manage it or view details. Completed transfers are in History. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.
+
+In **History → Details**, use the arrows or swipe horizontally on the trackpad to browse one-minute intervals. On a longer chart, drag across a range to zoom in. **Reset zoom** restores the previous period. Torrent details show connected peers, seeds and traffic in both directions when recorded.
 
 Right-click the icon or use the gear in the summary to choose indicators. Select **Flow settings…** for general preferences. Drag rows or use the arrows to reorder them. Choose **Hide icon** to hide the panel while downloads continue. Restore it in **Settings → Background** or run `flow menubar on`.
 

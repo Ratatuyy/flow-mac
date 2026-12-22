@@ -30,6 +30,30 @@ def find(view, key):
     return next(field for field in view["fields"] if field["key"] == key)
 
 
+@pytest.mark.asyncio
+async def test_pipe_only_presents_a_fully_mounted_dialog():
+    """A partial Details frame used to shrink the native panel before it grew."""
+    from types import SimpleNamespace
+    from flow.menu_ui import serve
+
+    page = SimpleNamespace(is_mounted=False)
+    sent = []
+    app = SimpleNamespace(is_running=True, visible_panel=True, screen=page, screen_stack=[page],
+                          apply=lambda _: True, view=lambda: dict(complete=page.is_mounted),
+                          pick_event=threading.Event(), exit=lambda: None)
+    calls = iter([1, 2, None])
+
+    async def read():
+        seq = next(calls)
+        if seq == 2:
+            page.is_mounted = True
+        return json.dumps(dict(seq=seq)).encode() if seq else b""
+
+    await serve(app, SimpleNamespace(readline=read), sent.append)
+    assert sent == [dict(complete=True, seq=2)]
+    assert app.pick_event.is_set()
+
+
 def request(view, key, op="press", value=None):
     return dict(op=op, value=value, id=find(view, key)["id"], screen=view["screen"],
                 revision=view["revision"], choices=view["choices"])
@@ -134,6 +158,58 @@ async def test_menu_history_has_only_recorded_phases_and_prefers_download(app, t
             conn.execute("DELETE FROM transfer_samples WHERE job_id=? AND phase='uploading'", (job,))
         view = await act(app, pilot, "history-details")
         assert not any(f["key"] == "detail-phase" for f in view["fields"])
+
+
+async def test_history_graph_pages_gaps_and_zooms_real_readings(app, tmp_path):
+    db = Database()
+    job = db.add("http", "https://example.invalid/plot", "Plot", str(tmp_path), {})
+    db.update(job, state="downloading")
+    for at in (100, 108, 228, 232, 234):
+        db.update(job, progress_at=at, speed=at)
+    db.update(job, state="uploading")
+    db.update(job, progress_at=240, speed=900)
+    db.update(job, state="done", finished=250)
+
+    def graph():
+        return find(app.view(), "detail-graph")
+
+    def navigate(action, **values):
+        value = dict(source=graph()["viewport"]["source"], action=action, **values)
+        return app.apply(request(app.view(), "detail-graph", "history-graph", value))
+
+    async with app.run_test(size=(140, 45)) as pilot:
+        await tab(app, pilot, "history")
+        await act(app, pilot, "history-details")
+        assert navigate("zoom", start=227, end=233)
+        assert [point["at"] for point in graph()["samples"]] == [228, 232]
+        assert graph()["viewport"]["zoomed"] and graph()["span"] == 134
+        assert not navigate("zoom", start=150, end=230)
+        assert not navigate("zoom", start=232, end=229)
+        assert not navigate("zoom", start=False, end=231)
+        assert navigate("zoom", start=229, end=231)
+        assert graph()["kind"] == "note" and graph()["viewport"]["zoomed"]
+        assert navigate("reset")
+        assert graph()["viewport"]["start"] == 100 and not graph()["viewport"]["zoomed"]
+
+        await act(app, pilot, "detail-period", "choose", 0)
+        assert graph()["viewport"]["pages"] == graph()["viewport"]["page"] == 3
+        assert graph()["viewport"]["start"] == 174
+        assert not navigate("zoom", start=228, end=232)
+        assert navigate("older")
+        assert graph()["kind"] == "note" and graph()["viewport"]["page"] == 2
+        assert navigate("older")
+        assert [point["at"] for point in graph()["samples"]] == [100, 108]
+        assert navigate("older") and graph()["viewport"]["page"] == 1
+        assert navigate("newer") and graph()["viewport"]["page"] == 2
+        await act(app, pilot, "detail-phase", "choose", 1)
+        assert graph()["viewport"]["pages"] == graph()["viewport"]["page"] == 1
+        assert graph()["samples"][0]["value"] == 900
+        await act(app, pilot, "detail-phase", "choose", 0)
+        assert graph()["viewport"]["page"] == 3
+        await act(app, pilot, "detail-period", "choose", 3)
+        assert navigate("zoom", start=107, end=109)
+        await act(app, pilot, "detail-period", "choose", 0)
+        assert not graph()["viewport"]["zoomed"] and graph()["viewport"]["page"] == 3
 
 
 async def test_menu_local_file_to_history(app, tmp_path, monkeypatch):
@@ -446,7 +522,39 @@ def test_controller_private_stdio_quits_on_eof(tmp_path, monkeypatch, prepare):
     assert not db.jobs()
 
 
-async def test_menu_setup_steps_and_rejected_stale_step(app, monkeypatch):
+async def test_menu_theme_preview_discard_save_and_external_changes(app):
+    from flow.appearance import PALETTES
+    from flow.menubar import snapshot
+
+    db = Database()
+    async with app.run_test(size=(140, 45)) as pilot:
+        settings = await tab(app, pilot, "settings")
+        assert settings["theme"] == snapshot(db)["theme"]
+        assert settings["theme"]["followsSystem"]
+        for name, palette in PALETTES.items():
+            preview = await act(app, pilot, "palette-" + name)
+            assert preview["theme"] == dict(accentHex=palette.primary, foregroundHex=palette.foreground,
+                                            backgroundHex=palette.background, surfaceHex=palette.surface,
+                                            dark=palette.dark, followsSystem=name == "flow-dark")
+            assert find(preview, "palette-" + name)["on"]
+        assert snapshot(db)["theme"] == settings["theme"]  # preview does not save
+        save_config({"theme": "flow-iris"})
+        app.refresh_queue()
+        assert app.view()["theme"] == preview["theme"]  # do not replace the preview
+        restored = await act(app, pilot, "prefs-undo")
+        assert restored["theme"] == snapshot(db)["theme"] and find(restored, "palette-flow-iris")["on"]
+        await act(app, pilot, "palette-flow-fjord")
+        saved = await act(app, pilot, "save-settings")
+        assert config()["theme"] == "flow-fjord" and snapshot(db)["theme"] == saved["theme"]
+        save_config({"theme": "flow-light"})
+        app.save_settings()  # a concurrent save before refresh should not restore the old palette
+        assert config()["theme"] == "flow-light"
+        app.refresh_queue()
+        assert app.view()["theme"] == snapshot(db)["theme"] and find(app.view(), "palette-flow-light")["on"]
+
+
+@pytest.mark.parametrize("finish", [False, True])
+async def test_menu_setup_steps_and_rejected_stale_step(app, monkeypatch, finish):
     from flow import setup_view
     original = config()
     monkeypatch.setattr(setup_view, "check_tools", lambda: dict.fromkeys(["brew", *setup_view.PACKAGES], "ok"))
@@ -482,11 +590,19 @@ async def test_menu_setup_steps_and_rejected_stale_step(app, monkeypatch):
         assert app.apply(request(view, "setup-next"))
         view = await step(3)
         assert find(view, "setup-result")
-        assert app.apply(request(view, "setup-cancel"))
+        assert app.apply(request(view, "setup-next" if finish else "setup-cancel"))
         async with asyncio.timeout(4):
             while app.view()["modal"]:
                 await pilot.pause(.02)
-        assert Database().setting("setup_done") and config() == original
+        assert Database().setting("setup_done", False) is finish
+        assert config() == original
+        assert any(f["key"] == "setup-open" for f in app.view()["fields"]) is not finish
+        assert find(app.view(), "prefs-language")
+        assert find(await tab(app, pilot, "help"), "help-setup")
+    # An unrelated saved config would also suppress first run.
+    with Database().connect() as conn:
+        conn.execute("DELETE FROM settings WHERE key='config'")
+    assert not setup_view.first_run()
 
 
 async def test_drive_folder_spinner_order_and_source_identity(app, monkeypatch):

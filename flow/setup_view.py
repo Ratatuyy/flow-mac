@@ -26,7 +26,7 @@ from .i18n import translate as _t, SWITCH, OTHER_LANGUAGE, set_language
 
 def first_run():
     db = Database()
-    if db.setting("setup_done") or db.setting("config") is not None:
+    if db.setting("setup_done") or db.setting("setup_deferred") or db.setting("config") is not None:
         return False
     with db.connect() as conn:
         return not conn.execute("SELECT 1 FROM jobs LIMIT 1").fetchone()
@@ -471,7 +471,8 @@ class QuickSetup(ModalScreen):
 
     def action_skip(self):
         if not self.busy:
-            Database().set_setting("setup_done", True)
+            # Suppress automatic startup but keep the shortcut until Finish.
+            Database().set_setting("setup_deferred", True)
             self.dismiss(None)
 
     @on(Button.Pressed)

@@ -23,7 +23,7 @@ class FakeTransmission:
     def ensure(self):
         return {}
 
-    def info(self, tid):
+    def info(self, tid, *, with_peers=False):
         return {
             "hashString": tid,
             "name": "series",
@@ -136,6 +136,35 @@ def test_legacy_seed_policy_stops_after_download(transmission, tmp_path):
     assert transmission.calls.count("start") == 1
     assert not transmission.running
     assert transmission.calls.index("pause", transmission.calls.index("start")) < transmission.calls.index("torrent-remove")
+
+
+def test_worker_saves_only_live_readings_then_final_totals(transmission, tmp_path, monkeypatch):
+    db, jid = add(tmp_path, "keep")
+    info = transmission.info
+    seen = []
+
+    def observe(tid, *, with_peers=False):
+        result = info(tid)
+        if with_peers:
+            seen.append(db.get(jid))
+            if len(seen) == 1:
+                return dict(result, percentDone=.5, rateDownload=50, rateUpload=10, uploadedEver=2,
+                            peers=[dict(progress=1, rateToClient=50, address="192.0.2.1")])
+        if transmission.started and not transmission.running:
+            result.update(downloadedEver=3, uploadedEver=4)
+        return result
+
+    monkeypatch.setattr(transmission, "info", observe)
+    perform(db.claim())
+    assert len(seen) == 2
+    live = seen[-1]["meta"]["torrent_stats"]
+    assert live["at"] == seen[-1]["progress_at"] and live["up"] == 10
+    assert "192.0.2.1" not in str(seen[-1])
+    job = db.get(jid)
+    assert job["state"] == "done" and job["meta"]["torrent_uploaded_bytes"] == 4
+    stats = job["meta"]["torrent_stats"]
+    assert stats["peaks"]["seeds"] == 1 and stats["downloaded"] == 3
+    assert "sources" not in stats and "up" not in stats
 
 
 def test_drive_transfer_only_after_transmission_stops(transmission, monkeypatch):
@@ -261,8 +290,8 @@ def test_stopped_engine_is_not_restarted(transmission, tmp_path, monkeypatch, us
     jid = executor.job["id"]
     info = transmission.info
 
-    def paused_info(tid):
-        value = info(tid)
+    def paused_info(tid, *, with_peers=False):
+        value = info(tid, with_peers=with_peers)
         if transmission.started:
             value.update(status=0, percentDone=0)
             if user_pause:

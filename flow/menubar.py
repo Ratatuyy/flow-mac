@@ -15,6 +15,7 @@ import tempfile
 import time
 
 from . import i18n
+from .appearance import PALETTES
 from .config import HOME, DEFAULTS, config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
 from .i18n import translate as _t
@@ -96,7 +97,7 @@ def compile_menu():
     subprocess.run(["/usr/bin/xcode-select", "-p"], check=True, timeout=5, capture_output=True)
     with tempfile.TemporaryDirectory(dir=BINARY.parent) as folder:
         out = Path(folder) / BINARY.name
-        subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library",
+        subprocess.run(["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-O", "-parse-as-library",
                         "-target", platform.machine() + "-apple-macosx13.0",
                         str(Path(__file__).with_name("MenuBar.swift")),
                         str(Path(__file__).with_name("MenuWorkspace.swift")), "-o", str(out)],
@@ -186,6 +187,17 @@ def item(db, conn, job, now):
                 peak=peak, action=action_for(job), encoding=encoding.is_encoding(job))
 
 
+def menu_theme(name):
+    # Only known palette colors cross the pipe. Pine keeps the original
+    # native glass in both light and dark macOS appearances.
+    if not isinstance(name, str) or name not in PALETTES:
+        name = DEFAULTS["theme"]
+    palette = PALETTES[name]
+    return dict(accentHex=palette.primary, foregroundHex=palette.foreground,
+                backgroundHex=palette.background, surfaceHex=palette.surface,
+                dark=palette.dark, followsSystem=name == "flow-dark")
+
+
 def snapshot(db, now=None):
     now = time.time() if now is None else now
     with db.connect() as conn:
@@ -194,7 +206,8 @@ def snapshot(db, now=None):
         pending = ordered([db.decode(row) for row in rows])
         pending.sort(key=lambda j: 0 if j["state"] in ACTIVE else 2 if j["state"] == "paused" else 1)
         items = [item(db, conn, job, now) for job in pending[:LIMIT]]
-    return dict(en=i18n.LANGUAGE == "en", count=len(pending), items=items, problem=False)
+    return dict(en=i18n.LANGUAGE == "en", count=len(pending), items=items, problem=False,
+                theme=menu_theme(db.setting("config", {}).get("theme")))
 
 
 def open_terminal(queue):

@@ -39,24 +39,40 @@ def install_history(c):
     """)
 
 
-def history_window(c, jid, phase, seconds, columns, *, now=None, live=False):
+def history_window(c, jid, phase, seconds, columns, *, now=None, live=False, minute=0, zoom=None):
     columns = max(2, min(400, int(columns)))
-    bounds = c.execute('SELECT MIN(at),MAX(at),COUNT(*) FROM transfer_samples WHERE job_id=? AND phase=?',
-                       (jid, phase)).fetchone()
-    if not bounds[2]:
+    # Independent index lookups. Counting the entire phase for every minute
+    # would make browsing a long transfer as expensive as reading it all.
+    first, last = c.execute("""
+        SELECT (SELECT MIN(at) FROM transfer_samples WHERE job_id=?1 AND phase=?2),
+               (SELECT MAX(at) FROM transfer_samples WHERE job_id=?1 AND phase=?2)
+    """, (jid, phase)).fetchone()
+    if first is None:
         return None
     now = time.time() if now is None else now
-    first, last = bounds[:2]
     end = max(last, now) if live else last
     start = max(first, end - seconds) if seconds else first
+    # Page zero is the existing last-minute view. Keep empty minutes and gaps
+    # on the same clock, including a partial minute at the oldest edge.
+    minutes = max(1, math.ceil((last - first) / 60))
+    minute = min(minutes - 1, max(0, minute)) if seconds == 60 and not live else 0
+    zoomed = bool(zoom and seconds != 60 and not live and start <= zoom[0] < zoom[1] <= end)
+    if minute:
+        end = last - minute * 60
+        start = max(first, end - 60)
+    elif zoomed:
+        start, end = zoom
     # Keep the familiar one-minute growth; longer views fit available history
     # instead of reserving a mostly empty future hour to the right.
-    plot_end = max(end, start + (60 if seconds == 60 else 1))
+    if seconds == 60:
+        plot_end = end if minute else start + 60
+    else:
+        plot_end = end if end > start else start + 1
     step = (plot_end - start) / columns
     params = dict(jid=jid, phase=phase, start=start, end=end, step=step, columns=columns)
     rows = c.execute("""
         WITH points AS (
-            SELECT *, MIN(:columns-1,CAST((at-:start)/:step AS INTEGER)) AS x
+            SELECT at,speed,MIN(:columns-1,CAST((at-:start)/:step AS INTEGER)) AS x
             FROM transfer_samples WHERE job_id=:jid AND phase=:phase AND at BETWEEN :start AND :end
         ), buckets AS (
             SELECT x,MIN(speed) AS low,MAX(speed) AS high,SUM(speed) AS total,COUNT(*) AS count,
@@ -72,7 +88,7 @@ def history_window(c, jid, phase, seconds, columns, *, now=None, live=False):
     return dict(start=start, end=end, plot_end=plot_end, step=step, columns=columns, seconds=seconds,
                 buckets=buckets, count=count, peak=peak,
                 average=sum(r['total'] for r in buckets) / count if count else 0,
-                first=first, last=last, recorded=bounds[2])
+                first=first, last=last, minute=minute, minutes=minutes, zoomed=zoomed)
 
 
 def trend_rate(buckets, index):

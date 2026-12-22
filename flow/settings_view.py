@@ -244,7 +244,10 @@ class Preferences(Vertical):
                 hint = _t("Укажите не меньше 1,074 ГБ.") if key in SPACE else _t("Введите целое число в указанном диапазоне.")
                 self.error(label + ". " + hint, key)
                 return None
-        return {**result, "theme": self.preview_theme, "ui_layout": self.layout_name}
+        for key, value in (("theme", self.preview_theme), ("ui_layout", self.layout_name)):
+            if value != self.original[key]:
+                result[key] = value
+        return result
 
     def remember(self, **saved):
         # A wizard or a destination picker can also commit individual settings.

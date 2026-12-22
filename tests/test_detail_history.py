@@ -51,6 +51,26 @@ def test_windows_preserve_exact_peak_zero_and_real_hover_across_dense_columns(tm
     assert ceiling(9000.125) == 10000
 
 
+def test_history_zoom_requeries_hidden_readings_and_stays_inside_period(tmp_path):
+    db = Database()
+    jid = own(db, tmp_path)
+    db.update(jid, state="downloading")
+    for at, speed in [(100, 10), (905, 80), (905.25, 30), (905.5, 20), (1000, 40)]:
+        sample(db, jid, at, speed)
+    with db.connect() as conn:
+        def window(**kwargs):
+            return history_window(conn, jid, "downloading", 600, 10, **kwargs)
+        full = window()
+        assert full["start"] == 400 and full["peak"] == 80
+        assert full["buckets"][0]["count"] == 3
+        selected = window(zoom=(905.1, 905.45))
+        assert selected["zoomed"] and selected["count"] == 1
+        assert selected["peak"] == selected["average"] == 30
+        assert selected["plot_end"] == 905.45
+        assert window(zoom=(100, 906)) == full
+        assert window(zoom=(905.1, 905.45), live=True, now=1000) == full
+
+
 def test_short_window_grows_from_left_and_phase_changes_pauses_are_not_faked(tmp_path):
     db = Database();jid = own(db, tmp_path);db.update(jid, state='downloading')
     sample(db, jid, 100, 10)
