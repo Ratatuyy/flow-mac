@@ -23,7 +23,9 @@ from textual.widgets import (
 
 from . import dialogs, encoding_status, i18n
 from .config import pretty_bytes
+from .db import Database
 from .help_view import HelpView
+from .history import history_window
 from .history_view import HistoryGraph, clock
 from .menubar import time_text
 from .playback_view import PlaybackGraph
@@ -46,22 +48,24 @@ def text(widget):
 
 
 def chart(widget):
-    encoding = False
-    wall_offset = 0
     if isinstance(widget, HistoryGraph):
         window = widget.window
         if not window or not window["count"]:
             return {"kind": "note", "text": words(widget.render())}
-        start, end = window["start"], window["plot_end"]
-        points = sorted({(b[f"{k}_at"], b[k]) for b in window["buckets"] for k in ("low", "high")})
-        encoding = widget.phase == "encoding"
-    else:
-        # Playback telemetry uses monotonic time, unlike SQLite history.
-        wall_offset = time.time() - time.monotonic()
-        points = widget.points[-120:]
-        if not points:
-            return {}
-        start, end = points[0][0], points[-1][0]
+        return recorded_chart(window, widget.phase)
+    # Playback telemetry uses monotonic time, unlike SQLite history.
+    points = widget.points[-120:]
+    if not points:
+        return {}
+    return chart_data(points, points[0][0], points[-1][0], wall_offset=time.time() - time.monotonic())
+
+
+def recorded_chart(window, phase):
+    points = sorted({(b[f"{k}_at"], b[k]) for b in window["buckets"] for k in ("low", "high")})
+    return chart_data(points, window["start"], window["plot_end"], encoding=phase == "encoding")
+
+
+def chart_data(points, start, end, *, encoding=False, wall_offset=0):
     # The compact chart has a 60-unit viewport. Keep the real timestamp and
     # measured rate on each point, even for windows spanning several days.
     samples = [dict(age=60 * (1 - (at-start) / max(end-start, .001)), value=speed,
@@ -74,6 +78,29 @@ def chart(widget):
 def quantity(label):
     value = label.replace(".0 ", " ")
     return value if i18n.LANGUAGE == "en" else value.replace(".", ",")
+
+
+def queue_chart(jid, period):
+    """Read only the selected job's current phase. Freeze the axis when paused."""
+    db = Database()
+    job = db.get(jid)
+    if not job:
+        return {}
+    phase = "encoding" if encoding_status.is_encoding(job) else job["state"]
+    live = phase in {"downloading", "uploading", "processing", "encoding"}
+    with db.connect() as conn:
+        if not live:
+            # An encoder tick can also record a generic processing sample.
+            last = conn.execute("SELECT phase FROM transfer_samples WHERE job_id=? "
+                                "ORDER BY at DESC, phase='encoding' DESC LIMIT 1", (jid,)).fetchone()
+            phase = last[0] if last else ""
+        window = history_window(conn, jid, phase, period or None, 145, live=live) if phase else None
+    if not window or not window["count"]:
+        return dict(period=period, style=phase, samples=[])
+    data = recorded_chart(window, phase)
+    for sample in data["samples"]:
+        sample["rate"] = quantity(sample["rate"])
+    return dict(period=period, style=phase, samples=data["samples"], text=quantity(data["text"]))
 
 
 def queue_summary(t):
@@ -146,6 +173,8 @@ class Workspace(FlowApp):
         self.warning = False
         self.expiry = 0
         self.visible_panel = True
+        self.queue_plot = None
+        self.plot_key = None
         self.picker = None
         self.pick_event = threading.Event()
         self.pick_lock = threading.Lock()
@@ -202,6 +231,18 @@ class Workspace(FlowApp):
             active = widget.index if isinstance(widget, ListView) else widget.cursor_row
             opts = [k for k, _ in content]
             data = dict(kind="table", rows=[cells for _, cells in content], index=active)
+            if name == "jobs" and self.queue_plot:
+                jid, period = self.queue_plot
+                if not (0 <= active < len(opts)) or opts[active] != jid:
+                    self.queue_plot = None
+                else:
+                    # A view is also built on every input event. Read history
+                    # at most once per refresh, never on hover or while folded.
+                    key = (jid, period, int(time.monotonic()))
+                    if self.plot_key != key:
+                        self.plot_data = queue_chart(jid, period)
+                        self.plot_key = key
+                    data.update(self.plot_data)
         elif isinstance(widget, (HistoryGraph, PlaybackGraph)):
             data = chart(widget)
             if not data:
@@ -322,7 +363,14 @@ class Workspace(FlowApp):
         if widget.is_disabled or not widget.is_attached:
             return False
         value = request.get("value")
-        if op == "edit" and isinstance(value, str):
+        if op == "queue-plot":
+            if (widget.id != "jobs" or request.get("revision") != current["revision"]
+                    or not options or not 0 <= widget.cursor_row < len(options)
+                    or type(value) is not int or value not in (-1, 60, 600, 3600, 0)):
+                return False
+            self.queue_plot = None if value == -1 else (options[widget.cursor_row], value)
+            self.plot_key = None
+        elif op == "edit" and isinstance(value, str):
             if isinstance(widget, TextArea):
                 widget.text = value
             elif isinstance(widget, Input):

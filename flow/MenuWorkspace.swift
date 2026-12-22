@@ -19,6 +19,7 @@ struct Field: Decodable, Identifiable {
     let rows: [[String]]?
     let progress: Double?
     let summary: QueueSummary?
+    let period: Int?
     let samples: [Sample]?
     var label: String { text ?? "" }
 }
@@ -330,6 +331,7 @@ private struct FormBody: View {
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var pointer = ""
+    @State private var showTotals = false
     @Environment(\.colorScheme) private var scheme
     var secondaryInk: Color { Color.primary.opacity(scheme == .dark ? 0.80 : 0.76) }
     func tr(_ ru: String, _ en: String) -> String { model.tr(ru, en) }
@@ -388,6 +390,12 @@ private struct FormBody: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }.padding(.vertical, 6).padding(.trailing, 3)
+                }.onChange(of: page.field("jobs")?.period != nil) { shown in
+                    if shown {
+                        withAnimation(reduced ? nil : .easeInOut(duration: 0.21)) {
+                            reader.scrollTo("queue-chart", anchor: .bottom)
+                        }
+                    }
                 }.onChange(of: page.field("selection")?.on) { opened in
                     if opened == true, let id = page.field("selection")?.id {
                         withAnimation(reduced ? nil : .easeOut(duration: 0.22)) { reader.scrollTo(id, anchor: .top) }
@@ -400,10 +408,12 @@ private struct FormBody: View {
             }
             if let totals = page.field("queue-totals")?.summary {
                 Divider().padding(.top, 5)
-                summary(totals).padding(.top, 10).padding(.bottom, 4)
+                summary(totals).padding(.top, 5).padding(.bottom, 7)
             }
             if !footer.isEmpty {
-                Divider().padding(.top, 6).padding(.bottom, 11)
+                if page.field("queue-totals") == nil {
+                    Divider().padding(.top, 6).padding(.bottom, 11)
+                }
                 HStack(spacing: 7) {
                     ForEach(footer) { f in
                         if f.id == footer.last?.id && footer.count > 1 { Spacer(minLength: 0) }
@@ -414,40 +424,44 @@ private struct FormBody: View {
         }
     }
     func summary(_ totals: QueueSummary) -> some View {
-        HStack(spacing: 13) {
-            VStack(spacing: 5) {
-                ZStack {
-                    Circle().stroke(.primary.opacity(0.12), lineWidth: 3)
-                    if let fraction = totals.fraction {
-                        Circle().trim(from: 0, to: min(1, max(0, fraction)))
-                            .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .animation(reduced ? nil : .easeOut(duration: 0.23), value: fraction)
-                        Text("\(Int(fraction * 100))%").font(.system(size: 12, weight: .medium))
-                    } else {
-                        Image(systemName: "ellipsis").foregroundStyle(secondaryInk)
-                    }
-                }.frame(width: 42, height: 42)
-                HStack(spacing: 3) {
-                    Image(systemName: "checkmark").font(.system(size: 9, weight: .medium))
-                    Text("\(totals.ready) " + tr("из", "of") + " \(totals.count)")
-                }.font(.system(size: 11)).foregroundStyle(secondaryInk)
-            }.frame(width: 57).accessibilityElement(children: .combine)
-                .accessibilityLabel(tr("Готово", "Completed") + " \(totals.ready) " + tr("из", "of") + " \(totals.count)")
-                .accessibilityValue(totals.fraction.map { "\(Int($0 * 100))%" } ?? tr("Размер уточняется", "Size pending"))
-            VStack(spacing: 7) {
-                HStack(spacing: 5) {
-                    Text(totals.target).foregroundStyle(secondaryInk).help(totals.target)
+        let percent = totals.fraction.map { "\(Int($0 * 100 + 1e-8))%" } ?? "…"
+        let count = "\(totals.ready) " + tr("из", "of") + " \(totals.count)"
+        let remaining = totals.scope + " " + totals.eta
+        return VStack(spacing: 6) {
+            Button {
+                withAnimation(reduced ? nil : .easeInOut(duration: 0.19)) { showTotals.toggle() }
+            } label: {
+                HStack(spacing: 7) {
+                    Text(tr("Итого", "Total")).foregroundStyle(secondaryInk)
+                    Text(percent).foregroundStyle(tint).fontWeight(.medium)
+                    Text(totals.amount)
                     Spacer(minLength: 0)
-                    Text(totals.amount).layoutPriority(1)
-                }.font(.system(size: 12.5))
-                HStack(spacing: 4) {
+                    if !showTotals && totals.eta != "—" {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock").font(.system(size: 11))
+                            Text(totals.eta)
+                        }.foregroundStyle(secondaryInk).help(remaining)
+                    }
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
+                        .rotationEffect(.degrees(showTotals ? 180 : 0)).foregroundStyle(secondaryInk)
+                }.frame(minHeight: 24).contentShape(Rectangle())
+            }.buttonStyle(Press())
+                .accessibilityLabel(tr("Итоги очереди", "Queue totals"))
+                .accessibilityValue([percent, totals.target, totals.amount, count, remaining].joined(separator: ", "))
+                .help(showTotals ? tr("Свернуть итоги", "Collapse totals") : tr("Все показатели очереди", "Show all totals"))
+            if showTotals {
+                HStack(spacing: 10) {
+                    Text(totals.target).help(totals.target)
+                    Spacer(minLength: 0)
+                    Text(tr("Готово ", "Completed ") + count)
+                }
+                HStack(spacing: 5) {
                     metric(tr("Средняя", "Average"), totals.rate, .leading)
                     metric(tr("Прошло", "Elapsed"), totals.elapsed, .center)
                     metric(totals.scope, totals.eta, .trailing)
-                }
+                }.padding(.bottom, 3)
             }
-        }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.78)
+        }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
     }
 
     func metric(_ label: String, _ value: String, _ alignment: HorizontalAlignment) -> some View {
@@ -641,17 +655,92 @@ private struct FormBody: View {
             ForEach(items.indices, id: \.self) { i in
                 let key = field.id + "." + String(i)
                 let active = ["jobs", "history-table"].contains(field.key) && field.index == i
-                Button { hub.send("choose", id: field.id, value: i, from: page) } label: {
-                    record(field.key, items[i]).padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        .background(Color.primary.opacity(active ? 0.12 : pointer == key ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 10))
-                }.buttonStyle(Press()).onHover { pointer = $0 ? key : "" }
-                    .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
+                let selectedJob = field.key == "jobs" && active && items[i].count >= 7
+                VStack(spacing: 0) {
+                    Button { hub.send("choose", id: field.id, value: i, from: page) } label: {
+                        record(field.key, items[i], selectedJob: selectedJob).padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(Press())
+                    if selectedJob {
+                        queuePlot(field, items[i]).padding(.horizontal, 8).padding(.bottom, 7)
+                    }
+                }
+                .background(Color.primary.opacity(active ? 0.105 : pointer == key ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 10))
+                .onHover { pointer = $0 ? key : "" }
+                .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
             }
         }
     }
 
-    @ViewBuilder func record(_ key: String, _ row: [String]) -> some View {
+    func queuePlot(_ field: Field, _ row: [String]) -> some View {
+        let expanded = field.period != nil
+        let caption = tr("График скорости", "Speed chart")
+        return VStack(spacing: 7) {
+            HStack(spacing: 6) {
+                Button {
+                    hub.send("queue-plot", id: field.id, value: expanded ? -1 : 60, from: page)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chart.xyaxis.line")
+                        Text(tr("График", "Chart"))
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                    }.foregroundStyle(tint).frame(minHeight: 21).contentShape(Rectangle())
+                }.buttonStyle(Press()).accessibilityLabel(caption)
+                    .accessibilityValue(expanded ? tr("Открыт", "Expanded") : tr("Свёрнут", "Collapsed"))
+                Spacer(minLength: 0)
+                if row[4] != "—" { Text(row[4]) }
+                if row[5] != "—" {
+                    Image(systemName: "clock").foregroundStyle(secondaryInk).padding(.leading, 4)
+                    Text(row[5]).help(tr("Осталось ", "Left ") + row[5])
+                }
+            }.font(.system(size: 11.5)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+            if let period = field.period {
+                VStack(spacing: 8) {
+                    if let samples = field.samples, !samples.isEmpty {
+                        let item = Item(id: field.id, title: "", stage: "", state: "", amount: "", rate: "", eta: "",
+                                        action: "", fraction: nil, graph: samples, peak: field.label)
+                        SpeedGraph(model: model, job: item, tint: tint, range: phaseName(field.style), height: 82)
+                            .id(String(period) + (field.style ?? ""))
+                    } else {
+                        Text(tr("Пока нет замеров за этот период", "No readings for this period yet"))
+                            .font(.system(size: 12)).foregroundStyle(secondaryInk).frame(height: 46)
+                    }
+                    HStack(spacing: 2) {
+                        ForEach([60, 600, 3600, 0], id: \.self) { seconds in
+                            Button {
+                                if period != seconds { hub.send("queue-plot", id: field.id, value: seconds, from: page) }
+                            } label: {
+                                Text(periodLabel(seconds)).font(.system(size: 11.5))
+                                    .frame(maxWidth: .infinity, minHeight: 23).contentShape(Capsule())
+                                    .background(Color.primary.opacity(period == seconds ? 0.14 : 0), in: Capsule())
+                            }.buttonStyle(Press()).accessibilityAddTraits(period == seconds ? .isSelected : [])
+                        }
+                    }.padding(2).background(.primary.opacity(0.05), in: Capsule())
+                }.padding(.bottom, 2).id("queue-chart").transition(.opacity)
+            }
+        }.animation(reduced ? nil : .easeInOut(duration: 0.2), value: field.period)
+    }
+
+    func phaseName(_ phase: String?) -> String {
+        switch phase {
+        case "uploading": return tr("Отправка", "Upload")
+        case "processing": return tr("Обработка", "Processing")
+        case "encoding": return tr("Сжатие", "Encoding")
+        default: return tr("Скачивание", "Download")
+        }
+    }
+
+    func periodLabel(_ seconds: Int) -> String {
+        switch seconds {
+        case 60: return tr("1 мин", "1 min")
+        case 600: return tr("10 мин", "10 min")
+        case 3600: return tr("1 час", "1 hour")
+        default: return tr("Всё время", "All time")
+        }
+    }
+
+    @ViewBuilder func record(_ key: String, _ row: [String], selectedJob: Bool) -> some View {
         if key == "jobs", row.count >= 7 {
             let percent = row[2].replacingOccurrences(of: ",", with: ".")
             let value = Double(percent.filter { $0.isNumber || $0 == "." }) ?? 0
@@ -667,7 +756,7 @@ private struct FormBody: View {
                     Spacer()
                     Text(row[3])
                 }.font(.system(size: 11.5)).foregroundStyle(secondaryInk)
-                if row[4] != "—" || row[5] != "—" {
+                if !selectedJob && (row[4] != "—" || row[5] != "—") {
                     HStack {
                         Text(row[4])
                         Spacer()

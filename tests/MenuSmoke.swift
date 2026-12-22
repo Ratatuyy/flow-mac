@@ -123,12 +123,14 @@ import SwiftUI
         model.hub.page = fixture("")
         await verifyTransition(growing: true)
         precondition(app.panel.frame.height == fullHeight)
-        // A live total, including an unknown size, cannot resize the window.
-        for fraction in ["0.28", "null", "0.91"] {
+        // Totals, an unknown size and the inline chart must all fit the same window.
+        for (fraction, period) in [("0.28", "null"), ("null", "60"), ("0.91", "0")] {
             let raw = """
             {"seq":1,"page":"queue","modal":"","screen":"Q","revision":"1",
              "choices":"1","notice":"","warning":false,"fields":[
-              {"id":"1","key":"jobs","kind":"table","depth":0,"disabled":false,
+              {"id":"1","key":"jobs","kind":"table","depth":0,"disabled":false,"index":0,
+               "period":\(period),"style":"downloading","text":"1 MB/s",
+               "samples":[{"age":20,"value":1000000,"clock":"12:00:00","rate":"1 MB/s"}],
                "rows":[["Movie","Downloading","0,5%","1 MB / 200 MB","1 MB/s","—","1s"]]},
               {"id":"2","key":"queue-totals","kind":"total","depth":0,"disabled":false,
                "summary":{"fraction":\(fraction),"ready":1,"count":2,"target":"Google Drive",
@@ -136,6 +138,7 @@ import SwiftUI
             """
             model.hub.route = "queue"
             model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+            precondition(model.hub.page?.field("jobs")?.period == Int(period))
             await verifyTransition(growing: true)
             precondition(app.panel.frame.height == fullHeight)
         }

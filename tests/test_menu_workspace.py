@@ -4,13 +4,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
 from flow import dialogs
 from flow.config import config, save_config
 from flow.db import Database
-from flow.menu_ui import Workspace, queue_summary
+from flow.menu_ui import Workspace, queue_chart, queue_summary
 from flow.ui_torrent import TorrentPicker
 from flow.watch_view import WatchBrowser
 from flow.worker import perform
@@ -129,6 +130,66 @@ def test_menu_partial_sizes_and_current_stage_eta(monkeypatch):
                               unknown=0, total=10_000_000_000, approximate=True, fraction=.25))
     assert info["rate"] == "1 MB/s" and info["amount"] == "2.5 GB / ≈ 10 GB"
     assert info["scope"] == "Encoding" and info["eta"] == "≈ 1 h 5 min"
+
+
+async def test_queue_plot_is_lazy_and_bound_to_selected_job(app, tmp_path, monkeypatch):
+    db = Database()
+    one, two = [db.add("http", "https://example.invalid/" + name, name, str(tmp_path), {})
+                for name in ("one", "two")]
+    db.update(one, state="downloading", bytes_total=1000)
+    now = time.time()
+    for seconds, speed in [(3800, 800), (900, 300), (180, 200), (10, 100), (5, 70)]:
+        db.update(one, progress_at=now - seconds, speed=speed)
+    reads = []
+
+    def read(jid, period):
+        reads.append((jid, period))
+        return queue_chart(jid, period)
+
+    monkeypatch.setattr("flow.menu_ui.queue_chart", read)
+    async with app.run_test(size=(140, 45)) as pilot:
+        view = await tab(app, pilot, "queue")
+        assert not reads and "samples" not in find(view, "jobs")
+        for period, peak in [(60, 100), (600, 200), (3600, 300), (0, 800)]:
+            view = await act(app, pilot, "jobs", "queue-plot", period)
+            table = find(view, "jobs")
+            assert reads[-1] == (one, period)
+            assert table["period"] == period
+            assert max(s["value"] for s in table["samples"]) == peak
+            assert table["style"] == "downloading"
+        for value in (False, -25, 9, "60"):
+            assert not app.apply(request(view, "jobs", "queue-plot", value))
+        old = request(view, "jobs", "queue-plot", 60)
+        view = await act(app, pilot, "jobs", "choose", 1)
+        assert "samples" not in find(view, "jobs")
+        assert not app.apply(old)
+        view = await act(app, pilot, "jobs", "queue-plot", 60)
+        assert find(view, "jobs")["samples"] == []
+        view = await act(app, pilot, "jobs", "queue-plot", -1)
+        assert "period" not in find(view, "jobs")
+        assert db.get(two)["state"] == "queued"
+
+
+def test_queue_plot_separates_transfer_phases_and_freezes_on_pause(tmp_path):
+    db = Database()
+    jid = db.add("http", "https://example.invalid/one", "one", str(tmp_path), {})
+    now = time.time()
+    db.update(jid, state="downloading")
+    db.update(jid, speed=800, progress_at=now - 220)
+    db.update(jid, state="uploading")
+    assert queue_chart(jid, 60)["samples"] == []
+    db.update(jid, speed=200, progress_at=now - 180)
+    assert queue_chart(jid, 60)["samples"] == []
+    db.update(jid, state="paused")
+    chart = queue_chart(jid, 60)
+    assert chart["style"] == "uploading"
+    assert [s["value"] for s in chart["samples"]] == [200]
+    assert chart["samples"][0]["clock"] == time.strftime("%H:%M:%S", time.localtime(now - 180))
+    with db.connect() as conn:
+        for phase in ("processing", "encoding"):
+            conn.execute("INSERT INTO transfer_samples(job_id,phase,at,speed,bytes_done,bytes_total,progress) "
+                         "VALUES(?,?,?,?,0,0,0)", (jid, phase, now, 1.5))
+    assert queue_chart(jid, 60)["style"] == "encoding"
 
 
 async def test_menu_stale_or_hidden_controls_and_confirmation(app, tmp_path):
