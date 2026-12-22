@@ -226,12 +226,160 @@ private struct MenuTab: Identifiable {
     }
 }
 
+// A wheel event over the floating selector belongs to the list underneath.
+final class ScrollTarget: ObservableObject {
+    weak var view: NSScrollView?
+}
+
+private struct ScrollAttachment: NSViewRepresentable {
+    let target: ScrollTarget
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async { [weak view] in
+            if let scroll = view?.enclosingScrollView { target.view = scroll }
+        }
+    }
+}
+
+// AppKit keeps delivering the drag to its starting view, even outside the
+// capsule. Only mouse-up commits a tab, so crossing a tab never opens it.
+private struct SegmentTracking: NSViewRepresentable {
+    let count: Int
+    let target: ScrollTarget?
+    let track: (CGFloat?) -> Void
+    let select: (Int) -> Void
+
+    final class Surface: NSView {
+        var tracking: SegmentTracking?
+        private var start: (x: CGFloat, index: CGFloat)?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func scrollWheel(with event: NSEvent) {
+            guard let list = tracking?.target?.view, list.window === window,
+                  let doc = list.documentView else { super.scrollWheel(with: event); return }
+            // A HostingScrollView can ignore a wheel event outside its hit
+            // area. Apply the system's deltas (including momentum) only once.
+            let clip = list.contentView
+            var bounds = clip.bounds
+            let unit: CGFloat = event.hasPreciseScrollingDeltas ? 1 : list.verticalLineScroll
+            bounds.origin.y -= event.scrollingDeltaY * unit * (doc.isFlipped ? 1 : -1)
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            list.reflectScrolledClipView(clip)
+        }
+
+        private func index(_ event: NSEvent) -> CGFloat {
+            let count = max(1, tracking?.count ?? 1)
+            let x = convert(event.locationInWindow, from: nil).x
+            let width = max(1, (bounds.width - 6) / CGFloat(count))
+            let value = start.map { $0.index + (x - $0.x) / width } ?? floor((x - 3) / width)
+            return min(CGFloat(count - 1), max(0, value))
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            start = nil
+            let value = index(event)
+            start = (convert(event.locationInWindow, from: nil).x, value)
+            tracking?.track(value)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            if start != nil { tracking?.track(index(event)) }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard start != nil else { return }
+            let end = Int(index(event).rounded())
+            start = nil
+            tracking?.track(nil)
+            if bounds.insetBy(dx: -36, dy: -28).contains(convert(event.locationInWindow, from: nil)) {
+                tracking?.select(end)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Surface {
+        let v = Surface()
+        v.setAccessibilityElement(false)
+        return v
+    }
+    func updateNSView(_ view: Surface, context: Context) { view.tracking = self }
+}
+
+struct FlowSegments: View {
+    let labels: [String]
+    let selected: Int?
+    var target: ScrollTarget? = nil
+    var compact = false
+    let select: (Int) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var scheme
+    @State private var held: CGFloat?
+    @State private var pending: Int?
+    @State private var hovering: Int?
+    private var motion: Animation? { reduced ? nil : .spring(response: 0.26, dampingFraction: 0.91) }
+
+    // Keep the thumb at its destination while the controller acknowledges
+    // the new period. Don't snap back for a frame after releasing a drag.
+    private func choose(_ i: Int) {
+        pending = i
+        select(i)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+            if pending == i { pending = nil }
+        }
+    }
+
+    func label(_ i: Int) -> some View {
+        Text(labels[i]).font(.system(size: compact ? 11.5 : 12))
+            .lineLimit(1).minimumScaleFactor(0.84)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Capsule())
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, (geo.size.width - 6) / CGFloat(labels.count))
+            let offset = held ?? CGFloat(pending ?? selected ?? 0)
+            let thumb = Capsule().frame(width: w)
+                .scaleEffect(held != nil && !reduced ? CGSize(width: 1.035, height: 1.075) : CGSize(width: 1, height: 1))
+                .offset(x: w * offset)
+                .opacity(held != nil || pending != nil || selected != nil ? 1 : 0)
+            ZStack(alignment: .leading) {
+                thumb.foregroundStyle(Color.primary.opacity(scheme == .dark ? 0.16 : 0.09))
+                HStack(spacing: 0) {
+                    ForEach(labels.indices, id: \.self) { i in
+                        Button { choose(i) } label: { label(i) }
+                            .buttonStyle(Press()).foregroundStyle(.primary.opacity(0.8))
+                            .background(Color.primary.opacity(hovering == i && selected != i && held == nil ? 0.06 : 0), in: Capsule())
+                            .accessibilityAddTraits(selected == i ? .isSelected : [])
+                    }
+                }
+                // Only the text inside the moving capsule gets the stronger ink.
+                HStack(spacing: 0) {
+                    ForEach(labels.indices, id: \.self) { i in label(i) }
+                }.foregroundStyle(.primary).mask(alignment: .leading) { thumb }
+                    .accessibilityHidden(true).allowsHitTesting(false)
+            }.padding(3)
+                .animation(held == nil ? motion : nil, value: offset)
+                .animation(motion, value: held != nil)
+                .overlay {
+                    SegmentTracking(count: labels.count, target: target, track: { held = $0 }, select: choose)
+                }
+                .onContinuousHover { event in
+                    if case let .active(point) = event {
+                        hovering = Int(max(0, point.x - 3) / w)
+                    } else { hovering = nil }
+                }
+        }.frame(height: compact ? 28 : 32)
+            .background(Color.primary.opacity(0.065), in: Capsule())
+            .onChange(of: selected) { _ in pending = nil }
+            .onDisappear { held = nil; pending = nil }
+    }
+}
+
 struct WorkspaceView: View {
     @ObservedObject var model: Model
     @ObservedObject var hub: Workspace
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var hovered = ""
+    @StateObject private var scrollTarget = ScrollTarget()
     var transition: Animation? { reduced ? nil : .easeInOut(duration: 0.17) }
     func tr(_ ru: String, _ en: String) -> String { model.tr(ru, en) }
     private var tabs: [MenuTab] {
@@ -282,20 +430,6 @@ struct WorkspaceView: View {
                     }
                 }
             }.padding(.bottom, 11)
-            if !modal {
-                HStack(spacing: 1) {
-                    ForEach(tabs.prefix(4)) { tab in
-                        let selected = hub.route == tab.id
-                        Button { hub.show(tab.id) } label: {
-                            Text(tab.name).font(.system(size: 12, weight: selected ? .medium : .regular))
-                                .lineLimit(1).minimumScaleFactor(0.88)
-                                .frame(maxWidth: .infinity, minHeight: 26).contentShape(Capsule())
-                                .background(Color.primary.opacity(selected ? 0.14 : hovered == tab.id ? 0.065 : 0), in: Capsule())
-                        }.buttonStyle(Press()).onHover { hovered = $0 ? tab.id : "" }
-                    }
-                }.padding(3).background(.primary.opacity(0.05), in: Capsule())
-                    .animation(transition, value: hub.route).padding(.bottom, 10)
-            }
             if hub.failed {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(tr("Не удалось открыть раздел. Проверьте очередь перед повторным запуском загрузки.",
@@ -304,15 +438,17 @@ struct WorkspaceView: View {
                     Button(tr("Открыть терминал", "Open Terminal")) { model.send(hub.route == "queue" ? "queue" : "add") }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let page = hub.page {
-                if !page.notice.isEmpty {
-                    Text(page.notice).font(.system(size: 12)).foregroundStyle(page.warning ? .orange : tint)
-                        .lineLimit(4).help(page.notice).padding(.vertical, 6)
+                ZStack(alignment: .top) {
+                    FormBody(hub: hub, model: model, page: page, tint: tint, scrollTarget: scrollTarget)
+                        .id(page.screen).allowsHitTesting(page.page == hub.route).transition(.opacity)
+                    if !modal {
+                        let pages = Array(tabs.prefix(4))
+                        FlowSegments(labels: pages.map(\.name), selected: pages.firstIndex { $0.id == hub.route },
+                                     target: scrollTarget) { index in
+                            if pages[index].id != hub.route { hub.show(pages[index].id) }
+                        }
+                    }
                 }
-                // Keep the previous form on screen during the local round trip.
-                // It must not accept an action meant for the next tab.
-                FormBody(hub: hub, model: model, page: page, tint: tint).id(page.screen)
-                    .allowsHitTesting(page.page == hub.route)
-                    .transition(.opacity)
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -329,6 +465,8 @@ private struct FormBody: View {
     @ObservedObject var model: Model
     let page: WorkspacePage
     let tint: Color
+    let scrollTarget: ScrollTarget
+    var underTabs: Bool { page.modal.isEmpty }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var pointer = ""
     @State private var showTotals = false
@@ -389,8 +527,24 @@ private struct FormBody: View {
                                 .padding(.leading, field.depth > 0 ? 7 : 0)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                    }.padding(.vertical, 6).padding(.trailing, 3)
-                }.onChange(of: page.field("jobs")?.period != nil) { shown in
+                    }.padding(.top, underTabs ? 48 : 6).padding(.bottom, 12).padding(.trailing, 3)
+                        .background(ScrollAttachment(target: scrollTarget).allowsHitTesting(false))
+                        .id("form-start")
+                }
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black.opacity(0.09), location: 0.56),
+                            .init(color: .black.opacity(0.24), location: 0.71),
+                            .init(color: .black, location: 1)
+                        ], startPoint: .top, endPoint: .bottom).frame(height: underTabs ? 45 : 6)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 11)
+                    }
+                }
+                .onChange(of: page.page) { _ in reader.scrollTo("form-start", anchor: .top) }
+                .onChange(of: page.field("jobs")?.period != nil) { shown in
                     if shown {
                         withAnimation(reduced ? nil : .easeInOut(duration: 0.21)) {
                             reader.scrollTo("queue-chart", anchor: .bottom)
@@ -398,9 +552,14 @@ private struct FormBody: View {
                     }
                 }.onChange(of: page.field("selection")?.on) { opened in
                     if opened == true, let id = page.field("selection")?.id {
-                        withAnimation(reduced ? nil : .easeOut(duration: 0.22)) { reader.scrollTo(id, anchor: .top) }
+                        withAnimation(reduced ? nil : .easeOut(duration: 0.22)) { reader.scrollTo(id, anchor: .center) }
                     }
                 }
+            }
+            if !page.notice.isEmpty {
+                Text(page.notice).font(.system(size: 12)).foregroundStyle(page.warning ? .orange : tint)
+                    .lineLimit(4).help(page.notice).padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let status = page.field("analysis-status") {
                 Text(status.label).font(.system(size: 12)).foregroundStyle(tint).lineLimit(3)
@@ -513,8 +672,9 @@ private struct FormBody: View {
                 Text(name).font(.system(size: 11.5))
             }.frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
                 .foregroundStyle(selected ? tint : .primary)
-                .background(tint.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 11))
+                .background(tint.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
         }.buttonStyle(Press()).disabled(field.disabled).accessibilityAddTraits(selected ? .isSelected : [])
+            .animation(reduced ? nil : .easeInOut(duration: 0.16), value: selected)
     }
 
     var placeholders: [String: String] {
@@ -537,10 +697,12 @@ private struct FormBody: View {
                 HStack(spacing: 8) {
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
                         .rotationEffect(.degrees(f.on == true ? 90 : 0))
-                        .animation(reduced ? nil : .easeInOut(duration: 0.15), value: f.on)
+                        .frame(width: 19, height: 19)
+                        .background(.primary.opacity(f.on == true ? 0.1 : 0.06), in: Circle())
+                        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: f.on)
                     Text(f.label).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
-                }.frame(minHeight: 21).contentShape(Rectangle())
+                }.frame(minHeight: 25).contentShape(Capsule())
             }.buttonStyle(Press()).foregroundStyle(f.on == true ? tint : .primary)
         case "select":
             let options = f.options ?? []
@@ -553,9 +715,14 @@ private struct FormBody: View {
                     }
                 }
             } label: {
-                Text(options.indices.contains(index) ? options[index] : f.label)
-                    .lineLimit(2).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-            }.menuStyle(.borderedButton).controlSize(.regular)
+                HStack(spacing: 7) {
+                    Text(options.indices.contains(index) ? options[index] : f.label)
+                        .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .medium)).foregroundStyle(secondaryInk)
+                }.padding(.horizontal, 11).frame(minHeight: 28).contentShape(Capsule())
+                    .background(.primary.opacity(0.085), in: Capsule())
+            }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
         case "input":
             HStack(spacing: 6) {
                 if f.key.contains("search") { Image(systemName: "magnifyingglass").foregroundStyle(secondaryInk) }
@@ -569,7 +736,7 @@ private struct FormBody: View {
                     }.buttonStyle(Press()).help(tr("Вставить", "Paste"))
                 }
             }.padding(.horizontal, 10).frame(minHeight: 33).padding(.vertical, 1)
-                .background(.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 10))
+                .background(.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         case "toggle": toggle(f, label: f.label)
         case "label": Text(f.label).foregroundStyle(secondaryInk).font(.system(size: 12))
         case "capacity":
@@ -630,7 +797,8 @@ private struct FormBody: View {
         return Button { hub.send("press", id: field.id, from: page) } label: {
             Group {
                 if let icon {
-                    Image(systemName: icon).frame(width: 25, height: 23)
+                    Image(systemName: icon).frame(width: 26, height: 26)
+                        .background(.primary.opacity(0.07), in: Circle())
                 } else {
                     Text(label).font(.system(size: compact ? 12 : 13, weight: main ? .medium : .regular))
                         .lineLimit(2).minimumScaleFactor(0.86)
@@ -665,7 +833,7 @@ private struct FormBody: View {
                         queuePlot(field, items[i]).padding(.horizontal, 8).padding(.bottom, 7)
                     }
                 }
-                .background(Color.primary.opacity(active ? 0.105 : pointer == key ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 10))
+                .background(Color.primary.opacity(active ? 0.105 : pointer == key ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .onHover { pointer = $0 ? key : "" }
                 .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
             }
@@ -706,17 +874,10 @@ private struct FormBody: View {
                         Text(tr("Пока нет замеров за этот период", "No readings for this period yet"))
                             .font(.system(size: 12)).foregroundStyle(secondaryInk).frame(height: 46)
                     }
-                    HStack(spacing: 2) {
-                        ForEach([60, 600, 3600, 0], id: \.self) { seconds in
-                            Button {
-                                if period != seconds { hub.send("queue-plot", id: field.id, value: seconds, from: page) }
-                            } label: {
-                                Text(periodLabel(seconds)).font(.system(size: 11.5))
-                                    .frame(maxWidth: .infinity, minHeight: 23).contentShape(Capsule())
-                                    .background(Color.primary.opacity(period == seconds ? 0.14 : 0), in: Capsule())
-                            }.buttonStyle(Press()).accessibilityAddTraits(period == seconds ? .isSelected : [])
-                        }
-                    }.padding(2).background(.primary.opacity(0.05), in: Capsule())
+                    let periods = [60, 600, 3600, 0]
+                    FlowSegments(labels: periods.map(periodLabel), selected: periods.firstIndex(of: period), compact: true) { i in
+                        if period != periods[i] { hub.send("queue-plot", id: field.id, value: periods[i], from: page) }
+                    }
                 }.padding(.bottom, 2).id("queue-chart").transition(.opacity)
             }
         }.animation(reduced ? nil : .easeInOut(duration: 0.2), value: field.period)

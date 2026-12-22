@@ -21,7 +21,7 @@ import SwiftUI
     cg.setFillColor(NSColor(white: dark ? 0.15 : 0.96, alpha: 1).cgColor)
     let bounds = cg.convertToUserSpace(CGRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
     cg.fill(bounds)
-    let radius = 16 * bounds.width / b.width
+    let radius = 26 * bounds.width / b.width
     let edges = CGMutablePath()
     edges.addRect(bounds)
     edges.addRoundedRect(in: bounds, cornerWidth: radius, cornerHeight: radius)
@@ -31,6 +31,42 @@ import SwiftUI
     NSGraphicsContext.restoreGraphicsState()
     try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: name + ".png"))
     print(name, b, view.fittingSize)
+}
+
+// Exercise AppKit delivery without a controller, a global mouse event or a
+// real download. The selector must not swallow scroll or commit mid-drag.
+@MainActor private func verifySegments(_ panel: NSPanel) async {
+    let target = ScrollTarget()
+    let list = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 130))
+    list.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 600))
+    list.contentView.scroll(to: .zero)
+    target.view = list
+    var routes = [Int]()
+    let view = NSHostingView(rootView: FlowSegments(labels: ["A", "B", "C", "D"], selected: 0,
+                                                   target: target) { routes.append($0) })
+    view.frame = NSRect(x: 8, y: 65, width: 300, height: 32)
+    panel.contentView!.addSubview(list)
+    panel.contentView!.addSubview(view)
+    defer { view.removeFromSuperview(); list.removeFromSuperview() }
+    try? await Task.sleep(nanoseconds: 120_000_000)
+    func point(_ x: CGFloat) -> NSPoint { view.convert(NSPoint(x: x, y: 16), to: nil) }
+    let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                        wheel1: 52, wheel2: 0, wheel3: 0)!
+    let surface = panel.contentView!.hitTest(point(33))!
+    surface.scrollWheel(with: NSEvent(cgEvent: wheel)!)
+    precondition(list.contentView.bounds.origin.y == 52, "Scroll lost at selector")
+    func mouse(_ type: NSEvent.EventType, _ x: CGFloat) {
+        panel.sendEvent(NSEvent.mouseEvent(with: type, location: point(x), modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+    }
+    mouse(.leftMouseDown, 33)
+    for x in [100, 160, 250] { mouse(.leftMouseDragged, CGFloat(x)) }
+    precondition(routes.isEmpty)
+    mouse(.leftMouseUp, 250)
+    mouse(.leftMouseDown, 110)
+    mouse(.leftMouseUp, 110)
+    precondition(routes == [3, 1])
 }
 
 @MainActor func smoke(_ app: Delegate) {
@@ -72,13 +108,14 @@ import SwiftUI
         let top = app.panel.frame.maxY
         let left = app.panel.frame.minX
         let curve = app.panel.contentView!.layer?.cornerRadius
-        precondition(curve == 22 && button.isHighlighted)
+        precondition(curve == 26 && button.isHighlighted)
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
             precondition(app.panel.contentView is NSGlassEffectView)
         }
         #endif
         capture(host, "monitor")
+        await verifySegments(app.panel)
         precondition(host.view.bounds.width <= 340 && host.view.bounds.height <= 425)
         precondition(Sample.age(at: 0, width: 300) == 60)
         precondition(Sample.age(at: 300, width: 300) == 0)

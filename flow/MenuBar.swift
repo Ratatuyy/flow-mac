@@ -322,7 +322,7 @@ private struct MenuRow<Content: View>: View {
                 .padding(.horizontal, 7).contentShape(Rectangle())
         }
         .buttonStyle(Press())
-        .background(hovered ? Color.primary.opacity(0.105) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .background(hovered ? Color.primary.opacity(0.105) : .clear, in: Capsule())
         .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovered = inside } }
         .padding(.horizontal, -7)
     }
@@ -388,10 +388,56 @@ struct RowMove: Equatable {
     }
 }
 
+// Track in window coordinates. The row itself moves under the pointer,
+// so its own coordinate system cannot measure the drag distance.
+private struct RowTracking: NSViewRepresentable {
+    let change: (CGSize) -> Void
+    let finish: (CGSize) -> Void
+    let toggle: () -> Void
+
+    final class Surface: NSView {
+        var actions: RowTracking?
+        private var origin: NSPoint?
+        private var moving = false
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            origin = event.locationInWindow
+            moving = false
+        }
+        private func distance(_ event: NSEvent) -> CGSize? {
+            guard let origin else { return nil }
+            return CGSize(width: event.locationInWindow.x - origin.x, height: origin.y - event.locationInWindow.y)
+        }
+        override func mouseDragged(with event: NSEvent) {
+            guard let delta = distance(event), moving || hypot(delta.width, delta.height) >= 3 else { return }
+            moving = true
+            actions?.change(delta)
+        }
+        override func mouseUp(with event: NSEvent) {
+            guard let delta = distance(event) else { return }
+            origin = nil
+            if moving {
+                moving = false
+                actions?.finish(delta)
+            } else if bounds.contains(convert(event.locationInWindow, from: nil)),
+                      convert(event.locationInWindow, from: nil).x >= 24 {
+                actions?.toggle()
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Surface {
+        let view = Surface()
+        view.setAccessibilityElement(false)
+        return view
+    }
+    func updateNSView(_ view: Surface, context: Context) { view.actions = self }
+}
+
 private struct Editor: View {
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @GestureState private var dragging: (Bool, RowMove)?
+    @State private var dragging: (Bool, RowMove)?
     var motion: Animation? { reduced ? nil : .spring(response: 0.26, dampingFraction: 1) }
     @ObservedObject var model: Model
     var body: some View {
@@ -433,22 +479,36 @@ private struct Editor: View {
                 let raised = active?.from == index
                 let position = active?.position(index) ?? CGSize(width: 0, height: CGFloat(index) * RowMove.height)
                 HStack(spacing: 6) {
-                    Image(systemName: "line.3.horizontal").foregroundStyle(raised ? tint : Color.secondary)
-                        .frame(width: 18, height: RowMove.height).contentShape(Rectangle())
                     let visible = !model.prefs.hidden.contains(key)
                     let required = top && visible && keys.filter { !model.prefs.hidden.contains($0) }.count == 1
-                    Toggle(model.label(key), isOn: Binding(get: { !model.prefs.hidden.contains(key) }, set: { on in
+                    let check = Binding(get: { !model.prefs.hidden.contains(key) }, set: { on in
                         guard !required else { return }
                         if on { model.prefs.hidden.remove(key) } else { model.prefs.hidden.insert(key) }
                         model.persist()
-                    })).toggleStyle(Check(tint: tint)).disabled(required)
-                        .help(required ? model.tr("Сначала включите другой показатель", "Enable another indicator first") : model.label(key))
+                    })
+                    HStack(spacing: 6) {
+                        Image(systemName: "line.3.horizontal").foregroundStyle(raised ? tint : Color.secondary)
+                            .frame(width: 18, height: RowMove.height)
+                        Toggle(model.label(key), isOn: check).toggleStyle(Check(tint: tint)).disabled(required)
+                    }
+                    .overlay {
+                        RowTracking { delta in
+                            dragging = (top, RowMove(from: index, count: keys.count, translation: delta))
+                        } finish: { delta in
+                            dragging = nil
+                            let move = RowMove(from: index, count: keys.count, translation: delta)
+                            guard move.from != move.to else { return }
+                            move.apply(&order.wrappedValue)
+                            model.persist()
+                        } toggle: { check.wrappedValue.toggle() }
+                    }
+                    .help(required ? model.tr("Сначала включите другой показатель", "Enable another indicator first") : model.label(key))
                     arrow(key, order, -1)
                     arrow(key, order, 1)
                 }.frame(height: RowMove.height).padding(.horizontal, 5).contentShape(Rectangle())
                 .background {
                     if raised {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        Capsule()
                             .fill(.thickMaterial)
                             .shadow(color: .black.opacity(0.2), radius: 5, y: 2)
                             .transition(.opacity)
@@ -457,20 +517,12 @@ private struct Editor: View {
                 .animation(reduced ? nil : .easeOut(duration: 0.11), value: raised)
                 .offset(position).zIndex(raised ? 1 : 0)
                 .animation(raised ? nil : motion, value: position)
-                .highPriorityGesture(DragGesture(minimumDistance: 3, coordinateSpace: .named(top))
-                    .updating($dragging) { value, state, _ in
-                        state = (top, RowMove(from: index, count: keys.count, translation: value.translation))
-                    }.onEnded { value in
-                        let move = RowMove(from: index, count: keys.count, translation: value.translation)
-                        guard move.from != move.to else { return }
-                        move.apply(&order.wrappedValue)
-                        model.persist()
-                    })
                 .accessibilitySortPriority(Double(keys.count-index))
             }
         }
         .frame(height: CGFloat(keys.count) * RowMove.height, alignment: .top)
-        .coordinateSpace(name: top).font(.system(size: 12.5))
+        .font(.system(size: 12.5))
+        .onDisappear { dragging = nil }
         .zIndex(active == nil ? 0 : 1)
     }
     func arrow(_ key: String, _ order: Binding<[String]>, _ step: Int) -> some View {
@@ -778,7 +830,7 @@ private struct Dashboard: View {
     // One continuous, untinted surface for both pages. Clip the window shadow
     // to the same curve as the glass, including during intermediate frames.
     func install(_ content: NSView) {
-        let radius: CGFloat = 22
+        let radius: CGFloat = 26
         let surface: NSView
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
