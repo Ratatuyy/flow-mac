@@ -67,7 +67,8 @@ class WatchActions(ModalScreen):
 
     @work(thread=True, group='playback-statistics', exclusive=True)
     def refresh_playback(self):
-        if not self.monitoring or not self.is_mounted or self.app.screen is not self:
+        if (not self.monitoring or not self.is_mounted or self.app.screen is not self
+                or not getattr(self.app, "visible_panel", True)):
             return
         try:
             data = self.browser.request('/api/playback-status', path=self.entry['rel'])
@@ -537,7 +538,7 @@ class WatchBrowser(Vertical):
             self.update_buttons()
 
     def refresh_positions(self):
-        if not self.loaded or not self.is_mounted:
+        if not self.loaded or not self.is_mounted or not getattr(self.app, "visible_panel", True):
             return
         from .watch import watch_positions
         positions = watch_positions(self.root)

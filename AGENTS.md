@@ -67,3 +67,12 @@ background file watchers or automatic commits that bypass review and tests.
 
 See [development](docs/DEVELOPMENT.md), [architecture](docs/ARCHITECTURE.md),
 [Google Drive setup](docs/GOOGLE-DRIVE.md) and [release history](CHANGELOG.md).
+
+## Project context
+
+For cross-interface work, check [current status](docs/STATUS.md),
+[product behavior](docs/PRODUCT.md), [design](docs/DESIGN.md) and
+[decisions](docs/DECISIONS.md). The [roadmap](docs/ROADMAP.md) lists possible
+follow-ups. It does not authorize changes outside the user's task. Keep these
+notes aligned with decisions that affect future work. Keep account details,
+personal screenshots, local paths and transient test logs outside the repository.

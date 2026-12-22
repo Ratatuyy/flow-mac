@@ -234,7 +234,7 @@ class Details(ModalScreen):
             self.refresh_details()
 
     def refresh_details(self):
-        if not self.query("#detail-graph"):
+        if not getattr(self.app, "visible_panel", True) or not self.query("#detail-graph"):
             return
         db = Database()
         job = db.get(self.job["id"])
@@ -678,6 +678,8 @@ class WatchTools(ModalScreen):
 
 
 class FlowApp(App):
+    companion = False
+    visible_panel = True
     CSS_PATH = "ui.tcss"
     ENABLE_COMMAND_PALETTE = False
     TITLE = "Flow"
@@ -951,6 +953,8 @@ class FlowApp(App):
         self.refresh_source_ui()
         self.query_one("#selection").display = False
         self.storage_refresh()
+        if self.companion:
+            return  # Opening the menu never starts services or another setup session.
         from .menubar import start_if_enabled
         start_if_enabled()
         open_queue = os.environ.pop("FLOW_OPEN_QUEUE", "") == "1"
@@ -1063,7 +1067,7 @@ class FlowApp(App):
     def on_unmount(self):
         self.analysis_cancel.set()
         self.size_cancel.set()
-        if not config()["background"]:
+        if not self.companion and not config()["background"]:
             from .services import stop_service
 
             stop_service("worker")
@@ -1071,7 +1075,7 @@ class FlowApp(App):
     def action_quit_flow(self):
         self.analysis_cancel.set()
         self.size_cancel.set()
-        if not config()["background"]:
+        if not self.companion and not config()["background"]:
             from .services import stop_service
 
             stop_service("worker")
@@ -1543,6 +1547,8 @@ class FlowApp(App):
 
     @work(thread=True, exclusive=True, group="capacity")
     def refresh_capacity(self):
+        if not self.visible_panel:
+            return
         cfg = config()
         key = self.capacity_targets(cfg)
         result = capacity_snapshot(*key)

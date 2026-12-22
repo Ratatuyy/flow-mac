@@ -101,6 +101,31 @@ import SwiftUI
             }
             precondition(abs(height - host.view.intrinsicContentSize.height) < 1)
         }
+        // Exercise the native form and a short dialog without invoking a real
+        // controller or reading the user's configuration.
+        @MainActor func fixture(_ modal: String) -> WorkspacePage {
+            let key = modal.isEmpty ? "sources" : "watch-dismiss"
+            let kind = modal.isEmpty ? "input" : "button"
+            let raw = """
+            {"seq":1,"page":"new","modal":"\(modal)","screen":"A\(modal)","revision":"1",
+             "choices":"1","notice":"","warning":false,"fields":[
+              {"id":"1","key":"\(key)","kind":"\(kind)","text":"Flow","depth":0,"disabled":false}]}
+            """
+            return try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+        }
+        model.hub.page = fixture("")
+        model.hub.route = "new"
+        await verifyTransition(growing: true)
+        let fullHeight = app.panel.frame.height
+        model.hub.page = fixture("WatchActions")
+        await verifyTransition(growing: false)
+        precondition(app.panel.frame.height < fullHeight)
+        model.hub.page = fixture("")
+        await verifyTransition(growing: true)
+        precondition(app.panel.frame.height == fullHeight)
+        model.hub.back()
+        await verifyTransition(growing: false)
+
         app.show(settings: true)
         await verifyTransition(growing: true)
         capture(host, "editor")

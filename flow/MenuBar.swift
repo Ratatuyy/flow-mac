@@ -47,6 +47,7 @@ struct Preferences: Codable {
 }
 
 @MainActor final class Model: ObservableObject {
+    let hub = Workspace()
     @Published var data = Snapshot()
     @Published var prefs = Preferences()
     @Published var settings = false
@@ -181,10 +182,12 @@ private struct Mark: View {
     }
 }
 
-private struct SpeedGraph: View {
+struct SpeedGraph: View {
     @ObservedObject var model: Model
     let job: Item
     let tint: Color
+    var range: String? = nil
+    var height: CGFloat = 60
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -192,7 +195,7 @@ private struct SpeedGraph: View {
         let selected = Sample.nearest(to: model.chartAge, in: samples)
         VStack(spacing: 5) {
             HStack(spacing: 4) {
-                Text(selected?.clock ?? model.tr("За минуту", "Last minute"))
+                Text(selected?.clock ?? range ?? model.tr("За минуту", "Last minute"))
                     .foregroundStyle(selected == nil ? Color.secondary : Color.primary)
                 Spacer()
                 Text(selected?.rate ?? (model.tr("Пик", "Peak") + "  " + job.peak))
@@ -278,12 +281,12 @@ private struct SpeedGraph: View {
                     } else { model.chartAge = nil }
                 }
                 .onDisappear { model.chartAge = nil }
-            }.frame(height: 60)
+            }.frame(height: height)
         }
     }
 }
 
-private struct Press: ButtonStyle {
+struct Press: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -310,7 +313,7 @@ private struct MenuRow<Content: View>: View {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder func glass() -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
@@ -325,7 +328,7 @@ private extension View {
     }
 }
 
-private struct Check: ToggleStyle {
+struct Check: ToggleStyle {
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
@@ -471,6 +474,7 @@ private struct Editor: View {
 }
 
 private struct Dashboard: View {
+    @ObservedObject var hub: Workspace
     @ObservedObject var model: Model
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -485,15 +489,38 @@ private struct Dashboard: View {
     }
 
     var body: some View {
+        ZStack(alignment: .topLeading) {
+            if hub.route.isEmpty || model.settings {
+                compact.transition(pageTransition)
+            } else {
+                WorkspaceView(model: model, hub: hub, tint: tint).transition(pageTransition)
+            }
+        }
+        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: hub.route.isEmpty)
+        .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
+        .frame(width: 334).fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+    }
+
+    var compact: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Mark().frame(width: 26, height: 19)
                 Text("Flow").font(.system(size: 14, weight: .medium))
                 Spacer()
                 if model.settings {
-                    Text(model.tr("Настройки", "Settings")).foregroundStyle(.secondary)
+                    Button(model.tr("Настройки Flow…", "Flow settings…")) {
+                        hub.show("settings")
+                        model.settings = false
+                    }.buttonStyle(Press()).foregroundStyle(tint).lineLimit(1)
                 } else if let job = model.current {
                     Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
+                }
+                if !model.settings {
+                    Button { hub.show("help") } label: {
+                        Image(systemName: "questionmark.circle").font(.system(size: 15))
+                            .frame(width: 24, height: 26).contentShape(Circle())
+                    }.buttonStyle(Press()).help(model.tr("Помощь и первая настройка", "Help and setup"))
                 }
                 Button { model.settings.toggle() } label: {
                     ZStack {
@@ -514,9 +541,6 @@ private struct Dashboard: View {
             }
             .animation(reduced ? nil : .easeInOut(duration: 0.18), value: model.settings)
         }
-        .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
-        .frame(width: 334).fixedSize(horizontal: false, vertical: true)
-        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
     }
 
     var monitor: some View {
@@ -540,19 +564,20 @@ private struct Dashboard: View {
             }
             Divider()
             HStack(spacing: 10) {
-                Button { model.send("add") } label: {
-                    Label(model.tr("Добавить", "Add"), systemImage: "plus")
-                        .foregroundStyle(ink)
-                        .padding(.horizontal, 13).frame(height: 29).contentShape(Capsule())
+                Button { hub.show("new") } label: {
+                    Label(model.tr("Добавить", "Add"), systemImage: "plus").foregroundStyle(ink)
+                        .padding(.horizontal, 10).frame(height: 29).contentShape(Capsule())
                 }.buttonStyle(Press()).glass()
-                Spacer()
-                Button { model.send("queue") } label: {
-                    HStack(spacing: 6) {
-                        Text(model.tr("Открыть очередь", "Open queue"))
-                        Image(systemName: "arrow.up.forward").font(.system(size: 11))
-                    }.frame(height: 29).contentShape(Rectangle())
+                Spacer(minLength: 0)
+                Button { hub.show("queue") } label: {
+                    Text(model.tr("Очередь", "Queue")).frame(height: 29).contentShape(Rectangle())
                 }.buttonStyle(Press()).foregroundStyle(ink)
-            }
+                Spacer(minLength: 0)
+                Button { hub.show("library") } label: {
+                    Label(model.tr("Смотреть", "Watch"), systemImage: "play")
+                        .frame(height: 29).contentShape(Rectangle())
+                }.buttonStyle(Press()).foregroundStyle(ink)
+            }.font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.88)
         }
     }
     var ink: Color { scheme == .dark ? Color(white: 0.94) : Color(white: 0.09) }
@@ -627,6 +652,17 @@ private struct Dashboard: View {
     private var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+
+    // Accessory apps have no Edit menu to forward standard field-editor commands.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           let editor = firstResponder as? NSTextView,
+           let action = ["a": #selector(NSText.selectAll(_:)), "v": #selector(NSText.paste(_:)),
+                         "c": #selector(NSText.copy(_:)), "x": #selector(NSText.cut(_:))][event.charactersIgnoringModifiers ?? ""] {
+            return editor.tryToPerform(action, with: nil)
+        }
+        return super.performKeyEquivalent(with: event)
+    }
     override func orderOut(_ sender: Any?) {
         let notify = presented
         freezeHeight()
@@ -759,7 +795,7 @@ private struct Dashboard: View {
     let panel = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 180),
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private(set) lazy var host: NSViewController = {
-        let controller = NSHostingController(rootView: Dashboard(model: model))
+        let controller = NSHostingController(rootView: Dashboard(hub: model.hub, model: model))
         controller.sizingOptions = [.intrinsicContentSize]
         return controller
     }()
@@ -779,11 +815,17 @@ private struct Dashboard: View {
         panel.hidesOnDeactivate = false
         panel.level = .popUpMenu
         panel.collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
+        model.hub.panel = panel
         panel.install(host.view)
         panel.onDismiss = { [weak self] in self?.didClose() }
         // Hovering the chart never needs a window resize. Coalesce structural changes
         // and read the new height after SwiftUI has laid out the content.
         changes = Publishers.MergeMany([
+            model.hub.$page.map { $0?.preferredHeight }.removeDuplicates()
+                .map { _ in () }.eraseToAnyPublisher(),
+            model.hub.$route.removeDuplicates().handleEvents(receiveOutput: { [weak self] _ in
+                self?.panel.freezeHeight()
+            }).map { _ in () }.eraseToAnyPublisher(),
             model.$data.map { _ in () }.eraseToAnyPublisher(),
             model.$settings.removeDuplicates().handleEvents(receiveOutput: { [weak self] _ in
                 self?.panel.freezeHeight()
@@ -799,7 +841,8 @@ private struct Dashboard: View {
         #if !FLOW_SMOKE
         let events: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: events, handler: { [weak self] event in
-            if let self, self.panel.presented, event.window !== self.panel && event.window !== self.status.button?.window {
+            if let self, self.panel.presented, self.panel.attachedSheet == nil,
+               event.window !== self.panel && event.window !== self.status.button?.window && event.window?.level == .normal {
                 self.panel.dismiss()
             }
             return event
@@ -884,13 +927,17 @@ private struct Dashboard: View {
     }
     func show(settings: Bool) {
         guard let button = status.button else { return }
+        guard panel.attachedSheet == nil else { return }
         if panel.presented {
             if settings && !model.settings {
+                model.hub.back()
                 model.settings = true
                 highlightButton()
             } else { panel.dismiss() }
             return
         }
+        if settings { model.hub.back() }
+        if !model.hub.route.isEmpty { model.hub.visible(true) }
         model.settings = settings
         model.selected = nil
         model.chartAge = nil
@@ -920,7 +967,7 @@ private struct Dashboard: View {
     }
 
     func outsideClick(at point: NSPoint, type: NSEvent.EventType) {
-        guard panel.presented else { return }
+        guard panel.presented, panel.attachedSheet == nil else { return }
         // The menu bar is hosted by another process. Its mouse-down can be
         // observed globally *before* our button receives the matching mouse-up.
         if status.button?.window?.frame.contains(point) == true {
@@ -934,7 +981,10 @@ private struct Dashboard: View {
         panel.dismiss()
     }
 
+    func applicationWillTerminate(_ notification: Notification) { model.hub.stop() }
+
     private func didClose() {
+        model.hub.visible(false)
         if let outside { NSEvent.removeMonitor(outside) }
         outside = nil
         status.button?.highlight(false)
@@ -954,7 +1004,7 @@ extension Delegate: @MainActor NSStatusItemExpandedInterfaceDelegate {
         show(settings: NSEvent.modifierFlags.contains(.control))
     }
     func statusItemDidEndExpandedInterfaceSession(_ item: NSStatusItem, animated: Bool) {
-        panel.dismiss(animated: animated)
+        if panel.attachedSheet == nil { panel.dismiss(animated: animated) }
     }
 }
 #endif

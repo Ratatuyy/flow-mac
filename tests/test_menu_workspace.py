@@ -1,0 +1,250 @@
+"""Exercise the native menu protocol against the real, isolated Flow controller."""
+import asyncio
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from flow import dialogs
+from flow.config import config, save_config
+from flow.db import Database
+from flow.menu_ui import Workspace
+from flow.ui_torrent import TorrentPicker
+from flow.watch_view import WatchBrowser
+from flow.worker import perform
+
+
+@pytest.fixture
+def app(monkeypatch):
+    save_config({"check_updates": False})
+    monkeypatch.setattr("flow.ui.remotes", lambda: ["test-drive:"])
+    monkeypatch.setattr("flow.capacity.mounted_volumes", lambda: [])
+    return Workspace()
+
+
+def find(view, key):
+    return next(field for field in view["fields"] if field["key"] == key)
+
+
+def request(view, key, op="press", value=None):
+    return dict(op=op, value=value, id=find(view, key)["id"], screen=view["screen"],
+                revision=view["revision"], choices=view["choices"])
+
+
+async def act(app, pilot, key, op="press", value=None):
+    assert app.apply(request(app.view(), key, op, value)), key
+    await pilot.pause(.12)
+    return app.view()
+
+
+async def tab(app, pilot, name):
+    assert app.apply(dict(op="tab", value=name))
+    await pilot.pause(.12)
+    view = app.view()
+    assert view["page"] == name and not view["modal"]
+    return view
+
+
+async def test_menu_local_file_to_history(app, tmp_path, monkeypatch):
+    source = tmp_path / "A movie.txt"
+    payload = b"local synthetic content" * 4096
+    source.write_bytes(payload)
+    dest = tmp_path / "output"
+    dest.mkdir()
+    monkeypatch.setattr(dialogs, "panel_picker", app.choose_path)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        await act(app, pilot, "source-kind", "choose", 2)
+        await act(app, pilot, "native-file")
+        assert app.picker and app.picker["kind"] == "file"
+        assert not app.apply(dict(op="picked", id="old", value=""))
+        assert app.apply(dict(op="picked", id=app.picker["id"], value=str(source)))
+        await pilot.pause(.2)
+        assert str(source) in find(app.view(), "sources")["value"]
+        view = await act(app, pilot, "browse")
+        assert view["modal"] == "DestinationPicker"
+        assert not app.apply(dict(op="tab", value="queue"))
+        await act(app, pilot, "destination-local")
+        assert app.picker and app.picker["kind"] == "folder"
+        assert app.apply(dict(op="picked", id=app.picker["id"], value=str(dest)))
+        await pilot.pause(.2)
+        await act(app, pilot, "analyze")
+        await pilot.pause(.5)
+        assert len(find(app.view(), "analysis")["rows"]) == 1
+        view = await act(app, pilot, "enqueue")
+        assert view["page"] == "queue" and len(find(view, "jobs")["rows"]) == 1
+        db = Database()
+        job = db.claim()
+        assert job["source"] == str(source) and job["dest"] == str(dest)
+        await asyncio.to_thread(perform, job)
+        assert db.get(job["id"])["state"] == "done"
+        assert (dest / source.name).read_bytes() == source.read_bytes() == payload
+        app.refresh_queue()
+        assert find(app.view(), "jobs")["rows"] == []
+        assert find(await tab(app, pilot, "history"), "history-table")["rows"][0][0] == source.name
+        view = await act(app, pilot, "history-details")
+        assert view["modal"] == "Details"
+        await act(app, pilot, "close")
+        assert not find(await tab(app, pilot, "new"), "sources")["value"]
+
+
+async def test_menu_stale_or_hidden_controls_and_confirmation(app, tmp_path):
+    db = Database()
+    jobs = []
+    for name in ["one", "two"]:
+        jid = db.add("http", "https://example.invalid/" + name, name, str(tmp_path), {})
+        db.update(jid, state="paused")
+        jobs.append(jid)
+    async with app.run_test(size=(140, 45)) as pilot:
+        view = await tab(app, pilot, "queue")
+        stale = request(view, "remove")
+        assert not app.apply(request(view, "pause"))
+        view = await act(app, pilot, "jobs", "choose", 1)
+        assert not app.apply(stale)
+        assert not app.apply(dict(op="press", id="__import__", revision=view["revision"], screen=view["screen"]))
+        view = await act(app, pilot, "remove")
+        assert view["modal"] == "Confirm"
+        confirm = request(view, "yes")
+        assert "two" in str(view["fields"])
+        await act(app, pilot, "no")
+        assert not app.apply(confirm)
+        assert not any(db.job_control(j) for j in jobs)
+        assert app.apply(dict(op="visible", value=False))
+        assert not app.apply(request(app.view(), "resume"))
+    assert all(db.get(j)["state"] == "paused" for j in jobs)
+
+
+async def test_menu_sources_versions_and_torrent_selection(app, tmp_path):
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        view = app.view()
+        assert len(find(view, "source-kind")["options"]) == 4
+        link = "https://example.invalid/foo?secret=1"
+        await act(app, pilot, "sources", "edit", link)
+        await tab(app, pilot, "history")
+        assert find(await tab(app, pilot, "new"), "sources")["value"] == link
+        view = await act(app, pilot, "viewing-options", "check", True)
+        assert len([f for f in view["fields"] if f["kind"] == "version"]) == 5
+        assert find(view, "variant-dest-original")["on"] and not find(view, "variant-dest-high")["on"]
+        await act(app, pilot, "variant-dest-high", "check", True)
+        assert app.version_plan()["high"] == ["destination"]
+        view = await act(app, pilot, "variant-local-qhd", "check", True)
+        assert find(view, "variants-local-dir")
+        view = await act(app, pilot, "source-kind", "choose", 3)
+        assert find(view, "cloud-source-picker") and all(f["key"] != "sources" for f in view["fields"])
+        await act(app, pilot, "source-kind", "choose", 1)
+        info = {"name": "Linux", "files": [{"name": "file.iso", "length": 42}, {"name": "readme", "length": 31}]}
+        app.push_screen(TorrentPicker(info, str(tmp_path)))
+        await pilot.pause(.2)
+        assert find(app.view(), "tp-files")["rows"][0][0] == "✓"
+        view = await act(app, pilot, "tp-files", "choose", 0)
+        assert find(view, "tp-files")["rows"][0][0] == "—"
+        view = await act(app, pilot, "tp-none")
+        assert find(view, "tp-accept")["disabled"]
+        await act(app, pilot, "tp-cancel")
+        assert not Database().jobs()
+
+
+async def test_menu_watch_preferences_and_help(app, monkeypatch):
+    def sample(browser):
+        entry = dict(Name="Nature.mp4", Path="Nature.mp4", IsDir=False, Size=5000,
+                     Info={"width": 3840, "height": 2160, "duration": 120})
+        browser.show_folder(dict(root="drive:", path="", entries=[entry], positions={}), browser.generation)
+
+    monkeypatch.setattr(WatchBrowser, "activate", sample)
+    async with app.run_test(size=(140, 45)) as pilot:
+        view = await tab(app, pilot, "library")
+        assert "4K" in find(view, "watch-files")["rows"][0][0]
+        view = await act(app, pilot, "watch-files", "choose", 0)
+        assert view["modal"] == "WatchActions"
+        for key in ("play-iina", "play-web", "download-video", "prepare-video"):
+            assert find(view, key)
+        await act(app, pilot, "watch-dismiss")
+        await tab(app, pilot, "settings")
+        await act(app, pilot, "prefs-picker", "choose", 1)
+        await act(app, pilot, "setting-parallelism", "edit", "3")
+        await act(app, pilot, "save-settings")
+        assert config()["parallelism"] == 3
+        await tab(app, pilot, "help")
+        view = await act(app, pilot, "help-search", "edit", "IINA")
+        assert any(f["kind"] == "fold" for f in view["fields"])
+        await act(app, pilot, "help-more")
+        view = await act(app, pilot, "help-detailed")
+        assert any(f["kind"] == "manual" and len(f["text"]) > 2000 for f in view["fields"])
+
+
+def test_controller_private_stdio_quits_on_eof(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    save_config({"check_updates": False})
+    db = Database()
+    db.set_setting("language", "en")
+    result = subprocess.run([sys.executable, "-m", "flow.menu_ui"], text=True, capture_output=True,
+                            timeout=24, env={**os.environ, "RCLONE_CONFIG": str(tmp_path / "empty")},
+                            input=json.dumps({"seq": 1, "op": "tab", "value": "new"}) + "\n")
+    assert result.returncode == 0, result.stderr[-300:]
+    view = json.loads(result.stdout.splitlines()[-1])
+    assert view["seq"] == 1 and view["page"] == "new"
+    assert "Download" in find(view, "enqueue")["text"].title()
+    assert not db.jobs()
+
+
+async def test_menu_setup_steps_and_rejected_stale_step(app, monkeypatch):
+    from flow import setup_view
+    original = config()
+    monkeypatch.setattr(setup_view, "check_tools", lambda: dict.fromkeys(["brew", *setup_view.PACKAGES], "ok"))
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    monkeypatch.setattr(setup_view, "mounted_volumes", lambda: [])
+    async with app.run_test(size=(140, 45)) as pilot:
+        await tab(app, pilot, "settings")
+        view = await act(app, pilot, "setup-open")
+        assert view["modal"] == "QuickSetup"
+        initial = request(view, "setup-next")
+        view = await act(app, pilot, "setup-next")
+        assert not app.apply(initial)
+        assert find(view, "setup-folder")
+        view = await act(app, pilot, "setup-next")
+        assert find(view, "setup-login")
+        view = await act(app, pilot, "setup-next")
+        assert find(view, "setup-result")
+        await act(app, pilot, "setup-cancel")
+        assert Database().setting("setup_done") and config() == original
+
+
+async def test_menu_choose_drive_item_and_add_to_local_queue(app, tmp_path, monkeypatch):
+    from flow.cloud_picker import CloudSourcePicker
+
+    sample = dict(Name="Demo.mp4", Path="Demo.mp4", Size=3000000, IsDir=False)
+    monkeypatch.setattr(CloudSourcePicker, "navigate", lambda self, path: setattr(self, "path", path))
+    monkeypatch.setattr("flow.ui.remotes", lambda: ["gdrive:"])
+    monkeypatch.setattr("flow.ui.choose_folder", lambda *_: str(tmp_path))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        await act(app, pilot, "source-kind", "choose", 3)
+        await act(app, pilot, "cloud-source-picker")
+        assert isinstance(app.screen, CloudSourcePicker)
+        await app.screen.fill(app.screen.path, [sample], "")
+        await pilot.pause()
+        view = await act(app, pilot, "directories", "choose", 0)
+        assert "Demo.mp4" in find(view, "cloud-source-name")["text"]
+        await act(app, pilot, "browse")
+        await act(app, pilot, "destination-local")
+        await pilot.pause(.2)
+        await act(app, pilot, "enqueue")
+        await pilot.pause(.35)
+        assert app.view()["page"] == "queue"
+        job, = Database().jobs()
+        assert job["source"] == "gdrive:Demo.mp4" and job["kind"] == "cloud"
+        assert job["dest"] == str(tmp_path)
+
+
+def test_playback_hover_uses_local_time_instead_of_system_uptime(monkeypatch):
+    from types import SimpleNamespace
+    from flow import menu_ui
+    from flow.history_view import clock
+
+    monkeypatch.setattr(menu_ui, "time", SimpleNamespace(time=lambda: 900000000, monotonic=lambda: 100))
+    graph = menu_ui.chart(SimpleNamespace(points=[(98, 1300000), (100, 2500000)]))
+    assert [s["clock"] for s in graph["samples"]] == [clock(899999998), clock(900000000)]
+    assert [s["value"] for s in graph["samples"]] == [1300000, 2500000]
