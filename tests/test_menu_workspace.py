@@ -212,6 +212,22 @@ async def test_history_graph_pages_gaps_and_zooms_real_readings(app, tmp_path):
         assert not graph()["viewport"]["zoomed"] and graph()["viewport"]["page"] == 3
 
 
+async def test_deliberate_pause_has_no_error_banner_and_does_not_hide_a_real_error(app, tmp_path):
+    db = Database()
+    paused = db.add("http", "https://example.invalid/a", "Pause", str(tmp_path), {})
+    db.update(paused, state="paused")
+    async with app.run_test(size=(140, 45)) as pilot:
+        await tab(app, pilot, "queue")
+        app.refresh_queue()
+        assert not any(f["key"] == "queue-status" and f.get("text") for f in app.view()["fields"])
+        assert not find(app.view(), "resume")["disabled"]
+        failed = db.add("http", "https://example.invalid/b", "Broken", str(tmp_path), {})
+        db.update(failed, state="error", error="test error")
+        app.refresh_queue()
+        banner = find(app.view(), "queue-status")["text"]
+        assert "Broken" in banner and "Pause" not in banner
+
+
 async def test_menu_local_file_to_history(app, tmp_path, monkeypatch):
     source = tmp_path / "A movie.txt"
     payload = b"local synthetic content" * 4096

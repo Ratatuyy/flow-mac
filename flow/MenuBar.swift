@@ -1070,12 +1070,23 @@ private struct Dashboard: View {
         if stopResize != nil { freezeHeight() }
         followingFold = true
         endHeight = height
-        setHeight(height)
+        // The measurement arrives during SwiftUI layout. A nested AppKit resize
+        // can leave the glass surface at the previous size even after the
+        // window has settled. Apply just the latest measurement after layout.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.presented, self.followingFold, self.endHeight == height else { return }
+            self.setHeight(height)
+        }
     }
 
     func fit(height: CGFloat) {
+        let wasFollowing = followingFold
         followingFold = false
-        guard presented, height > 0, height != endHeight else { return }
+        guard presented, height > 0 else { return }
+        if height == endHeight {
+            if wasFollowing { setHeight(height) }
+            return
+        }
         // A disclosure reports intermediate content heights. Retarget the
         // same movement instead of restarting the easing for every frame.
         if stopResize == nil, abs(height - frame.height) <= 2 {

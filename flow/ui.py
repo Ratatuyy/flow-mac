@@ -1573,6 +1573,10 @@ class FlowApp(App):
         self.queue_summary = ""
         if self.worker_failure:
             self.worker_status(self.worker_failure)
+        elif pending and all(j["state"] == "paused" for j in pending):
+            # A deliberate pause is already labelled on its row. An error
+            # banner would move the Resume button away from the pointer.
+            self.worker_status("")
         elif pending and not any(j["state"] in ACTIVE for j in pending) and (
                 waiting := next((j for j in pending if j["state"] != "paused"), None)
         ) and waiting["state"] == "waiting_network":
@@ -1582,7 +1586,7 @@ class FlowApp(App):
                 j["state"] in ("waiting_network", "waiting_space", "waiting_disk", "error", "paused") for j in pending):
             self.worker_status(
                 _t("Очередь ждёт задания «")
-                + pending[0]["title"][:70]
+                + next(j["title"] for j in pending if j["state"] != "paused")[:70]
                 + _t("». Нажмите «Продолжить» после исправления; «Отменить» пропустит задание.")
             )
         elif pending:

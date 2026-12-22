@@ -606,6 +606,11 @@ private struct RevealLayout: Layout {
     }
 }
 
+private enum FoldMotion {
+    static let duration = 0.255
+    static let settle = UInt64((duration + 0.055) * 1e9)
+}
+
 // A new workspace snapshot no longer contains the closed rows or graph.
 // Hold that last payload until the clip has closed, including on a fast
 // reversal. A cancelled close can never remove a reopened chart.
@@ -625,7 +630,7 @@ private struct FlowFold<Value: Equatable, Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(Reveal(fraction: open ? 1 : 0))
         .allowsHitTesting(open).accessibilityHidden(!open)
-        .animation(reduced ? nil : .easeInOut(duration: 0.255), value: open)
+        .animation(reduced ? nil : .easeInOut(duration: FoldMotion.duration), value: open)
         .onChange(of: value) { new in
             if let new { retained = new }
         }
@@ -633,7 +638,7 @@ private struct FlowFold<Value: Equatable, Content: View>: View {
             if open { retained = value; return }
             guard retained != nil else { return }
             if !reduced {
-                do { try await Task.sleep(nanoseconds: 310_000_000) } catch { return }
+                do { try await Task.sleep(nanoseconds: FoldMotion.settle) } catch { return }
             }
             if !Task.isCancelled { retained = nil }
         }
@@ -649,7 +654,6 @@ private struct Reveal: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         RevealLayout(fraction: fraction) { content }
             .clipped().opacity(min(1, max(0, fraction * 1.25)))
-            .preference(key: FormSize.self, value: fraction > 0 && fraction < 1 ? ["moving": 1] : [:])
     }
 }
 
@@ -794,7 +798,7 @@ struct WorkspaceView: View {
         .onPreferenceChange(FormSize.self) { value in
             guard let page = hub.page, page.fitsContent,
                   value[page.screen + ".doc"] != nil, value[page.screen + ".foot"] != nil else { return }
-            if value["moving"] != nil, let panel = hub.panel, panel.presented,
+            if value[page.screen + ".moving"] != nil, let panel = hub.panel, panel.presented,
                page.page == hub.route, !model.settings,
                let doc = value[page.screen + ".doc"], let footer = value[page.screen + ".foot"] {
                 panel.followFold(height: height(document: doc, footer: footer) + 30)
@@ -823,12 +827,21 @@ private struct FormBody: View {
     @State private var showTotals = false
     @State private var showFile = false
     @State private var jumpToVersions = 0
+    @State private var foldID: UUID?
+
+    private var folds: Set<String> {
+        var result = expanded
+        if showTotals { result.insert(".totals") }
+        if showFile { result.insert(".file") }
+        if page.field("jobs")?.period != nil { result.insert(".plot") }
+        return result
+    }
     private func reveal(_ id: String?) {
         if let id {
             scrollTarget.reveal(id, inset: underTabs ? WorkspaceControls.height + 14 : 15, reduced: reduced)
         } else { scrollTarget.motion?.cancel() }
     }
-    var unfold: Animation? { reduced ? nil : .easeInOut(duration: 0.255) }
+    var unfold: Animation? { reduced ? nil : .easeInOut(duration: FoldMotion.duration) }
     @Environment(\.colorScheme) private var scheme
     var ink: Color {
         if let theme = page.theme, !theme.followsSystem { return theme.foreground }
@@ -1004,6 +1017,19 @@ private struct FormBody: View {
             }
             bottomBar.fixedSize(horizontal: false, vertical: true).measured(for: page, part: ".foot")
         }.animation(reduced ? nil : .easeInOut(duration: 0.19), value: page.notice)
+        // The scroll view can coalesce a child's preferences while clipping it.
+        // Track the whole fold on the outer form, including rapid reversals.
+        .onChange(of: folds) { _ in
+            if page.fitsContent && !reduced { foldID = UUID() }
+        }
+        .transformPreference(FormSize.self) { sizes in
+            if foldID != nil { sizes[page.screen + ".moving"] = 1 }
+        }
+        .task(id: foldID) {
+            guard foldID != nil else { return }
+            do { try await Task.sleep(nanoseconds: FoldMotion.settle) } catch { return }
+            if !Task.isCancelled { foldID = nil }
+        }
     }
 
     private var bottomBar: some View {

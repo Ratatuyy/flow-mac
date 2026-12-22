@@ -244,6 +244,9 @@ import SwiftUI
             }
             precondition(abs(height - host.view.intrinsicContentSize.height) < 1,
                          "Height \(height) vs \(host.view.intrinsicContentSize.height) on \(model.hub.page?.screen ?? "-")")
+            precondition(abs(height - host.view.bounds.height) < 1 &&
+                         abs(height - app.panel.contentView!.bounds.height) < 1,
+                         "The glass or the hosted view missed the last resize")
         }
         // Exercise the native form and a short dialog without invoking a real
         // controller or reading the user's configuration.
@@ -272,6 +275,7 @@ import SwiftUI
         await verifyTransition(growing: true)
         precondition(app.panel.frame.height == fullHeight)
         // Totals, an unknown size and the inline chart must all fit the same window.
+        var closedQueue: WorkspacePage?
         for (fraction, period) in [("0.28", "null"), ("null", "60"), ("0.91", "0"),
                                    ("0.91", "null"), ("0.91", "0")] {
             let raw = """
@@ -289,8 +293,17 @@ import SwiftUI
             model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
             precondition(model.hub.page?.field("jobs")?.period == Int(period))
             await verifyTransition(growing: period != "null")
+            if period == "null" { closedQueue = model.hub.page }
             precondition(app.panel.frame.height <= fullHeight)
         }
+        // Reverse a collapse before its delayed cleanup can discard the chart.
+        let openQueue = model.hub.page!
+        let before = app.panel.frame.height
+        model.hub.page = closedQueue!
+        try? await Task.sleep(nanoseconds: 115_000_000)
+        model.hub.page = openQueue
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        precondition(app.panel.frame.height == before && abs(host.view.bounds.height - before) < 1)
         model.hub.back()
         await verifyTransition(growing: false)
 
