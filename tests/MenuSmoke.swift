@@ -44,12 +44,13 @@ import SwiftUI
     var routes = [Int]()
     let view = NSHostingView(rootView: FlowSegments(labels: ["A", "B", "C", "D"], selected: 0,
                                                    target: target) { routes.append($0) })
-    view.frame = NSRect(x: 8, y: 65, width: 300, height: 32)
+    view.frame = NSRect(x: 8, y: 65, width: 300, height: WorkspaceControls.height)
     panel.contentView!.addSubview(list)
     panel.contentView!.addSubview(view)
     defer { view.removeFromSuperview(); list.removeFromSuperview() }
     try? await Task.sleep(nanoseconds: 120_000_000)
-    func point(_ x: CGFloat) -> NSPoint { view.convert(NSPoint(x: x, y: 16), to: nil) }
+    precondition(view.fittingSize.height == WorkspaceControls.height)
+    func point(_ x: CGFloat) -> NSPoint { view.convert(NSPoint(x: x, y: view.bounds.midY), to: nil) }
     let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                         wheel1: 52, wheel2: 0, wheel3: 0)!
     let surface = panel.contentView!.hitTest(point(33))!

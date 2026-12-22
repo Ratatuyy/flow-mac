@@ -14,7 +14,7 @@ struct LibraryEntry: Decodable {
     let position: String?
     let fraction: Double?
 
-    // The panel is 334 pt wide with 17 pt side insets and a 3 pt scroll inset.
+    // The panel is 334 pt wide with 17 pt side insets.
     // Size the sheet before presentation, so the action rows never jump after layout.
     var titleAllowance: CGFloat {
         let font = NSFont.systemFont(ofSize: 15, weight: .medium)
@@ -77,7 +77,7 @@ struct WorkspacePage: Decodable {
         case "":
             if page == "library", let total = field("watch-status")?.facts?["total"], let count = Int(total) {
                 // Filtering the current folder should never move the search field or resize the panel.
-                return min(558, 215 + CGFloat(max(count, 2)) * 62)
+                return min(558, 220 + CGFloat(max(count, 2)) * 56)
             }
             if page == "settings" && field("prefs-picker")?.index == 0 { return 526 }
             if field("jobs")?.rows?.isEmpty == true { return Self.emptyQueueHeight }
@@ -338,11 +338,15 @@ private struct SegmentTracking: NSViewRepresentable {
     func updateNSView(_ view: Surface, context: Context) { view.tracking = self }
 }
 
+enum WorkspaceControls {
+    static let height: CGFloat = 35
+    static let periods = [60, 600, 3600, 0]
+}
+
 struct FlowSegments: View {
     let labels: [String]
     let selected: Int?
     var target: ScrollTarget? = nil
-    var compact = false
     let select: (Int) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
@@ -362,7 +366,7 @@ struct FlowSegments: View {
     }
 
     func label(_ i: Int) -> some View {
-        Text(labels[i]).font(.system(size: compact ? 11.5 : 12))
+        Text(labels[i]).font(.system(size: 12))
             .lineLimit(1).minimumScaleFactor(0.84)
             .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Capsule())
     }
@@ -401,7 +405,7 @@ struct FlowSegments: View {
                         hovering = Int(max(0, point.x - 3) / w)
                     } else { hovering = nil }
                 }
-        }.frame(height: compact ? 28 : 32)
+        }.frame(height: WorkspaceControls.height)
             .background(Color.primary.opacity(0.065), in: Capsule())
             .onChange(of: selected) { _ in pending = nil }
             .onDisappear { held = nil; pending = nil }
@@ -544,6 +548,7 @@ private struct FormBody: View {
             case "download-summary": return page.field("source-kind")?.index != 0
             case "variants-intro": return page.field("variant-dest-original")?.disabled != true
             case "watch-status": return field.facts == nil
+            case "detail-period": return page.field("detail-graph") == nil
             case "source-hint": return page.field("source-kind")?.index != 0
             case "watch-iina", "watch-web", "analysis-status", "queue-totals": return false
             case "browse", "watch-tools", "watch-up", "watch-refresh", "prefs-language", "native-source-folder",
@@ -580,7 +585,7 @@ private struct FormBody: View {
                                 .padding(.leading, field.depth > 0 ? 7 : 0)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                    }.padding(.top, underTabs ? 48 : 6).padding(.bottom, 12).padding(.trailing, 3)
+                    }.padding(.top, underTabs ? WorkspaceControls.height + 16 : 6).padding(.bottom, 12)
                         .background(ScrollAttachment(target: scrollTarget).allowsHitTesting(false))
                         .id("form-start")
                 }
@@ -591,12 +596,13 @@ private struct FormBody: View {
                             .init(color: .black.opacity(0.09), location: 0.56),
                             .init(color: .black.opacity(0.24), location: 0.71),
                             .init(color: .black, location: 1)
-                        ], startPoint: .top, endPoint: .bottom).frame(height: underTabs ? 45 : 6)
+                        ], startPoint: .top, endPoint: .bottom).frame(height: underTabs ? WorkspaceControls.height + 13 : 6)
                         Color.black
                         LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 11)
                     }
                 }
                 .onChange(of: page.page) { _ in reader.scrollTo("form-start", anchor: .top) }
+                .onChange(of: page.field("library-summary")?.label) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("setup-step")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("prefs-picker")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: showFile) { opened in
@@ -782,7 +788,7 @@ private struct FormBody: View {
                 Text(name).font(.system(size: 11.5))
             }.frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
                 .foregroundStyle(selected ? tint : .primary)
-                .background(tint.opacity(selected ? 0.12 : 0), in: Capsule(style: .circular))
+                .background(tint.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
         }.buttonStyle(Press()).disabled(field.disabled).accessibilityAddTraits(selected ? .isSelected : [])
             .animation(reduced ? nil : .easeInOut(duration: 0.16), value: selected)
     }
@@ -853,9 +859,15 @@ private struct FormBody: View {
                     } label: {
                         Image(systemName: "doc.on.clipboard").frame(width: 22, height: 20).contentShape(Rectangle())
                     }.buttonStyle(Press()).help(tr("Вставить", "Paste"))
+                } else if f.key.contains("search"), !value.wrappedValue.isEmpty {
+                    let clear = tr("Очистить поиск", "Clear search")
+                    Button { value.wrappedValue = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20).contentShape(Circle())
+                    }.buttonStyle(Press()).help(clear).accessibilityLabel(clear)
                 }
-            }.padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: 34)
-                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 17, style: .circular))
+            }.padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: WorkspaceControls.height)
+                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: WorkspaceControls.height / 2, style: .circular))
         case "toggle": toggle(f, label: f.label)
         case "label": Text(f.label).foregroundStyle(secondaryInk).font(.system(size: 12))
         case "capacity":
@@ -933,6 +945,9 @@ private struct FormBody: View {
             }.frame(maxWidth: .infinity).padding(.vertical, 74)
         } else {
             ForEach(items.indices, id: \.self) { i in
+                if let rows = field.media, i > 0, rows.indices.contains(i), rows[i - 1].folder, !rows[i].folder {
+                    Divider().padding(.horizontal, 5).accessibilityHidden(true)
+                }
                 let key = field.id + "." + String(i)
                 let active = ["jobs", "history-table"].contains(field.key) && field.index == i
                 let selectedJob = field.key == "jobs" && active && items[i].count >= 7
@@ -940,7 +955,7 @@ private struct FormBody: View {
                     Button { hub.send("choose", id: field.id, value: i, from: page) } label: {
                         Group {
                             if let rows = field.media, rows.indices.contains(i) {
-                                libraryItem(rows[i]).padding(.horizontal, 5).padding(.vertical, 7)
+                                libraryItem(rows[i]).padding(.horizontal, 6).padding(.vertical, 7)
                             } else {
                                 record(field.key, items[i], selectedJob: selectedJob).padding(8)
                             }
@@ -983,17 +998,10 @@ private struct FormBody: View {
             }.font(.system(size: 11.5)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
             if let period = field.period {
                 VStack(spacing: 8) {
-                    if let samples = field.samples, !samples.isEmpty {
-                        let item = Item(id: field.id, title: "", stage: "", state: "", amount: "", rate: "", eta: "",
-                                        action: "", fraction: nil, graph: samples, peak: field.label)
-                        SpeedGraph(model: model, job: item, tint: tint, range: phaseName(field.style), height: 82)
-                            .id(String(period) + (field.style ?? ""))
-                    } else {
-                        Text(tr("Пока нет замеров за этот период", "No readings for this period yet"))
-                            .font(.system(size: 12)).foregroundStyle(secondaryInk).frame(height: 46)
-                    }
-                    let periods = [60, 600, 3600, 0]
-                    FlowSegments(labels: periods.map(periodLabel), selected: periods.firstIndex(of: period), compact: true) { i in
+                    plot(field, title: phaseName(field.style), height: 82)
+                        .id(String(period) + (field.style ?? ""))
+                    let periods = WorkspaceControls.periods
+                    FlowSegments(labels: periods.map(periodLabel), selected: periods.firstIndex(of: period), target: scrollTarget) { i in
                         if period != periods[i] { hub.send("queue-plot", id: field.id, value: periods[i], from: page) }
                     }
                 }.padding(.bottom, 2).id("queue-chart").transition(.opacity)
@@ -1206,20 +1214,22 @@ private extension FormBody {
 
 private extension FormBody {
     func libraryPath(_ f: Field) -> some View {
-        HStack(spacing: 7) {
-            if let home = page.field("watch-home") { action(home) }
-            if let up = page.field("watch-up") { action(up) }
+        let up = page.field("watch-up")
+        return HStack(spacing: 8) {
+            if let up, !up.disabled { action(up) }
             let path = f.label.components(separatedBy: " › ")
             VStack(alignment: .leading, spacing: 2) {
                 if path.count > 1 {
-                    Text(path.dropLast().joined(separator: " › ")).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Text(path.dropLast().joined(separator: " › ")).font(.system(size: 11)).foregroundStyle(secondaryInk)
                 }
-                Text(path.last ?? f.label).font(.system(size: 13, weight: .medium))
-            }.lineLimit(1).truncationMode(.middle).help(f.label).accessibilityLabel(f.label)
+                Text(path.last ?? f.label).font(.system(size: 14, weight: .medium))
+            }.lineLimit(1).truncationMode(.middle).help(f.label)
+                .accessibilityElement(children: .ignore).accessibilityLabel(f.label)
             Spacer(minLength: 0)
+            if up?.disabled == false, let home = page.field("watch-home") { action(home) }
             if let refresh = page.field("watch-refresh") { action(refresh) }
             if let more = page.field("watch-tools") { action(more) }
-        }
+        }.frame(minHeight: 32)
     }
 
     func librarySummary(_ facts: [String: String]) -> some View {
@@ -1234,24 +1244,40 @@ private extension FormBody {
 
     func libraryItem(_ entry: LibraryEntry) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: entry.folder ? "folder.fill" : "play.circle.fill")
-                .font(.system(size: 18)).frame(width: 23, height: 24).foregroundStyle(tint)
+            if entry.folder {
+                Image(systemName: "folder.fill").font(.system(size: 18)).foregroundStyle(tint)
+                    .frame(width: 26, height: 24).accessibilityLabel(tr("Папка", "Folder"))
+            } else {
+                ZStack {
+                    Circle().fill(tint.opacity(0.12))
+                    if let progress = entry.fraction {
+                        Circle().trim(from: 0, to: min(1, max(0, progress)))
+                            .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    Image(systemName: "play.fill").font(.system(size: 10)).offset(x: 1)
+                }.frame(width: 26, height: 26).foregroundStyle(tint).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.name).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading).help(entry.name)
-                if !entry.folder {
-                    Text(entry.caption).foregroundStyle(secondaryInk).font(.system(size: 11.5)).lineLimit(2)
-                    if let position = entry.position, !position.isEmpty {
-                        HStack(spacing: 7) {
-                            if let progress = entry.fraction {
-                                TransferBar(fraction: progress, tint: tint).frame(width: 65, height: 3)
-                            }
-                            Text(position).font(.system(size: 11)).monospacedDigit().foregroundStyle(tint)
-                        }.padding(.top, 1)
+                HStack(spacing: 6) {
+                    Text(entry.name).lineLimit(2).truncationMode(.middle).help(entry.name)
+                    Spacer(minLength: 0)
+                    if entry.folder {
+                        Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    } else if let position = entry.position, !position.isEmpty {
+                        let resume = tr("Продолжить с ", "Resume at ") + position
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                            Text(position).monospacedDigit()
+                        }.font(.system(size: 11)).foregroundStyle(tint).fixedSize()
+                            .accessibilityElement(children: .ignore).accessibilityLabel(resume).help(resume)
                     }
                 }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
+                if !entry.caption.isEmpty {
+                    Text(entry.caption).foregroundStyle(secondaryInk).font(.system(size: 11.5)).lineLimit(2)
+                }
+            }.multilineTextAlignment(.leading)
         }
     }
 
@@ -1300,9 +1326,23 @@ private extension FormBody {
     }
 
     @ViewBuilder func plot(_ f: Field, title: String, height: CGFloat) -> some View {
+        let empty = f.samples?.isEmpty != false
+        // Without samples the controller may send a multi-line terminal note instead of a peak.
         let item = Item(id: f.id, title: "", stage: "", state: "", amount: "", rate: "", eta: "",
-                        action: "", fraction: nil, graph: f.samples ?? [], peak: f.label)
+                        action: "", fraction: nil, graph: f.samples ?? [], peak: empty ? "" : f.label)
+        // Reserve the chart's own height so the selector stays under the pointer
+        // when switching to a range with no measurements, or awaiting the first one.
         SpeedGraph(model: model, job: item, tint: tint, range: title, height: height)
+            .lineLimit(1).minimumScaleFactor(0.85)
+            .opacity(empty ? 0 : 1).accessibilityHidden(empty).allowsHitTesting(!empty)
+            .overlay {
+                if empty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "chart.xyaxis.line").font(.system(size: 19)).accessibilityHidden(true)
+                        Text(tr("За этот период нет замеров", "No readings for this period")).font(.system(size: 12))
+                    }.foregroundStyle(.secondary)
+                }
+            }
     }
 
     @ViewBuilder func playback(_ f: Field) -> some View {
@@ -1335,6 +1375,12 @@ private extension FormBody {
 }
 
 private extension FormBody {
+    func detailPeriod(_ f: Field) -> some View {
+        FlowSegments(labels: WorkspaceControls.periods.map(periodLabel), selected: f.index, target: scrollTarget) { i in
+            if f.index != i { hub.send("choose", id: f.id, value: i, from: page) }
+        }
+    }
+
     @ViewBuilder func details(_ f: Field) -> some View {
         let info = page.field("detail-status")?.facts ?? [:]
         switch f.key {
@@ -1356,19 +1402,12 @@ private extension FormBody {
                 Text(error).foregroundStyle(.orange).font(.system(size: 12)).textSelection(.enabled)
             }
         case "detail-period":
-            FlowSegments(labels: [60, 600, 3600, 0].map(periodLabel), selected: f.index, target: scrollTarget, compact: true) { i in
-                if f.index != i { hub.send("choose", id: f.id, value: i, from: page) }
-            }
+            detailPeriod(f)
         case "detail-graph":
-            if f.samples?.isEmpty == false {
-                let speed = page.field("detail-current-speed")?.label ?? ""
-                plot(f, title: speed.hasSuffix("—") ? tr("Скорость", "Speed") : speed, height: 108)
-                    .id(page.field("detail-period")?.selectedTitle)
-            } else {
-                Text(tr("За этот период нет замеров", "No readings for this period"))
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 56)
-            }
+            let speed = page.field("detail-current-speed")?.label ?? ""
+            plot(f, title: speed.hasSuffix("—") ? tr("Скорость", "Speed") : speed, height: 108)
+                .id(page.field("detail-period")?.selectedTitle)
+            if let period = page.field("detail-period") { detailPeriod(period) }
             HStack(spacing: 6) {
                 metric(tr("Средняя", "Average"), info["average"] ?? "—", .leading)
                 metric(tr("Прошло", "Elapsed"), info["elapsed"] ?? "—", .center)
