@@ -313,6 +313,7 @@ class Workspace(FlowApp):
         self.pick_lock = threading.Lock()
         self.picked_path = None
         self.prewarmed = False
+        self.pending_setup_step = None
 
     def notify(self, message, *, title="", severity="information", timeout=5, **kwargs):
         self.banner = redacted((title + "  " if title else "") + str(message))
@@ -693,6 +694,14 @@ class Workspace(FlowApp):
                     return False
                 widget.value = value
         elif op == "press" and isinstance(widget, Button) and request.get("revision") == current["revision"]:
+            # Button.press queues its event. Two presses can arrive before
+            # the first one moves the setup screen and changes its revision.
+            if widget.id in {"setup-next", "setup-back"}:
+                if self.pending_setup_step == current["revision"]:
+                    return False
+                # The last step can fail validation and must stay retryable.
+                if widget.id == "setup-back" or self.screen.step < len(self.screen.steps) - 1:
+                    self.pending_setup_step = current["revision"]
             widget.press()
         else:
             return False

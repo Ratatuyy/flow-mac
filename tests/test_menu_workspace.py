@@ -453,18 +453,39 @@ async def test_menu_setup_steps_and_rejected_stale_step(app, monkeypatch):
     monkeypatch.setattr(setup_view, "drive_names", lambda: [])
     monkeypatch.setattr(setup_view, "mounted_volumes", lambda: [])
     async with app.run_test(size=(140, 45)) as pilot:
+        async def step(index):
+            # Wait for the requested page, not a fixed delay on a busy runner.
+            async with asyncio.timeout(4):
+                while True:
+                    current = app.view()
+                    if any(f["key"] == "setup-step" and f["index"] == index for f in current["fields"]):
+                        return current
+                    await pilot.pause(.02)
+
         await tab(app, pilot, "settings")
-        view = await act(app, pilot, "setup-open")
+        assert app.apply(request(app.view(), "setup-open"))
+        view = await step(0)
         assert view["modal"] == "QuickSetup"
         initial = request(view, "setup-next")
-        view = await act(app, pilot, "setup-next")
+        assert app.apply(initial)
+        assert not app.apply(initial)  # second press while the first event is still queued
+        view = await step(1)
         assert not app.apply(initial)
         assert find(view, "setup-folder")
-        view = await act(app, pilot, "setup-next")
+        back = request(view, "setup-back")
+        assert app.apply(back) and not app.apply(back)
+        view = await step(0)
+        for target in (1, 2):
+            assert app.apply(request(view, "setup-next"))
+            view = await step(target)
         assert find(view, "setup-login")
-        view = await act(app, pilot, "setup-next")
+        assert app.apply(request(view, "setup-next"))
+        view = await step(3)
         assert find(view, "setup-result")
-        await act(app, pilot, "setup-cancel")
+        assert app.apply(request(view, "setup-cancel"))
+        async with asyncio.timeout(4):
+            while app.view()["modal"]:
+                await pilot.pause(.02)
         assert Database().setting("setup_done") and config() == original
 
 
