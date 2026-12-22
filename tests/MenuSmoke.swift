@@ -404,7 +404,8 @@ import SwiftUI
         // Reproduce the system-wide mouse-down followed by the button action.
         let anchor = buttonWindow.frame
         let logo = button.image!
-        app.outsideClick(at: NSPoint(x: anchor.midX, y: anchor.midY), type: .leftMouseDown)
+        let icon = NSPoint(x: anchor.midX, y: anchor.midY)
+        app.outsideClick(at: icon, type: .leftMouseDown, inStatusSession: false)
         precondition(panel.presented)
         app.show(settings: false)
         precondition(!panel.presented && !button.isHighlighted)
@@ -413,25 +414,37 @@ import SwiftUI
             precondition(button.image === logo, "Dismissal repainted the logo")
         }
         precondition(!panel.isVisible)
+
+        // The remote menu bar delivers the opening release, then a second
+        // press without a corresponding target/action. No performClick here.
+        app.show(settings: false)
+        app.outsideClick(at: icon, type: .leftMouseUp, inStatusSession: true)
+        precondition(panel.presented)
+        app.outsideClick(at: icon, type: .leftMouseDown, inStatusSession: true)
+        app.outsideClick(at: icon, type: .leftMouseUp, inStatusSession: true)
+        precondition(!panel.presented && button.image === logo)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        precondition(!panel.isVisible)
+
         app.show(settings: true)
         precondition(panel.presented && model.settings)
         let outside = NSPoint(x: panel.frame.minX - 50, y: panel.frame.minY - 50)
-        app.outsideClick(at: outside, type: .leftMouseDown)
+        app.outsideClick(at: outside, type: .leftMouseDown, inStatusSession: true)
         #if compiler(>=6.4)
         if #available(macOS 27, *) {
             app.statusItemDidEndExpandedInterfaceSession(app.status, animated: false)
             precondition(panel.presented, "Ending the system highlight cancelled a potential file drop")
         }
         #endif
-        app.outsideClick(at: .init(x: outside.x + 12, y: outside.y), type: .leftMouseDragged)
-        app.outsideClick(at: outside, type: .leftMouseUp)
+        app.outsideClick(at: .init(x: outside.x + 12, y: outside.y), type: .leftMouseDragged, inStatusSession: true)
+        app.outsideClick(at: outside, type: .leftMouseUp, inStatusSession: true)
         precondition(panel.presented)
         panel.choosing = true
-        app.outsideClick(at: outside, type: .rightMouseDown)
+        app.outsideClick(at: outside, type: .rightMouseDown, inStatusSession: true)
         panel.choosing = false
         precondition(panel.presented)
-        app.outsideClick(at: outside, type: .leftMouseDown)
-        app.outsideClick(at: outside, type: .leftMouseUp)
+        app.outsideClick(at: outside, type: .leftMouseDown, inStatusSession: true)
+        app.outsideClick(at: outside, type: .leftMouseUp, inStatusSession: true)
         precondition(!panel.presented)
         app.show(settings: false)
         try? await Task.sleep(nanoseconds: 360_000_000)

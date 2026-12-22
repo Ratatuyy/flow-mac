@@ -1458,7 +1458,10 @@ private struct Dashboard: View {
         #if !FLOW_SMOKE
         outside = NSEvent.addGlobalMonitorForEvents(matching: [
             .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown
-        ]) { [weak self] event in self?.outsideClick(at: event.locationInWindow, type: event.type) }
+        ]) { [weak self] event in
+            guard let self else { return }
+            self.outsideClick(at: event.locationInWindow, type: event.type, inStatusSession: self.trackingStatusItem)
+        }
         #endif
     }
 
@@ -1469,10 +1472,18 @@ private struct Dashboard: View {
 
     private var outsidePress: NSPoint?
 
-    func outsideClick(at point: NSPoint, type: NSEvent.EventType) {
+    func outsideClick(at point: NSPoint, type: NSEvent.EventType, inStatusSession: Bool) {
         guard panel.presented, !panel.choosing, panel.attachedSheet == nil,
-              !panel.frame.contains(point), status.button?.window?.frame.contains(point) != true else {
+              !panel.frame.contains(point) else {
             outsidePress = nil
+            return
+        }
+        if status.button?.window?.frame.contains(point) == true {
+            // During an expanded session the menu bar host reports subsequent
+            // presses only to the global monitor. The opening mouse-up also
+            // arrives here. Ordinary buttons still toggle in their own action.
+            outsidePress = nil
+            if inStatusSession && type == .leftMouseDown { panel.dismiss() }
             return
         }
         // Finder starts a file drag with the same press as an ordinary click.
