@@ -1446,9 +1446,12 @@ class FlowApp(App):
                         ]
                         fresh = j["state"] in ACTIVE and time.time() - j.get("progress_at", 0) < 8
                         if not compact:
+                            amount = encoding.amount_label(encoded) if encoded else byte_progress(j)
+                            if not self.companion:
+                                amount = amount.replace(" ", "").replace("/", " / ")
                             cells.extend(
                                 [
-                                    Text((encoding.amount_label(encoded) if encoded else byte_progress(j)).replace(" ", "").replace("/", " / "), no_wrap=True),
+                                    Text(amount, no_wrap=True),
                                     encoding.rate_label(encoded["rate"], encoded["estimated_rate"]) if encoded else pretty_bytes(j["speed"]) + _t("/с") if j["speed"] and fresh else "—",
                                     ("≈ " + remaining_label(eta)) if eta is not None else "—",
                                 ]

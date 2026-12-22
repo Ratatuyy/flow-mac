@@ -2,6 +2,12 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct QueueSummary: Decodable {
+    let ready, count: Int
+    let fraction: Double?
+    let target, amount, rate, elapsed, scope, eta: String
+}
+
 struct Field: Decodable, Identifiable {
     let id, key, kind: String
     let text, style, value: String?
@@ -12,11 +18,13 @@ struct Field: Decodable, Identifiable {
     let options: [String]?
     let rows: [[String]]?
     let progress: Double?
+    let summary: QueueSummary?
     let samples: [Sample]?
     var label: String { text ?? "" }
 }
 
 struct WorkspacePage: Decodable {
+    static let emptyQueueHeight: CGFloat = 375
     struct Picker: Decodable { let id, kind, path: String }
     let seq: Int
     let page, modal, screen, revision, choices, notice: String
@@ -37,7 +45,7 @@ struct WorkspacePage: Decodable {
         case "FilePreview": return 339
         case "AudioPicker": return 370
         case "":
-            if field("jobs")?.rows?.isEmpty == true { return 375 }
+            if field("jobs")?.rows?.isEmpty == true { return Self.emptyQueueHeight }
             if let history = field("history-table")?.rows, history.count < 4 {
                 return history.isEmpty ? 355 : 182 + CGFloat(history.count) * 76
             }
@@ -64,6 +72,7 @@ struct WorkspacePage: Decodable {
 
     func show(_ tab: String) {
         let first = route.isEmpty
+        if first, let page, page.modal.isEmpty, page.page != tab { self.page = nil }
         route = tab
         if child == nil { start() }
         if first { visible(true) }
@@ -182,6 +191,7 @@ struct WorkspacePage: Decodable {
     func send(_ op: String, id: String = "", value: Any = "", from source: WorkspacePage? = nil) {
         guard let input else { return }
         let origin = source ?? page
+        if !id.isEmpty, op != "picked", origin?.page != route { return }
         if op == "press", busy > 0 { return }
         seq += 1
         let event: [String: Any] = ["op": op, "seq": seq, "id": id, "value": value,
@@ -232,6 +242,11 @@ struct WorkspaceView: View {
          MenuTab("help", "questionmark.circle", tr("Помощь", "Help"))]
     }
     private var modal: Bool { hub.page?.modal.isEmpty == false }
+    private var loadingHeight: CGFloat {
+        // Without a first snapshot the idle queue would grow to full height
+        // and immediately shrink again when the controller responds.
+        hub.route == "queue" && model.data.count == 0 ? WorkspacePage.emptyQueueHeight : 558
+    }
     private var title: String {
         switch hub.page?.modal ?? "" {
         case "Confirm": return tr("Подтверждение", "Confirm")
@@ -287,12 +302,15 @@ struct WorkspaceView: View {
                     Button(tr("Повторить", "Retry")) { hub.show(hub.route) }
                     Button(tr("Открыть терминал", "Open Terminal")) { model.send(hub.route == "queue" ? "queue" : "add") }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let page = hub.page, page.page == hub.route {
+            } else if let page = hub.page {
                 if !page.notice.isEmpty {
                     Text(page.notice).font(.system(size: 12)).foregroundStyle(page.warning ? .orange : tint)
                         .lineLimit(4).help(page.notice).padding(.vertical, 6)
                 }
+                // Keep the previous form on screen during the local round trip.
+                // It must not accept an action meant for the next tab.
                 FormBody(hub: hub, model: model, page: page, tint: tint).id(page.screen)
+                    .allowsHitTesting(page.page == hub.route)
                     .transition(.opacity)
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -300,7 +318,7 @@ struct WorkspaceView: View {
         }
         .animation(transition, value: hub.page?.screen)
         .animation(transition, value: hub.page?.fields.map(\.id))
-        .frame(height: min(hub.page?.preferredHeight ?? 558,
+        .frame(height: min(hub.page?.preferredHeight ?? loadingHeight,
                            max(220, (hub.panel?.screen?.visibleFrame.height ?? 720) - 62)))
     }
 }
@@ -340,7 +358,7 @@ private struct FormBody: View {
             if footerKeys.contains(field.key) { return false }
             switch field.key {
             case "source-hint": return page.field("source-kind")?.index != 0
-            case "watch-iina", "watch-web", "analysis-status": return false
+            case "watch-iina", "watch-web", "analysis-status", "queue-totals": return false
             case "browse", "watch-tools", "watch-up", "watch-refresh", "prefs-language", "native-source-folder",
                  "play-web", "download-video", "tp-none", "help-more", "cloud-source-picker":
                 return !pairedKeys.contains(field.key)
@@ -380,6 +398,10 @@ private struct FormBody: View {
                 Text(status.label).font(.system(size: 12)).foregroundStyle(tint).lineLimit(3)
                     .help(status.label).padding(.top, 4)
             }
+            if let totals = page.field("queue-totals")?.summary {
+                Divider().padding(.top, 5)
+                summary(totals).padding(.top, 10).padding(.bottom, 4)
+            }
             if !footer.isEmpty {
                 Divider().padding(.top, 6).padding(.bottom, 11)
                 HStack(spacing: 7) {
@@ -391,6 +413,51 @@ private struct FormBody: View {
             }
         }
     }
+    func summary(_ totals: QueueSummary) -> some View {
+        HStack(spacing: 13) {
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle().stroke(.primary.opacity(0.12), lineWidth: 3)
+                    if let fraction = totals.fraction {
+                        Circle().trim(from: 0, to: min(1, max(0, fraction)))
+                            .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(reduced ? nil : .easeOut(duration: 0.23), value: fraction)
+                        Text("\(Int(fraction * 100))%").font(.system(size: 12, weight: .medium))
+                    } else {
+                        Image(systemName: "ellipsis").foregroundStyle(secondaryInk)
+                    }
+                }.frame(width: 42, height: 42)
+                HStack(spacing: 3) {
+                    Image(systemName: "checkmark").font(.system(size: 9, weight: .medium))
+                    Text("\(totals.ready) " + tr("из", "of") + " \(totals.count)")
+                }.font(.system(size: 11)).foregroundStyle(secondaryInk)
+            }.frame(width: 57).accessibilityElement(children: .combine)
+                .accessibilityLabel(tr("Готово", "Completed") + " \(totals.ready) " + tr("из", "of") + " \(totals.count)")
+                .accessibilityValue(totals.fraction.map { "\(Int($0 * 100))%" } ?? tr("Размер уточняется", "Size pending"))
+            VStack(spacing: 7) {
+                HStack(spacing: 5) {
+                    Text(totals.target).foregroundStyle(secondaryInk).help(totals.target)
+                    Spacer(minLength: 0)
+                    Text(totals.amount).layoutPriority(1)
+                }.font(.system(size: 12.5))
+                HStack(spacing: 4) {
+                    metric(tr("Средняя", "Average"), totals.rate, .leading)
+                    metric(tr("Прошло", "Elapsed"), totals.elapsed, .center)
+                    metric(totals.scope, totals.eta, .trailing)
+                }
+            }
+        }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.78)
+    }
+
+    func metric(_ label: String, _ value: String, _ alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            Text(label).font(.system(size: 11)).foregroundStyle(secondaryInk)
+            Text(value).font(.system(size: 12))
+        }.frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
+            .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder func line(_ f: Field) -> some View {
         if f.key == "destination-summary" || f.key == "library-summary" {
             HStack(spacing: 8) {
@@ -491,7 +558,19 @@ private struct FormBody: View {
                 .background(.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 10))
         case "toggle": toggle(f, label: f.label)
         case "label": Text(f.label).foregroundStyle(secondaryInk).font(.system(size: 12))
-        case "total": Text(f.label).monospacedDigit().font(.system(size: 12)).foregroundStyle(tint)
+        case "capacity":
+            VStack(alignment: .leading, spacing: 8) {
+                Text(tr("Свободное место", "Available space")).fontWeight(.medium)
+                let disks = f.rows ?? []
+                ForEach(disks.indices, id: \.self) { i in
+                    HStack {
+                        Text(disks[i].first ?? "").foregroundStyle(secondaryInk)
+                        Spacer()
+                        Text(disks[i].last ?? "").monospacedDigit()
+                    }.accessibilityElement(children: .combine)
+                }
+                Divider()
+            }.padding(.top, 3)
         case "note": Text(f.label).font(.system(size: 12)).foregroundStyle(secondaryInk)
         case "table": table(f)
         case "progress": ProgressView(value: f.progress).tint(tint)
@@ -567,20 +646,22 @@ private struct FormBody: View {
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         .background(Color.primary.opacity(active ? 0.12 : pointer == key ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 10))
                 }.buttonStyle(Press()).onHover { pointer = $0 ? key : "" }
+                    .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
             }
         }
     }
 
     @ViewBuilder func record(_ key: String, _ row: [String]) -> some View {
         if key == "jobs", row.count >= 7 {
-            let value = Double(row[2].filter { $0.isNumber || $0 == "." }) ?? 0
+            let percent = row[2].replacingOccurrences(of: ",", with: ".")
+            let value = Double(percent.filter { $0.isNumber || $0 == "." }) ?? 0
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Text(row[0]).lineLimit(2).truncationMode(.middle)
                     Spacer()
                     Text(row[2]).foregroundStyle(tint)
                 }
-                ProgressView(value: min(100, value), total: 100).tint(tint).controlSize(.small)
+                TransferBar(fraction: value / 100, tint: tint).frame(height: 4).id(row[0])
                 HStack {
                     Text(row[1])
                     Spacer()

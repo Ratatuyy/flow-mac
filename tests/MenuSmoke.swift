@@ -123,6 +123,22 @@ import SwiftUI
         model.hub.page = fixture("")
         await verifyTransition(growing: true)
         precondition(app.panel.frame.height == fullHeight)
+        // A live total, including an unknown size, cannot resize the window.
+        for fraction in ["0.28", "null", "0.91"] {
+            let raw = """
+            {"seq":1,"page":"queue","modal":"","screen":"Q","revision":"1",
+             "choices":"1","notice":"","warning":false,"fields":[
+              {"id":"1","key":"jobs","kind":"table","depth":0,"disabled":false,
+               "rows":[["Movie","Downloading","0,5%","1 MB / 200 MB","1 MB/s","—","1s"]]},
+              {"id":"2","key":"queue-totals","kind":"total","depth":0,"disabled":false,
+               "summary":{"fraction":\(fraction),"ready":1,"count":2,"target":"Google Drive",
+               "amount":"2 GB / 5 GB","rate":"1 MB/s","elapsed":"2 min","scope":"To Drive","eta":"—"}}]}
+            """
+            model.hub.route = "queue"
+            model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+            await verifyTransition(growing: true)
+            precondition(app.panel.frame.height == fullHeight)
+        }
         model.hub.back()
         await verifyTransition(growing: false)
 
@@ -173,6 +189,12 @@ import SwiftUI
         precondition(app.status.button?.image != nil && app.status.button?.title.isEmpty == true)
         await verifyTransition(growing: false)
         capture(host, "empty")
+        model.hub.page = nil
+        model.hub.route = "queue"
+        await verifyTransition(growing: true)
+        precondition(app.panel.frame.height == WorkspacePage.emptyQueueHeight + 30)
+        model.hub.back()
+        await verifyTransition(growing: false)
         model.settings = true
         try? await Task.sleep(nanoseconds: 85_000_000)
         model.settings = false

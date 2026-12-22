@@ -25,6 +25,7 @@ from . import dialogs, encoding_status, i18n
 from .config import pretty_bytes
 from .help_view import HelpView
 from .history_view import HistoryGraph, clock
+from .menubar import time_text
 from .playback_view import PlaybackGraph
 from .queue_view import QueueTotals
 from .safety import redacted
@@ -70,6 +71,46 @@ def chart(widget):
     return {"kind": "graph", "samples": samples, "text": max(samples, key=lambda s: s["value"])["rate"]}
 
 
+def quantity(label):
+    value = label.replace(".0 ", " ")
+    return value if i18n.LANGUAGE == "en" else value.replace(".", ",")
+
+
+def queue_summary(t):
+    """Display the same destination-aware totals as the terminal, without parsing its table."""
+    en = i18n.LANGUAGE == "en"
+
+    if t["unknown"]:
+        lower_bound = max(t["received"], t["total"])
+        total = "≥ " + pretty_bytes(lower_bound) if lower_bound else "—"
+    else:
+        total = ("≈ " if t["approximate"] else "") + pretty_bytes(t["total"])
+    return dict(fraction=t["fraction"], ready=t["ready"], count=t["count"], target=t["target"],
+                amount=quantity(pretty_bytes(t["received"]) + " / " + total),
+                rate=quantity(pretty_bytes(t["average"])) + i18n.translate("/с") if t["average"] else "—",
+                elapsed=time_text(t["elapsed"], en), scope=t["eta_scope"],
+                eta=("≈ " if t["eta"] else "") + time_text(t["eta"], en))
+
+
+def free_space(info):
+    """Use the cached quota snapshot. Opening settings never polls a disk or Drive."""
+    def available(key):
+        if info.get(key) is not None:
+            return i18n.translate("{:.0f} ГБ").format(info[key] / 1e9)
+        state = info.get(key + "_state", "loading")
+        if state == "loading":
+            return "…"
+        return i18n.translate("не подключён") if state == "disconnected" else i18n.translate("недоступно")
+
+    disks = [["MacBook", available("mac")]]
+    if info.get("storage_label"):
+        disks.append([info["storage_label"], available("storage")])
+    if info.get("cloud_state", "none") != "none":
+        drive = info.get("cloud_remote", "gdrive:").startswith(("gdrive", "flow-"))
+        disks.append([i18n.translate("Google Диск" if drive else "Облако"), available("cloud")])
+    return disks
+
+
 def rows(widget):
     if isinstance(widget, ListView):
         return [(id(child), [text(child.query_one(Static))]) for child in widget.children]
@@ -82,6 +123,10 @@ def rows(widget):
         if widget.id == "jobs":
             cells[0] = re.sub(r"^[↓↑⬇⬆]\s*", "", cells[0])
             cells[2] = cells[2].split("%")[0].strip() + "%"
+            if len(cells) >= 7:
+                cells[3] = quantity(cells[3])
+                cells[4] = quantity(cells[4])
+                cells[5] = re.sub(r"(?<=[дчмhdm])(?=\d)", " ", cells[5])
         if widget.id in ("analysis", "tp-files"):
             key = (widget.id, len(result), cells[1])
         result.append((key, cells))
@@ -164,12 +209,16 @@ class Workspace(FlowApp):
         elif isinstance(widget, ProgressBar):
             data = dict(kind="progress", progress=widget.percentage)
         elif isinstance(widget, QueueTotals):
-            widget.layout_width = 100
-            data = dict(kind="total", text=words(widget.render()))
+            if not widget.totals:
+                return
+            data = dict(kind="total", summary=queue_summary(widget.totals))
         elif isinstance(widget, Markdown):
             page = self.query_one(HelpView).page
             data = dict(kind="manual", text=i18n.help_path("help-brief" if page == "brief" else "help").read_text())
         elif isinstance(widget, Static):
+            if "prefs-title" in widget.classes and widget.parent.id == "page-space":
+                yield base | dict(key="capacity", kind="capacity", rows=free_space(self.capacity_info))
+                return
             value = text(widget)
             if not value:
                 return
@@ -219,9 +268,6 @@ class Workspace(FlowApp):
         root = self.screen if modal else self.query_one("#" + tab)
         self.actions = {}
         fields = list(self.controls(root))
-        if not modal and tab == "queue":
-            fields.insert(0, dict(id="capacity", key="health", depth=0, disabled=False,
-                                  kind="note", text=text(self.query_one("#health"))))
         target = []
         choices = []
         for uid, (widget, keys) in self.actions.items():

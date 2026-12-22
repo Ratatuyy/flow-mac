@@ -10,7 +10,7 @@ import pytest
 from flow import dialogs
 from flow.config import config, save_config
 from flow.db import Database
-from flow.menu_ui import Workspace
+from flow.menu_ui import Workspace, queue_summary
 from flow.ui_torrent import TorrentPicker
 from flow.watch_view import WatchBrowser
 from flow.worker import perform
@@ -83,11 +83,52 @@ async def test_menu_local_file_to_history(app, tmp_path, monkeypatch):
         assert (dest / source.name).read_bytes() == source.read_bytes() == payload
         app.refresh_queue()
         assert find(app.view(), "jobs")["rows"] == []
+        assert "queue-totals" not in {field["key"] for field in app.view()["fields"]}
         assert find(await tab(app, pilot, "history"), "history-table")["rows"][0][0] == source.name
         view = await act(app, pilot, "history-details")
         assert view["modal"] == "Details"
         await act(app, pilot, "close")
         assert not find(await tab(app, pilot, "new"), "sources")["value"]
+
+
+async def test_menu_queue_totals_and_free_space_are_separate(app, tmp_path):
+    db = Database()
+    first = db.add("http", "https://example.invalid/one", "one", str(tmp_path), {})
+    second = db.add("http", "https://example.invalid/two", "two", str(tmp_path), {})
+    db.update(first, state="done", bytes_total=2_000_000_000)
+    db.update(second, state="downloading", bytes_total=4_000_000_000, bytes_done=1_000_000_000)
+    async with app.run_test(size=(140, 45)) as pilot:
+        view = await tab(app, pilot, "queue")
+        assert not {"health", "capacity"} & {f["key"] for f in view["fields"]}
+        summary = find(view, "queue-totals")["summary"]
+        assert (summary["ready"], summary["count"], summary["fraction"]) == (1, 2, .5)
+        assert summary["amount"] == "3 ГБ / 6 ГБ"
+        assert "1 ГБ / 4 ГБ" in [row[3] for row in find(view, "jobs")["rows"]]
+        db.update(second, bytes_total=0, bytes_done=0)
+        app.refresh_queue()
+        assert "Размер уточняется" in [row[3] for row in find(app.view(), "jobs")["rows"]]
+        settings = await tab(app, pilot, "settings")
+        picker = find(settings, "prefs-picker")
+        app.capacity_info = dict(mac=9_000_000_000, storage_label="SSD", storage_state="disconnected",
+                                 cloud=50_000_000_000, cloud_state="ready", cloud_remote="gdrive-test:")
+        settings = await act(app, pilot, "prefs-picker", "choose", picker["options"].index("Место на диске"))
+        disks = dict(find(settings, "capacity")["rows"])
+        assert disks["MacBook"].endswith("ГБ") and disks["SSD"] == "не подключён"
+        assert disks["Google Диск"] == "50 ГБ"
+
+
+def test_menu_partial_sizes_and_current_stage_eta(monkeypatch):
+    from flow import i18n
+    t = dict(fraction=None, ready=0, count=2, received=2_500_000_000, total=0, unknown=2,
+             average=1_000_000, elapsed=90, eta=None, eta_scope="Осталось", target="На MacBook")
+    info = queue_summary(t)
+    assert info["fraction"] is None and info["amount"] == "2,5 ГБ / ≥ 2,5 ГБ"
+    assert info["eta"] == "—" and info["elapsed"] == "1 мин 30 с"
+    monkeypatch.setattr(i18n, "LANGUAGE", "en")
+    info = queue_summary(dict(t, eta=3900, eta_scope="Encoding", target="Video versions",
+                              unknown=0, total=10_000_000_000, approximate=True, fraction=.25))
+    assert info["rate"] == "1 MB/s" and info["amount"] == "2.5 GB / ≈ 10 GB"
+    assert info["scope"] == "Encoding" and info["eta"] == "≈ 1 h 5 min"
 
 
 async def test_menu_stale_or_hidden_controls_and_confirmation(app, tmp_path):

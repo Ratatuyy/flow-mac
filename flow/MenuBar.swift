@@ -286,6 +286,21 @@ struct SpeedGraph: View {
     }
 }
 
+struct TransferBar: View {
+    let fraction: Double
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        GeometryReader { area in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.20))
+                Capsule().fill(tint).frame(width: area.size.width * min(1, max(0, fraction)))
+                    .animation(reduced ? nil : .easeOut(duration: 0.23), value: fraction)
+            }
+        }.accessibilityHidden(true)
+    }
+}
+
 struct Press: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
@@ -563,22 +578,20 @@ private struct Dashboard: View {
                 }.padding(.vertical, 5)
             }
             Divider()
-            HStack(spacing: 10) {
-                Button { hub.show("new") } label: {
-                    Label(model.tr("Добавить", "Add"), systemImage: "plus").foregroundStyle(ink)
-                        .padding(.horizontal, 10).frame(height: 29).contentShape(Capsule())
-                }.buttonStyle(Press()).glass()
-                Spacer(minLength: 0)
-                Button { hub.show("queue") } label: {
-                    Text(model.tr("Очередь", "Queue")).frame(height: 29).contentShape(Rectangle())
-                }.buttonStyle(Press()).foregroundStyle(ink)
-                Spacer(minLength: 0)
-                Button { hub.show("library") } label: {
-                    Label(model.tr("Смотреть", "Watch"), systemImage: "play")
-                        .frame(height: 29).contentShape(Rectangle())
-                }.buttonStyle(Press()).foregroundStyle(ink)
+            HStack(spacing: 7) {
+                shortcut("new", "plus", model.tr("Добавить", "Add"))
+                shortcut("queue", "list.bullet", model.tr("Очередь", "Queue"))
+                shortcut("library", "play", model.tr("Смотреть", "Watch"))
             }.font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.88)
         }
+    }
+    func shortcut(_ tab: String, _ icon: String, _ title: String) -> some View {
+        Button { hub.show(tab) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                Text(title)
+            }.foregroundStyle(ink).frame(maxWidth: .infinity, minHeight: 29).contentShape(Capsule())
+        }.buttonStyle(Press()).glass().accessibilityLabel(title)
     }
     var ink: Color { scheme == .dark ? Color(white: 0.94) : Color(white: 0.09) }
 
@@ -587,13 +600,7 @@ private struct Dashboard: View {
         case "progress":
             VStack(spacing: 7) {
                 if let fraction = job.fraction {
-                    GeometryReader { area in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.secondary.opacity(0.20))
-                            Capsule().fill(tint).frame(width: area.size.width * fraction)
-                                .animation(reduced ? nil : .easeOut(duration: 0.23), value: fraction)
-                        }
-                    }.frame(height: 5)
+                    TransferBar(fraction: fraction, tint: tint).frame(height: 5)
                 }
                 HStack {
                     Text(job.amount).foregroundStyle(.secondary)
@@ -649,7 +656,12 @@ private struct Dashboard: View {
     private var startHeight: CGFloat = 0
     private var endHeight: CGFloat = 0
     private var started: CFTimeInterval = 0
-    private var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private var reduced: Bool {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return true }
+        // Window fades and frame callbacks can stall until the display wakes.
+        let number = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        return CGDisplayIsAsleep(number ?? CGMainDisplayID()) != 0
+    }
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
 
@@ -710,6 +722,15 @@ private struct Dashboard: View {
             let link = displayLink(target: self, selector: #selector(step(_:)))
             stopResize = { link.invalidate() }
             link.add(to: .main, forMode: .common)
+            // A sleeping display can stop sending ticks in the middle of a
+            // resize. Finish only this transition, never a newer one.
+            let stamp = started
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+                guard let self, self.stopResize != nil, self.started == stamp else { return }
+                self.freezeHeight()
+                self.endHeight = height
+                self.setHeight(height)
+            }
         } else {
             setHeight(height)
         }
@@ -742,9 +763,10 @@ private struct Dashboard: View {
         setFrame(NSRect(x: x, y: y, width: size.width, height: endHeight), display: true)
         closing = nil
         ignoresMouseEvents = false
-        alphaValue = reduced ? 1 : 0
+        let animate = !reduced
+        alphaValue = animate ? 0 : 1
         makeKeyAndOrderFront(button)
-        if !reduced {
+        if animate {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.14
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
