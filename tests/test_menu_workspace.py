@@ -79,6 +79,63 @@ async def test_native_tab_wins_over_late_focus_and_audio_probe(app, tmp_path, mo
         assert result["page"] == "history" and not result["notice"] and not result["modal"]
 
 
+async def test_file_drop_only_fills_current_add_form(app, tmp_path):
+    docs = tmp_path / "Flow files"
+    docs.mkdir()
+    movie = tmp_path / "Clip.mp4"
+    movie.write_bytes(b"test")
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        screen = app.view()["screen"]
+
+        def drop(*files):
+            return app.apply(dict(op="drop", screen=screen, value=list(files)))
+
+        for bad in ("https://example.invalid/file", "relative", "/a\n/b", "/foo\0"):
+            assert not drop(bad)
+        assert drop(str(movie), str(docs))
+        await pilot.pause(.15)
+        view = app.view()
+        assert find(view, "source-kind")["index"] == 2
+        assert find(view, "sources")["value"] == f"{movie}\n{docs}"
+        assert not find(view, "delete-original")["on"]
+        await act(app, pilot, "delete-original", "check", True)
+        assert drop(str(movie))
+        await pilot.pause(.15)
+        assert not find(app.view(), "delete-original")["on"]
+        assert drop(str(tmp_path / "example.TORRENT"))
+        await pilot.pause(.15)
+        assert find(app.view(), "source-kind")["index"] == 1
+        await tab(app, pilot, "queue")
+        assert not drop(str(movie))
+        assert not Database().jobs()
+
+
+async def test_menu_history_has_only_recorded_phases_and_prefers_download(app, tmp_path):
+    db = Database()
+    job = db.add("http", "https://example.invalid/clip", "Clip", str(tmp_path), {})
+    for phase, speed in [("downloading", 900), ("uploading", 400)]:
+        db.update(job, state=phase)
+        db.update(job, speed=speed, progress_at=time.time())
+    db.update(job, state="done", finished=time.time())
+    async with app.run_test(size=(140, 45)) as pilot:
+        await tab(app, pilot, "history")
+        view = await act(app, pilot, "history-details")
+        assert len(find(view, "detail-phase")["options"]) == 2
+        assert find(view, "detail-graph")["style"] == "downloading"
+        assert find(view, "detail-graph")["samples"][0]["value"] == 900
+        view = await act(app, pilot, "detail-phase", "choose", 1)
+        assert find(view, "detail-graph")["samples"][0]["value"] == 400
+        view = await act(app, pilot, "detail-technical", "check", True)
+        assert find(view, "detail-events")["rows"]
+        assert "example.invalid" not in str(find(view, "detail-events"))
+        await act(app, pilot, "close")
+        with db.connect() as conn:
+            conn.execute("DELETE FROM transfer_samples WHERE job_id=? AND phase='uploading'", (job,))
+        view = await act(app, pilot, "history-details")
+        assert not any(f["key"] == "detail-phase" for f in view["fields"])
+
+
 async def test_menu_local_file_to_history(app, tmp_path, monkeypatch):
     source = tmp_path / "A movie.txt"
     payload = b"local synthetic content" * 4096
@@ -185,6 +242,7 @@ async def test_queue_plot_is_lazy_and_bound_to_selected_job(app, tmp_path, monke
     async with app.run_test(size=(140, 45)) as pilot:
         view = await tab(app, pilot, "queue")
         assert not reads and "samples" not in find(view, "jobs")
+        assert find(view, "jobs")["transfers"][0]["id"] == one
         for period, peak in [(60, 100), (600, 200), (3600, 300), (0, 800)]:
             view = await act(app, pilot, "jobs", "queue-plot", period)
             table = find(view, "jobs")
@@ -193,6 +251,7 @@ async def test_queue_plot_is_lazy_and_bound_to_selected_job(app, tmp_path, monke
             assert table["span"] == pytest.approx(3795)
             assert max(s["value"] for s in table["samples"]) == peak
             assert table["style"] == "downloading"
+            assert table["average"]
         for value in (False, -25, 9, "60"):
             assert not app.apply(request(view, "jobs", "queue-plot", value))
         old = request(view, "jobs", "queue-plot", 60)
@@ -309,6 +368,7 @@ async def test_menu_sources_versions_and_torrent_selection(app, tmp_path):
         app.push_screen(TorrentPicker(info, str(tmp_path)))
         await pilot.pause(.2)
         assert find(app.view(), "tp-files")["rows"][0][0] == "✓"
+        assert "tp-hint" not in {f["key"] for f in app.view()["fields"]}
         view = await act(app, pilot, "tp-files", "choose", 0)
         assert find(view, "tp-files")["rows"][0][0] == "—"
         view = await act(app, pilot, "tp-none")

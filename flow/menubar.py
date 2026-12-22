@@ -181,9 +181,9 @@ def item(db, conn, job, now):
             peak = pretty_bytes(max(p["value"] for p in graph)) + _t("/с")
     if progress is not None:
         progress = min(1.0, max(0.0, progress))
-    return dict(id=job["id"], title=name[:240], stage=stage, state=state, fraction=progress,
+    return dict(id=job["id"], title=name[:240], stage=stage, state=state, fraction=progress, at=job["progress_at"] or 0,
                 amount=amount, rate=rate, eta=time_text(eta, i18n.LANGUAGE == "en"), graph=graph,
-                peak=peak, action=action_for(job))
+                peak=peak, action=action_for(job), encoding=encoding.is_encoding(job))
 
 
 def snapshot(db, now=None):

@@ -175,14 +175,18 @@ class Confirm(ModalScreen[bool]):
 class Details(ModalScreen):
     BINDINGS = [("escape", "close", _t("Закрыть"))]
 
-    def __init__(self, job):
+    def __init__(self, job, *, from_history=False):
         super().__init__()
         self.job = job
         self.phase = "encoding" if encoding.is_encoding(job) else job["state"] if job["state"] in ("downloading", "uploading", "processing") else "downloading"
         with Database().connect() as c:
-            last = c.execute("SELECT phase FROM transfer_samples WHERE job_id=? ORDER BY at DESC LIMIT 1", (job["id"],)).fetchone()
-        if last and job["state"] not in ("downloading", "uploading", "processing"):
-            self.phase = last["phase"]
+            phases = c.execute("SELECT phase, MAX(at) FROM transfer_samples WHERE job_id=? "
+                               "GROUP BY phase ORDER BY MAX(at) DESC", (job["id"],)).fetchall()
+        self.recorded_phases = [row[0] for row in phases]
+        if from_history and "downloading" in self.recorded_phases:
+            self.phase = "downloading"
+        elif phases and job["state"] not in ("downloading", "uploading", "processing"):
+            self.phase = phases[0][0]
         self.period = None
         self.follow_phase = True
         self.window = None
@@ -205,10 +209,13 @@ class Details(ModalScreen):
                 yield Static("", id="detail-file", classes="muted")
                 if self.job["kind"] == "torrent":
                     yield Button(_t("Изменить выбранные файлы…"), id="torrent-info", disabled=self.job["state"] != "paused")
-                with Collapsible(title=_t("Технические сведения"), collapsed=True):
-                    yield Static(Text(json.dumps({_t("источник"): self.job["source"], _t("попыток"): self.job["attempts"],
-                        _t("настройки"): self.job["options"], _t("события"): Database().events(self.job["id"])},
-                        ensure_ascii=False, indent=2)))
+                with Collapsible(title=_t("Технические сведения"), collapsed=True, id="detail-technical"):
+                    if self.app.companion:
+                        yield Static(" ", id="detail-events")
+                    else:
+                        yield Static(Text(json.dumps({_t("источник"): self.job["source"], _t("попыток"): self.job["attempts"],
+                            _t("настройки"): self.job["options"], _t("события"): Database().events(self.job["id"])},
+                            ensure_ascii=False, indent=2)))
             yield Button(_t("Закрыть"), id="close")
 
     def on_mount(self):
@@ -293,17 +300,24 @@ class Details(ModalScreen):
                 dates.append(label + ": " + datetime.fromtimestamp(at).astimezone().strftime("%d.%m.%Y %H:%M:%S"))
         eta = encoded["eta"] if encoded else transfer_eta(job)
         if self.app.companion:
+            self.menu_events = [[datetime.fromtimestamp(event["at"]).strftime("%d.%m  %H:%M:%S"),
+                                 STATES.get(event["state"], event["state"])] for event in events[job["id"]]]
             average = "—"
             if w and w["count"]:
                 average = (encoding.rate_label(w["average"]) if self.phase == "encoding"
                            else pretty_bytes(w["average"]) + _t("/с"))
             self.menu_facts = dict(state=state, percent=percent, amount=amount, average=average,
+                                   attempts=str(job["attempts"]), measurements=str(w["count"] if w else 0),
+                                   peak=((encoding.rate_label(w["peak"]) if self.phase == "encoding" else
+                                          pretty_bytes(w["peak"]) + _t("/с")) if w and w["count"] else "—"),
                                    destination=destination_label(job["dest"]), elapsed=remaining_label(elapsed),
                                    eta="≈ " + remaining_label(eta) if eta is not None else "—",
                                    error=job["error"] or "")
             self.menu_fraction = fraction
         info = (_t('Прошло активного времени: {}    Осталось: {}\n').format(remaining_label(elapsed), '≈ ' + remaining_label(eta) if eta is not None else '—')
                 + " · ".join(dates) + _t("\nНазначение: ") + destination_label(job["dest"]))
+        if self.app.companion:
+            info = destination_label(job["dest"]) + "\n" + "\n".join(dates)
         if job['kind'] == 'cloud':
             info += _t('\nСохранение выбранного файла с Google Drive без изменения качества. Облачный оригинал остаётся.')
             if job['meta'].get('cloud_cached_source'):
@@ -1432,6 +1446,8 @@ class FlowApp(App):
                     for label, width in columns:
                         table.add_column(label, width=width)
                     table.inline_graphs = {}
+                    if self.companion:
+                        table.menu_progress = {}
                 else:
                     table.add_column(_t("Задание"), width=24 if self.size.width < 85 else 40)
                     table.add_columns(_t("Состояние"), _t("Назначение"))
@@ -1443,6 +1459,9 @@ class FlowApp(App):
                         encoded = encodings.get(j["id"])
                         eta = encoded["eta"] if encoded else transfer_eta(j, now)
                         fraction = encoded["fraction"] if encoded else j["progress"]
+                        if self.companion:
+                            table.menu_progress[j["id"]] = dict(id=j["id"], state=j["state"],
+                                                               fraction=fraction, at=j["progress_at"] or 0)
                         percent = int(fraction * 100)
                         percent_text = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
                         filled = min(5, max(0, round(fraction * 5)))
@@ -1558,7 +1577,9 @@ class FlowApp(App):
                 route = _t("Сначала на Mac → ") + dest
             else:
                 route = _t("Сохранить → ") + dest
-            self.worker_status(route)
+            # The compact queue keeps the destination in the file details.
+            # Connection warnings and worker failures above must remain visible.
+            self.worker_status("" if self.companion else route)
         else:
             self.worker_status(
                 _t("Обнаружен прежний статус раздачи. Проверьте состояние Transmission.")
@@ -1771,7 +1792,8 @@ class FlowApp(App):
                 else:
                     self.queue_control(j["id"], action)
             elif action in ("details", "history-details"):
-                self.push_screen(Details(self.selected_job(action == "history-details")))
+                self.push_screen(Details(self.selected_job(action == "history-details"),
+                                         from_history=self.companion and action == "history-details"))
             elif action == "forget":
                 j = self.selected_job(True)
                 self.push_screen(

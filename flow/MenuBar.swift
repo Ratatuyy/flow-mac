@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 // The helper only receives presentation data through a private pipe.
 struct GraphPoint: Decodable, Equatable {
@@ -24,7 +25,7 @@ struct GraphPoint: Decodable, Equatable {
     }
 
     func toward(_ end: Self, fraction t: Double) -> Self {
-        Self(age: age + t * (end.age - age), value: value + t * (end.value - value), at: end.at)
+        Self(age: age + t * (end.age - age), value: value + t * (end.value - value), at: at + t * (end.at - at))
     }
 }
 
@@ -32,6 +33,7 @@ struct Sample: Decodable, Equatable {
     let age, value: Double
     let clock, rate: String
     var at: Double? = nil
+    var wall: Double? = nil
     var point: GraphPoint { GraphPoint(age: age, value: value, at: at ?? -age) }
 
     static func age(at x: CGFloat, width: CGFloat) -> Double {
@@ -49,7 +51,15 @@ struct Item: Decodable, Identifiable {
     let fraction: Double?
     let graph: [Sample]
     let peak: String
-    var progress: String { fraction.map { "\(Int($0 * 100 + 1e-8))%" } ?? "…" }
+    var at: Double? = nil
+    var encoding: Bool? = nil
+
+    static func percent(_ fraction: Double?, en: Bool) -> String {
+        guard let fraction else { return "…" }
+        if fraction >= 1 { return "100%" }
+        let value = min(999, max(0, Int((fraction * 1000).rounded())))
+        return "\(value / 10)" + (en ? "." : ",") + "\(value % 10)%"
+    }
 }
 
 struct Snapshot: Decodable {
@@ -75,6 +85,7 @@ struct Preferences: Codable {
 
 @MainActor final class Model: ObservableObject {
     let hub = Workspace()
+    let requestFit = PassthroughSubject<Void, Never>()
     @Published var data = Snapshot()
     @Published var prefs = Preferences()
     @Published var settings = false
@@ -93,6 +104,18 @@ struct Preferences: Codable {
     func tr(_ ru: String, _ en: String) -> String { data.en ? en : ru }
     var current: Item? {
         data.items.first { $0.id == selected } ?? data.items.first
+    }
+    // The queue and compact monitor poll independently. Use the same newest
+    // reading in both places, never crossing a job or stage boundary.
+    func progress(_ item: Item) -> Double? {
+        if hub.route == "queue", let row = hub.page?.field("jobs")?.transfers?.first(where: { $0.id == item.id }),
+           row.state == item.state, row.at > (item.at ?? 0) { return row.fraction }
+        return item.fraction
+    }
+    func progress(_ row: TransferReading) -> Double? {
+        if let item = data.items.first(where: { $0.id == row.id }), item.state == row.state,
+           (item.at ?? 0) >= row.at { return item.fraction }
+        return row.fraction
     }
     func receive(_ value: Snapshot) {
         if let previous = current, let selected,
@@ -131,7 +154,7 @@ struct Preferences: Codable {
     }
     func indicator(_ key: String, _ item: Item?) -> String {
         switch key {
-        case "percent": return item?.progress ?? "74%"
+        case "percent": return Item.percent(item.map { progress($0) } ?? 0.74, en: data.en)
         case "speed": return item?.rate ?? tr("12,4 МБ/с", "12.4 MB/s")
         case "time": return item?.eta ?? tr("18 мин", "18 min")
         default:
@@ -212,6 +235,46 @@ private struct Mark: View {
 struct GraphFrame: Equatable {
     let line: [GraphPoint]
     let top: Double
+
+    // Keep the leading segment until its right endpoint has crossed the
+    // viewport. An expired sample must never contribute to the new peak.
+    func extendingEdge(from old: Self) -> Self {
+        guard let first = line.first, first.age > 54, let next = line.dropFirst().first,
+              let edge = old.line.last(where: { $0.at < first.at }) else { return self }
+        let seconds = next.at - first.at
+        guard seconds > 0 else { return self }
+        let delta = (first.at - edge.at) * (first.age - next.age) / seconds
+        guard delta > 0, delta <= 6, first.age + delta >= 60 else { return self }
+        let tail = GraphPoint(age: first.age + delta, value: edge.value, at: edge.at)
+        return Self(line: [tail] + line, top: top)
+    }
+
+    // The drawn cubic has both control points at the midpoint in X. Invert
+    // its X coordinate before evaluating Y, so the marker sits on that path.
+    func reading(_ age: Double?) -> GraphPoint? {
+        guard let age, let first = line.first, let last = line.last,
+              age <= first.age + 0.001, age >= last.age - 0.001 else { return nil }
+        if age >= first.age { return first }
+        guard let i = line.firstIndex(where: { $0.age <= age }) else { return last }
+        let b = line[i]
+        if b.age == age || i == 0 { return b }
+        let a = line[i-1], gap = a.age - b.age
+        guard gap > 0, gap <= 6 else { return nil }
+        let x = (a.age - age) / gap
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<17 {
+            let t = (lo + hi) * 0.5
+            if t * (1.5 - 1.5*t + t*t) < x { lo = t } else { hi = t }
+        }
+        let t = (hi + lo) * 0.5
+        return GraphPoint(age: age, value: a.value + (b.value-a.value)*t*t*(3-2*t), at: a.at + (b.at-a.at)*x)
+    }
+
+    func moving(from old: Self?, fraction t: Double) -> Self {
+        guard t < 1, let old, old.line.count == line.count else { return self }
+        return Self(line: zip(old.line, line).map { $0.toward($1, fraction: t) },
+                    top: old.top + (top - old.top)*t)
+    }
 }
 
 struct SpeedGraph: View {
@@ -221,6 +284,8 @@ struct SpeedGraph: View {
     var range: String? = nil
     var height: CGFloat = 60
     var trend: [GraphPoint]? = nil
+    var average: String? = nil
+    @State private var hover: Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var previous: GraphFrame?
     @State private var target: GraphFrame?
@@ -228,27 +293,52 @@ struct SpeedGraph: View {
     @State private var appeared = false
     @Environment(\.colorScheme) private var scheme
 
+    private static let clock: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = .autoupdatingCurrent
+        format.dateFormat = "HH:mm:ss"
+        return format
+    }()
+
+    private func rate(_ value: Double) -> String {
+        let scale: Double = job.encoding == true ? 1 : value >= 1e9 ? 1e9 : value >= 1e6 ? 1e6 : value >= 1e3 ? 1e3 : 1
+        let unit: String
+        if job.encoding == true { unit = model.tr("с/с", "s/s") }
+        else if scale == 1e9 { unit = model.tr("ГБ/с", "GB/s") }
+        else if scale == 1e6 { unit = model.tr("МБ/с", "MB/s") }
+        else if scale == 1e3 { unit = model.tr("КБ/с", "KB/s") }
+        else { unit = model.tr("Б/с", "B/s") }
+        let n = String(format: scale == 1 && job.encoding != true ? "%.0f" : "%.2f", value / scale)
+        return (model.data.en ? n : n.replacingOccurrences(of: ".", with: ",")) + " " + unit
+    }
+
     var body: some View {
         let samples = job.graph
         let frame = GraphFrame(line: trend ?? samples.map(\.point), top: max(0.001, samples.map(\.value).max() ?? 0))
-        let selected = Sample.nearest(to: model.chartAge, in: samples)
-        VStack(spacing: 5) {
-            HStack(spacing: 4) {
-                Text(selected?.clock ?? range ?? model.tr("За минуту", "Last minute"))
-                    .foregroundStyle(selected == nil ? Color.secondary : Color.primary)
-                Spacer()
-                Text(selected?.rate ?? (model.tr("Пик", "Peak") + "  " + job.peak))
-                    .foregroundStyle(selected == nil ? Color.secondary : tint)
-            }.font(.system(size: 11.5)).monospacedDigit()
-            GeometryReader { geo in
-                TimelineView(.animation(paused: started == nil || reduced || selected != nil)) { tick in
-                    let phase = started.map { min(1, max(0, tick.date.timeIntervalSince($0) / 0.42)) } ?? 1
-                    let t = reduced || selected != nil ? 1 : phase * phase * (3 - 2 * phase)
-                    let plot = reduced || selected != nil ? frame : target ?? frame
+        let wallOffset = (samples.first?.wall ?? samples.first?.at ?? 0) - (samples.first?.at ?? 0)
+        TimelineView(.animation(paused: started == nil || reduced)) { tick in
+            let phase = started.map { min(1, max(0, tick.date.timeIntervalSince($0) / 0.6)) } ?? 1
+            let t = reduced ? 1 : phase * phase * (3 - 2 * phase)
+            let plot = (target ?? frame).moving(from: previous, fraction: t)
+            let selected = plot.reading(hover ?? model.chartAge)
+            let time = selected.map { Self.clock.string(from: Date(timeIntervalSince1970: $0.at + wallOffset)) }
+            let mean = (average ?? localMean).map { model.tr("Средняя  ", "Average  ") + $0 }
+            let estimate = selected.map { p in
+                let measured = trend == nil && samples.contains { $0.at == p.at && $0.value == p.value }
+                return (measured ? "" : "≈ ") + rate(p.value)
+            }
+            VStack(spacing: 5) {
+                HStack(spacing: 4) {
+                    Text(time ?? mean ?? range ?? model.tr("За минуту", "Last minute"))
+                        .foregroundStyle(selected == nil ? Color.secondary : Color.primary)
+                    Spacer()
+                    Text(estimate ?? (model.tr("Пик", "Peak") + "  " + job.peak))
+                        .foregroundStyle(selected == nil ? Color.secondary : tint)
+                }.font(.system(size: 11.5)).monospacedDigit()
+                GeometryReader { geo in
                     Canvas { ctx, size in
-                        let origin = previous?.line ?? []
-                        let base = previous?.top ?? plot.top
-                        let top = base + t * (plot.top - base)
+                        let top = plot.top
                         func position(_ s: GraphPoint) -> CGPoint {
                             CGPoint(x: 4+(1-s.age/60)*(size.width-8), y: 5+(1-s.value/top)*(size.height-7))
                         }
@@ -285,9 +375,8 @@ struct SpeedGraph: View {
                             ctx.stroke(line, with: stroke, style: .init(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
                         }
                         var prev: Double?
-                        for (i, sample) in plot.line.enumerated() {
-                            let start = origin.indices.contains(i) ? origin[i] : sample
-                            let xy = position(t < 1 ? start.toward(sample, fraction: t) : sample)
+                        for sample in plot.line {
+                            let xy = position(sample)
                             if let before = prev, before-sample.age > 6 {
                                 finish()
                                 first = nil
@@ -306,7 +395,7 @@ struct SpeedGraph: View {
                         }
                         finish()
                         if let selected {
-                            let point = position(selected.point)
+                            let point = position(selected)
                             var marker = Path()
                             marker.move(to: CGPoint(x: point.x, y: 0))
                             marker.addLine(to: CGPoint(x: point.x, y: size.height))
@@ -320,32 +409,86 @@ struct SpeedGraph: View {
                             ctx.fill(Path(ellipseIn: CGRect(x: last.x-2, y: last.y-2, width: 4, height: 4)), with: .color(tint))
                         }
                     }
-                }
-                .task(id: frame) {
-                    let old = target
-                    target = frame
-                    guard !reduced, let old, !old.line.isEmpty, !frame.line.isEmpty else {
-                        started = nil
-                        previous = nil
-                        return
+                    .clipped().mask(LinearGradient(stops: [
+                        .init(color: .black.opacity(0.02), location: 0),
+                        .init(color: .black, location: 0.07)
+                    ], startPoint: .leading, endPoint: .trailing))
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        if case .active(let p) = phase {
+                            hover = Sample.age(at: p.x, width: geo.size.width)
+                        } else { hover = nil }
                     }
-                    previous = GraphFrame(line: GraphPoint.origins(from: old.line, to: frame.line), top: old.top)
-                    started = Date()
-                    do { try await Task.sleep(nanoseconds: 440_000_000) } catch { return }
-                    started = nil
-                    previous = nil
-                }
-                .contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    if case .active(let p) = phase {
-                        model.chartAge = Sample.age(at: p.x, width: geo.size.width)
-                    } else { model.chartAge = nil }
-                }
-                .onDisappear { model.chartAge = nil }
-            }.frame(height: height)
+                    .onDisappear { hover = nil }
+                }.frame(height: height)
+            }
+        }
+        .task(id: frame) {
+            guard !reduced, let old = target, !old.line.isEmpty, !frame.line.isEmpty else {
+                target = frame
+                started = nil
+                previous = nil
+                return
+            }
+            let next = frame.extendingEdge(from: old)
+            let t = started.map { min(1, max(0, Date().timeIntervalSince($0)/0.6)) } ?? 1
+            let displayed = old.moving(from: previous, fraction: t*t*(3-2*t))
+            previous = GraphFrame(line: GraphPoint.origins(from: displayed.line, to: next.line), top: displayed.top)
+            target = next
+            started = Date()
+            do { try await Task.sleep(nanoseconds: 610_000_000) } catch { return }
+            started = nil
+            previous = nil
         }
         .opacity(appeared || reduced ? 1 : 0)
         .onAppear { withAnimation(reduced ? nil : .easeOut(duration: 0.22)) { appeared = true } }
+    }
+
+    private var localMean: String? {
+        // The compact monitor has no database rollup. Weight its last
+        // minute by elapsed time and skip holes, as the plot does.
+        guard range == nil, let first = job.graph.first else { return nil }
+        var duration = 0.0, total = 0.0
+        for (a, b) in zip(job.graph, job.graph.dropFirst()) {
+            let span = a.age - b.age
+            guard span > 0, span <= 6 else { continue }
+            duration += span
+            total += span * (a.value + b.value) / 2
+        }
+        return rate(duration == 0 ? first.value : total / duration)
+    }
+}
+
+struct FileTitle: View {
+    let text: String
+    var select: () -> Void = {}
+    var onResize: () -> Void = {}
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        Button {
+            select()
+            withAnimation(reduced ? nil : .easeInOut(duration: 0.23)) { expanded.toggle() }
+            onResize()
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                if expanded {
+                    Text(text).fixedSize(horizontal: false, vertical: true).transition(.opacity)
+                } else {
+                    let title = Text(text.replacingOccurrences(of: "\n", with: " ")).lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        title.fixedSize()
+                        title.hidden().frame(maxWidth: .infinity).overlay(alignment: .leading) {
+                            title.fixedSize()
+                        }.mask(LinearGradient(stops: [.init(color: .black, location: 0.85),
+                                                      .init(color: .clear, location: 1)],
+                                              startPoint: .leading, endPoint: .trailing))
+                    }.transition(.opacity)
+                }
+            }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }.buttonStyle(Press()).help(text).accessibilityLabel(text)
     }
 }
 
@@ -603,7 +746,31 @@ private struct Editor: View {
     }
 }
 
+enum LocalDrop {
+    static func paths(_ providers: [NSItemProvider]) async -> [String] {
+        guard (1...100).contains(providers.count) else { return [] }
+        var paths: [String] = []
+        for provider in providers {
+            let path: String? = await withCheckedContinuation { result in
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+                    guard let data, let url = URL(dataRepresentation: data, relativeTo: nil),
+                          url.isFileURL, ["", "localhost"].contains(url.host ?? ""),
+                          url.path.hasPrefix("/"), url.path.rangeOfCharacter(from: .newlines) == nil else {
+                        result.resume(returning: nil)
+                        return
+                    }
+                    result.resume(returning: url.path)
+                }
+            }
+            guard let path else { return [] }
+            paths.append(path)
+        }
+        return paths
+    }
+}
+
 private struct Dashboard: View {
+    @State private var fileTarget = false
     @ObservedObject var hub: Workspace
     @ObservedObject var model: Model
     @Environment(\.colorScheme) private var scheme
@@ -611,11 +778,8 @@ private struct Dashboard: View {
     var tint: Color {
         scheme == .dark ? Color(red: 0.76, green: 0.87, blue: 0.63) : Color(red: 0.18, green: 0.44, blue: 0.25)
     }
-    // Fade the outgoing text first so the two pages don't read through one another.
     var pageTransition: AnyTransition {
-        if reduced { return .identity }
-        return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.145).delay(0.085)),
-                           removal: .opacity.animation(.easeIn(duration: 0.10)))
+        reduced ? .identity : .opacity.combined(with: .offset(y: 5))
     }
 
     var body: some View {
@@ -627,9 +791,32 @@ private struct Dashboard: View {
             }
         }
         .animation(reduced ? nil : .easeInOut(duration: 0.18), value: hub.route.isEmpty)
+        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: model.settings)
         .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
-        .frame(width: 334).fixedSize(horizontal: false, vertical: true)
+        .frame(width: 334).fixedSize(horizontal: false, vertical: hub.route.isEmpty || model.settings)
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+        .overlay {
+            if fileTarget, hub.page?.modal.isEmpty != false {
+                VStack(spacing: 10) {
+                    Image(systemName: "arrow.down.doc").font(.system(size: 25)).foregroundStyle(tint)
+                    Text(model.tr("Отпустите, чтобы добавить", "Drop to add")).font(.body)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                .padding(6).allowsHitTesting(false).transition(pageTransition)
+            }
+        }
+        .animation(reduced ? nil : .easeInOut(duration: 0.16), value: fileTarget)
+        .onDrop(of: [UTType.fileURL], isTargeted: $fileTarget) { providers in
+            guard hub.page?.modal.isEmpty != false, hub.panel?.choosing != true, providers.count <= 100 else { return false }
+            Task { @MainActor in
+                let paths = await LocalDrop.paths(providers)
+                guard !paths.isEmpty else { return }
+                model.settings = false
+                hub.offer(paths)
+            }
+            return true
+        }
     }
 
     var compact: some View {
@@ -679,9 +866,7 @@ private struct Dashboard: View {
                 Text(model.tr("Проверьте состояние очереди в Flow.", "Check the queue in Flow.")).foregroundStyle(.orange)
             }
             if let job = model.current {
-                Text(job.title).font(.system(size: 14, weight: .regular)).lineLimit(2)
-                    .truncationMode(.middle).help(job.title)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                FileTitle(text: job.title, onResize: { model.requestFit.send() }).font(.system(size: 14)).id(job.id)
                 ForEach(model.prefs.sections, id: \.self) { key in
                     if !model.prefs.hidden.contains(key) { section(key, job) }
                 }
@@ -698,7 +883,7 @@ private struct Dashboard: View {
                 shortcut("queue", "list.bullet", model.tr("Очередь", "Queue"))
                 shortcut("library", "play", model.tr("Смотреть", "Watch"))
             }.font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.88)
-        }
+        }.animation(reduced ? nil : .easeInOut(duration: 0.22), value: model.current?.state)
     }
     func shortcut(_ tab: String, _ icon: String, _ title: String) -> some View {
         Button { hub.show(tab) } label: {
@@ -714,13 +899,13 @@ private struct Dashboard: View {
         switch key {
         case "progress":
             VStack(spacing: 7) {
-                if let fraction = job.fraction {
+                if let fraction = model.progress(job) {
                     TransferBar(fraction: fraction, tint: tint).frame(height: 5)
                 }
                 HStack {
                     Text(job.amount).foregroundStyle(.secondary)
                     Spacer()
-                    Text(job.progress)
+                    Text(model.indicator("percent", job))
                 }.monospacedDigit().font(.system(size: 12))
             }
         case "details":
@@ -733,7 +918,10 @@ private struct Dashboard: View {
                 Text(job.eta).help(model.label("time"))
             }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.86)
         case "chart":
-            if !job.graph.isEmpty { SpeedGraph(model: model, job: job, tint: tint).id(job.id) }
+            if !job.graph.isEmpty {
+                SpeedGraph(model: model, job: job, tint: tint).id(job.id)
+                    .transition(reduced ? .identity : .flowReveal)
+            }
         case "upcoming":
             if model.data.items.count > 1 {
                 VStack(alignment: .leading, spacing: 0) {
@@ -757,6 +945,7 @@ private struct Dashboard: View {
                         Text(job.action == "pause" ? model.tr("Приостановить", "Pause") : model.tr("Продолжить", "Resume"))
                     }.foregroundStyle(ink).frame(maxWidth: .infinity).frame(height: 31).contentShape(Capsule())
                 }.buttonStyle(Press()).glass()
+                    .animation(reduced ? nil : .easeInOut(duration: 0.2), value: job.action)
             }
         default: EmptyView()
         }
@@ -764,6 +953,7 @@ private struct Dashboard: View {
 }
 
 @MainActor final class MenuPanel: NSPanel {
+    var choosing = false
     var onDismiss: () -> Void = {}
     private var closing: UUID?
     var presented: Bool { isVisible && closing == nil }
@@ -828,6 +1018,17 @@ private struct Dashboard: View {
     // move an open panel out from under the user's mouse.
     func fit(height: CGFloat) {
         guard presented, height > 0, height != endHeight else { return }
+        // A disclosure reports intermediate content heights. Retarget the
+        // same movement instead of restarting the easing for every frame.
+        if stopResize == nil, abs(height - frame.height) <= 2 {
+            endHeight = height
+            setHeight(height)
+            return
+        }
+        if stopResize != nil, (height - frame.height) * (endHeight - startHeight) >= 0 {
+            endHeight = height
+            return
+        }
         freezeHeight()
         startHeight = frame.height
         endHeight = height
@@ -842,9 +1043,9 @@ private struct Dashboard: View {
             let stamp = started
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
                 guard let self, self.stopResize != nil, self.started == stamp else { return }
-                self.freezeHeight()
-                self.endHeight = height
-                self.setHeight(height)
+                self.stopResize?()
+                self.stopResize = nil
+                self.setHeight(self.endHeight)
             }
         } else {
             setHeight(height)
@@ -882,8 +1083,15 @@ private struct Dashboard: View {
         alphaValue = animate ? 0 : 1
         makeKeyAndOrderFront(button)
         if animate {
+            // Move the entire surface, preserving its radius and the resize anchor.
+            let slide = CABasicAnimation(keyPath: "transform.translation.y")
+            slide.fromValue = 8
+            slide.toValue = 0
+            slide.duration = 0.18
+            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            contentView?.layer?.add(slide, forKey: "arrival")
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
+                context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 animator().alphaValue = 1
             }
@@ -951,7 +1159,7 @@ private struct Dashboard: View {
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.level = .popUpMenu
-        panel.collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
         model.hub.panel = panel
         panel.install(host.view)
         panel.onDismiss = { [weak self] in self?.didClose() }
@@ -968,6 +1176,7 @@ private struct Dashboard: View {
                 self?.panel.freezeHeight()
             }).map { _ in () }.eraseToAnyPublisher(),
             model.$selected.map { _ in () }.eraseToAnyPublisher(),
+            model.requestFit.eraseToAnyPublisher(),
             model.$prefs.map { _ in () }.eraseToAnyPublisher(),
             model.$failure.map { _ in () }.eraseToAnyPublisher()
         ]).debounce(for: .milliseconds(1), scheduler: DispatchQueue.main)
@@ -978,7 +1187,7 @@ private struct Dashboard: View {
         #if !FLOW_SMOKE
         let events: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: events, handler: { [weak self] event in
-            if let self, self.panel.presented, self.panel.attachedSheet == nil,
+            if let self, self.panel.presented, !self.panel.choosing, self.panel.attachedSheet == nil,
                event.window !== self.panel && event.window !== self.status.button?.window && event.window?.level == .normal {
                 self.panel.dismiss()
             }
@@ -989,15 +1198,12 @@ private struct Dashboard: View {
             button.target = self
             button.action = #selector(tapped)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            #if compiler(>=6.4)
-            if #available(macOS 27, *) {
-                status.expandedInterfaceDelegate = self
-                button.sendAction(on: [.rightMouseUp])
-            }
-            #endif
+            // Keep an independent panel. The system menu-tracking session ends
+            // on mouse-down in Finder, before a drag can even reach Flow.
             button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         }
         model.onChange = { [weak self] in self?.update() }
+        model.hub.progressChanged = { [weak self] in self?.update() }
         update()
         #if FLOW_SMOKE
         smoke(self)
@@ -1012,24 +1218,31 @@ private struct Dashboard: View {
         #endif
     }
 
-    private var secondaryTracking = false
-    private var selectedTitle: String?
+    private var paintTimer: Timer?
+    private var highlight: CGFloat = 0
+    private var targetHighlight: CGFloat = 0
+    private var visibleIndicators = [String]()
+    private(set) var displayedTitle: String?
 
-    // Right-click opens settings without a system menu-tracking session.
-    // On remote status bars highlight(_:) alone won't paint a selected state.
-    private func selectedIcon(_ title: String, font: NSFont) -> NSImage {
-        let text = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor.black])
-        let size = title.isEmpty ? mark.size : text.size()
-        // Match AppKit's different text and template-image insets to keep the
-        // item's width stable when clicking on the percentage or on the mark.
-        let width = title.isEmpty ? size.width : ceil(size.width) + 4
+    private func indicatorImage(_ title: String, font: NSFont, background: CGFloat,
+                                previous: String?, blend: CGFloat) -> NSImage {
+        func label(_ value: String, _ alpha: CGFloat) -> NSAttributedString {
+            NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: NSColor.black.withAlphaComponent(alpha)])
+        }
+        let next = label(title, blend), old = label(previous ?? title, 1-blend)
+        let size = title.isEmpty ? mark.size : next.size()
+        let width = title.isEmpty ? size.width : ceil(old.size().width * (1-blend) + size.width * blend) + 4
         let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { [mark] rect in
-            NSColor.black.withAlphaComponent(0.18).setFill()
+            NSColor.black.withAlphaComponent(0.18 * background).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
             if title.isEmpty {
-                mark.draw(in: rect.insetBy(dx: 2, dy: 3.5))
+                mark.draw(in: rect.insetBy(dx: 0, dy: 2))
             } else {
-                text.draw(at: NSPoint(x: 2, y: ((rect.height-size.height)/2).rounded()))
+                let point = NSPoint(x: 2, y: ((rect.height-size.height)/2).rounded())
+                if blend < 1 {
+                    old.draw(at: point)
+                }
+                next.draw(at: point)
             }
             return true
         }
@@ -1037,68 +1250,93 @@ private struct Dashboard: View {
         return image
     }
 
+    private func paint(previous: String?, blend: CGFloat) {
+        guard let button = status.button, let font = button.font, let title = displayedTitle else { return }
+        if highlight > 0 || blend < 1 {
+            button.title = ""
+            button.image = indicatorImage(title, font: font, background: highlight, previous: previous, blend: blend)
+        } else {
+            button.image = title.isEmpty ? mark : nil
+            button.title = title
+        }
+    }
+
     func update() {
         guard let button = status.button else { return }
         let first = model.data.items.first
         let title = first.map { model.title(for: $0) } ?? ""
-        if secondaryTracking, let font = button.font {
-            if selectedTitle != title {
-                selectedTitle = title
-                button.title = ""
-                button.image = selectedIcon(title, font: font)
-            }
-        } else {
-            selectedTitle = nil
-            if button.title != title { button.title = title }
-            if first == nil && button.image !== mark { button.image = mark }
-            if first != nil && button.image != nil { button.image = nil }
+        let tip = first.map { "Flow · " + $0.stage + " · " + model.indicator("percent", $0) } ?? "Flow"
+        if button.toolTip != tip {
+            button.toolTip = tip
+            button.setAccessibilityLabel(tip)
         }
-        button.toolTip = first.map { "Flow · " + $0.stage + " · " + $0.progress } ?? "Flow"
-        button.setAccessibilityLabel(button.toolTip ?? "Flow")
+        let active = model.prefs.indicators.filter { !model.prefs.hidden.contains($0) }
+        let target: CGFloat = panel.presented ? 1 : 0
+        guard displayedTitle != title || target != targetHighlight || visibleIndicators != active else { return }
+        let last = displayedTitle
+        let morph = active != visibleIndicators && last?.isEmpty == false && !title.isEmpty
+        visibleIndicators = active
+        displayedTitle = title
+        if !morph && target == targetHighlight, paintTimer != nil { return }
+        paintTimer?.invalidate()
+        paintTimer = nil
+        targetHighlight = target
+        guard (target != highlight || morph), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            highlight = target
+            paint(previous: nil, blend: 1)
+            return
+        }
+        // Only animate structural changes. Transfer ticks share the current
+        // frame and do not restart a running appearance animation.
+        let start = CACurrentMediaTime(), from = highlight
+        let duration = morph ? 0.22 : (target == 1 ? 0.18 : 0.11)
+        let timer = Timer(timeInterval: 1.0/90, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                let t = min(1, (CACurrentMediaTime()-start)/duration)
+                let eased = t*t*(3-2*t)
+                self.highlight = from + (target-from)*eased
+                self.paint(previous: last, blend: morph ? eased : 1)
+                if t >= 1 {
+                    timer.invalidate()
+                    self.paintTimer = nil
+                }
+            }
+        }
+        paintTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        timer.fire()
     }
+
     @objc func tapped() {
         let event = NSApp.currentEvent
         let right = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
-        if right && !panel.presented { secondaryTracking = true }
         show(settings: right)
     }
     func show(settings: Bool) {
         guard let button = status.button else { return }
-        guard panel.attachedSheet == nil else { return }
+        guard !panel.choosing, panel.attachedSheet == nil else { return }
         if panel.presented {
             if settings && !model.settings {
-                model.hub.back()
                 model.settings = true
-                highlightButton()
             } else { panel.dismiss() }
             return
         }
-        if settings { model.hub.back() }
         if !model.hub.route.isEmpty { model.hub.visible(true) }
         model.settings = settings
         model.selected = nil
         model.chartAge = nil
         panel.present(measuredSize(), below: button)
-        guard panel.presented else { secondaryTracking = false; return }
+        guard panel.presented else { return }
+        update()
         #if !FLOW_SMOKE
         if !settings && model.hub.route.isEmpty { model.hub.prepare() }
         #endif
-        highlightButton()
         #if !FLOW_SMOKE
-        outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
-            [weak self] event in self?.outsideClick(at: event.locationInWindow, type: event.type)
-        }
+        outside = NSEvent.addGlobalMonitorForEvents(matching: [
+            .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown
+        ]) { [weak self] event in self?.outsideClick(at: event.locationInWindow, type: event.type) }
         #endif
-    }
-
-    private func highlightButton() {
-        // AppKit clears a momentary button after action delivery. On older
-        // systems, keep the button selected for the lifetime of the panel.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.panel.presented else { return }
-            self.status.button?.highlight(true)
-            self.update()
-        }
     }
 
     private func measuredSize() -> CGSize {
@@ -1106,19 +1344,24 @@ private struct Dashboard: View {
         return host.view.intrinsicContentSize
     }
 
+    private var outsidePress: NSPoint?
+
     func outsideClick(at point: NSPoint, type: NSEvent.EventType) {
-        guard panel.presented, panel.attachedSheet == nil else { return }
-        // The menu bar is hosted by another process. Its mouse-down can be
-        // observed globally *before* our button receives the matching mouse-up.
-        if status.button?.window?.frame.contains(point) == true {
-            #if compiler(>=6.4)
-            if #available(macOS 27, *), type == .leftMouseDown {
-                status.expandedInterfaceSession?.cancel()
-            }
-            #endif
+        guard panel.presented, !panel.choosing, panel.attachedSheet == nil,
+              !panel.frame.contains(point), status.button?.window?.frame.contains(point) != true else {
+            outsidePress = nil
             return
         }
-        panel.dismiss()
+        // Finder starts a file drag with the same press as an ordinary click.
+        switch type {
+        case .leftMouseDown: outsidePress = point
+        case .leftMouseDragged:
+            if let p = outsidePress, hypot(p.x-point.x, p.y-point.y) > 3 { outsidePress = nil }
+        case .leftMouseUp:
+            defer { outsidePress = nil }
+            if let p = outsidePress, hypot(p.x-point.x, p.y-point.y) <= 3 { panel.dismiss() }
+        default: panel.dismiss()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) { model.hub.stop() }
@@ -1127,27 +1370,10 @@ private struct Dashboard: View {
         model.hub.visible(false)
         if let outside { NSEvent.removeMonitor(outside) }
         outside = nil
-        status.button?.highlight(false)
-        secondaryTracking = false
-        status.button?.state = .off
+        outsidePress = nil
         update()
-        #if compiler(>=6.4)
-        if #available(macOS 27, *) { status.expandedInterfaceSession?.cancel() }
-        #endif
     }
 }
-
-#if compiler(>=6.4)
-@available(macOS 27, *)
-extension Delegate: @MainActor NSStatusItemExpandedInterfaceDelegate {
-    func statusItem(_ item: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
-        show(settings: NSEvent.modifierFlags.contains(.control))
-    }
-    func statusItemDidEndExpandedInterfaceSession(_ item: NSStatusItem, animated: Bool) {
-        if panel.attachedSheet == nil { panel.dismiss(animated: animated) }
-    }
-}
-#endif
 
 @main struct FlowMenu {
     @MainActor static func main() {

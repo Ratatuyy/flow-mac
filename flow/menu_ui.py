@@ -15,7 +15,7 @@ import threading
 import time
 import weakref
 from itertools import count
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from textual import on
 from textual.widgets import (
@@ -38,7 +38,7 @@ from .safety import FlowError, redacted, remote
 from .ui import FlowApp, destination_label
 
 TABS = ("new", "queue", "library", "history", "settings", "help")
-SKIP = {"setup-logo", "prefs-nav", "edit-versions", "palette-caption", "prefs-setup-hint",
+SKIP = {"setup-logo", "prefs-nav", "edit-versions", "palette-caption", "prefs-setup-hint", "tp-hint",
         "health", "setup-spacer", "variant-headings", "watch-open"}
 SELECTED = {"jobs", "history-table", "analysis", "watch-files"}
 
@@ -56,7 +56,7 @@ def chart(widget):
         window = widget.window
         if not window or not window["count"]:
             return {"kind": "note", "text": words(widget.render())}
-        return recorded_chart(window, widget.phase)
+        return recorded_chart(window, widget.phase) | {"style": widget.phase}
     # Playback telemetry uses monotonic time, unlike SQLite history.
     points = widget.points[-120:]
     if not points:
@@ -68,7 +68,9 @@ def recorded_chart(window, phase):
     points = sorted({(b[f"{k}_at"], b[k]) for b in window["buckets"] for k in ("low", "high")})
     data = chart_data(points, window["start"], window["plot_end"], encoding=phase == "encoding")
     data["span"] = window["last"] - window["first"]
-    # Smooth the line only. Keep true extrema and timestamps for peak and hover.
+    data["average"] = quantity(encoding_status.rate_label(window["average"]) if phase == "encoding"
+                               else pretty_bytes(window["average"]) + i18n.translate("/с"))
+    # The marker follows the curve. Compute the peak from measured samples.
     if window["seconds"] != 60 and window["count"] > 90:
         scale = 60 / max(.001, window["plot_end"] - window["start"])
         buckets = window["buckets"]
@@ -83,7 +85,7 @@ def recorded_chart(window, phase):
 def chart_data(points, start, end, *, encoding=False, wall_offset=0):
     # The compact chart has a 60-unit viewport. Keep the real timestamp and
     # measured rate on each point, even for windows spanning several days.
-    samples = [dict(at=at, age=60 * (1 - (at-start) / max(end-start, .001)), value=speed,
+    samples = [dict(at=at, wall=at+wall_offset, age=60 * (1 - (at-start) / max(end-start, .001)), value=speed,
                     clock=clock(at+wall_offset, end-start >= 86400),
                     rate=encoding_status.rate_label(speed) if encoding else pretty_bytes(speed)+i18n.translate("/с"))
                for at, speed in points]
@@ -342,6 +344,15 @@ class Workspace(FlowApp):
             return
         uid = self.handle(widget)
         base = dict(id=uid, key=name, depth=depth, disabled=widget.is_disabled)
+        if name == "detail-events":
+            yield base | dict(kind="timeline", rows=getattr(self.screen, "menu_events", []))
+            return
+        if name == "tp-name":
+            yield base | dict(kind="heading", text=self.screen.info.get("name") or i18n.translate("Торрент"))
+            return
+        if name == "tp-folder":
+            yield base | dict(kind="note", text=destination_label(self.screen.destination))
+            return
         if name == "cloud-source-name":
             if self.cloud_source:
                 yield base | dict(kind="source", text=self.cloud_source[1]["Name"],
@@ -387,6 +398,10 @@ class Workspace(FlowApp):
             data = dict(kind="toggle", text=label, on=widget.value)
         elif isinstance(widget, Select):
             opts = [(words(label), val) for label, val in widget._options if val != Select.BLANK]
+            if name == "detail-phase" and self.query_one("#tabs").active == "history":
+                opts = [(label, val) for label, val in opts if val in self.screen.recorded_phases]
+                if len(opts) < 2:
+                    return
             selected = next((i for i, (_, val) in enumerate(opts) if val == widget.value), -1)
             data = dict(kind="select", text=words(widget.prompt), options=[x[0] for x in opts], index=selected)
         elif isinstance(widget, (TextArea, Input)):
@@ -397,6 +412,8 @@ class Workspace(FlowApp):
             active = widget.index if isinstance(widget, ListView) else widget.cursor_row
             opts = [k for k, _ in content]
             data = dict(kind="table", rows=[cells for _, cells in content], index=active)
+            if name == "jobs":
+                data["transfers"] = [widget.menu_progress[jid] for jid in opts]
             if name == "jobs" and self.queue_plot:
                 jid, period = self.queue_plot
                 if not (0 <= active < len(opts)) or opts[active] != jid:
@@ -448,12 +465,8 @@ class Workspace(FlowApp):
                 i18n.translate("Перед скачиванием выберите нужные файлы."),
             }:
                 return
-            if value.startswith(("Enter или пробел", "Enter or Space")):
-                value = ("Click a file to include or exclude it." if i18n.LANGUAGE == "en"
-                         else "Нажмите на файл, чтобы поставить или снять галочку.")
             if name == "detail-chart-note":
-                value = ("Hover for a measured rate and its local time." if i18n.LANGUAGE == "en" else
-                         "Наведите на график, чтобы увидеть время и скорость замера.")
+                return
             if "prefs-intro" in widget.classes and widget.parent.id in {"page-downloads", "page-system", "page-folders", "page-tools"}:
                 return
             if "prefs-intro" in widget.classes and widget.parent.id == "page-look":
@@ -493,7 +506,7 @@ class Workspace(FlowApp):
             data["facts"] = download_facts(self)
         if name == "detail-status" and hasattr(self.screen, "menu_facts"):
             info = self.screen.menu_facts.copy()
-            for label in ("average", "amount"):
+            for label in ("average", "peak", "amount"):
                 info[label] = quantity(info[label])
             for label in ("elapsed", "eta"):
                 info[label] = re.sub(r"(?<=[дчмhdm])(?=\d)", " ", info[label])
@@ -601,6 +614,22 @@ class Workspace(FlowApp):
             return False
         if not self.visible_panel or self.picker:
             return False
+        if op == "drop":
+            paths = request.get("value")
+            if (len(self.screen_stack) != 1 or self.query_one("#tabs").active != "new"
+                    or request.get("screen") != self.view()["screen"] or self.cloud_adding
+                    or not isinstance(paths, list) or not 0 < len(paths) <= 100
+                    or any(not isinstance(p, str) or not Path(p).is_absolute() or p.strip() != p
+                           or len(p.splitlines()) != 1 or "\0" in p for p in paths)):
+                return False
+            self.workers.cancel_group(self, "audio-tracks")
+            # A drop only fills the draft. It never starts a transfer or
+            # inherits a previous file's destructive move option.
+            self.query_one("#delete-original", Checkbox).value = False
+            self.query_one("#source-kind", Select).value = (
+                "torrent" if len(paths) == 1 and paths[0].lower().endswith(".torrent") else "upload")
+            self.query_one("#sources", TextArea).load_text("\n".join(paths))
+            return True
         if op == "tab":
             page = request.get("value")
             if len(self.screen_stack) > 1 or page not in TABS:
@@ -696,7 +725,7 @@ async def serve(app, stream, send):
                 # Allow the controller to handle the event (including a modal
                 # or a tab change) before acknowledging a native edit.
                 interactive_until = time.monotonic() + .5
-                await asyncio.sleep(.012 if request.get("op") in ("press", "choose", "check") else 0)
+                await asyncio.sleep(.012 if request.get("op") in ("press", "choose", "check", "drop") else 0)
             if app.visible_panel and app.is_running and app.screen_stack:
                 view = app.view()
                 view["seq"] = serial

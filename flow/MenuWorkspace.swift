@@ -8,6 +8,12 @@ struct QueueSummary: Decodable {
     let target, amount, rate, elapsed, scope, eta: String
 }
 
+struct TransferReading: Decodable {
+    let id, state: String
+    let at: Double
+    let fraction: Double?
+}
+
 struct LibraryEntry: Decodable {
     let name, caption: String
     let folder: Bool
@@ -36,6 +42,8 @@ struct Field: Decodable, Identifiable {
     let media: [LibraryEntry]?
     let progress: Double?
     let summary: QueueSummary?
+    let transfers: [TransferReading]?
+    let average: String?
     let period: Int?
     let samples: [Sample]?
     let span: Double?
@@ -48,7 +56,7 @@ struct Field: Decodable, Identifiable {
 }
 
 struct WorkspacePage: Decodable {
-    static let emptyQueueHeight: CGFloat = 375
+    static let emptyQueueHeight: CGFloat = 324
     struct Picker: Decodable { let id, kind, path: String }
     let seq: Int
     let page, modal, screen, revision, choices, notice: String
@@ -73,6 +81,16 @@ struct WorkspacePage: Decodable {
             if field("destination-cloud") == nil { return 216 }
             return field("destination-setup") == nil ? 350 : 419
         case "FilePreview": return 339
+        case "TorrentPicker":
+            let files = field("tp-files")?.rows?.count ?? 0
+            let extra = (field("tp-size")?.label.count ?? 0) > 52 ? 64 : 0
+            return min(558, CGFloat(364 + extra + min(5, files) * 47))
+        case "Details":
+            let history = page == "history"
+            let graph: CGFloat = history ? 176 : 0
+            let selector: CGFloat = history && field("detail-phase") != nil ? 40 : 0
+            let torrent: CGFloat = field("torrent-info")?.disabled == false ? 35 : 0
+            return min(558, 297 + graph + selector + torrent + (fields.contains { $0.kind == "fold" && $0.on == true } ? 210 : 0))
         case "AudioPicker":
             let rows = fields.filter { $0.key.hasPrefix("audio-track-") }.count
             return min(470, 177 + CGFloat(rows) * 32)
@@ -87,7 +105,8 @@ struct WorkspacePage: Decodable {
                 let lines = source.components(separatedBy: "\n").reduce(0) { count, line in
                     count + max(1, Int(ceil((line as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width / 245)))
                 }
-                return min(558, base + CGFloat(min(3, lines - 1)) * 16
+                let pickedTorrent = kind == 1 && source.hasPrefix("/") && source.lowercased().hasSuffix(".torrent")
+                return min(558, base + (pickedTorrent ? -42 : CGFloat(min(3, lines - 1)) * 16)
                            + (field("cloud-source-name") == nil ? 0 : 45)
                            + (field("analysis-status") == nil ? 0 : 29) + (notice.isEmpty && loading != "audio" ? 0 : 24))
             }
@@ -96,7 +115,10 @@ struct WorkspacePage: Decodable {
                 return min(558, 220 + CGFloat(max(count, 2)) * 56)
             }
             if page == "settings" && field("prefs-picker")?.index == 0 { return 526 }
-            if field("jobs")?.rows?.isEmpty == true { return Self.emptyQueueHeight }
+            if let jobs = field("jobs"), let rows = jobs.rows {
+                if rows.isEmpty { return Self.emptyQueueHeight }
+                return min(558, CGFloat(233 + 77 * min(rows.count, 5) + (jobs.period == nil ? 0 : 160)))
+            }
             if let history = field("history-table")?.rows, history.count < 4 {
                 return history.isEmpty ? 355 : 182 + CGFloat(history.count) * 76
             }
@@ -120,6 +142,10 @@ struct WorkspacePage: Decodable {
     private var seq = 0
     private var busy = 0
     private var pickerID: String?
+    private var previousSections: [String] = []
+    private var pendingFiles: [String]?
+    private(set) var droppedPaths: [String] = []
+    var progressChanged: () -> Void = {}
     private let writes = DispatchQueue(label: "flow.menu.actions")
 
     func prepare() {
@@ -130,6 +156,9 @@ struct WorkspacePage: Decodable {
 
     func show(_ tab: String) {
         let first = route.isEmpty
+        if ["settings", "help"].contains(tab) {
+            if !first && route != tab { previousSections.append(route) }
+        } else { previousSections.removeAll() }
         if first, let page, page.modal.isEmpty, page.page != tab { self.page = nil }
         route = tab
         if child == nil { start() }
@@ -151,10 +180,15 @@ struct WorkspacePage: Decodable {
                 return
             }
         }
-        back()
+        if let previous = previousSections.popLast() {
+            route = previous
+            send("tab", value: previous)
+        } else { back() }
     }
 
     func back() {
+        previousSections = []
+        pendingFiles = nil
         visible(false)
         route = ""
     }
@@ -167,6 +201,8 @@ struct WorkspacePage: Decodable {
         drafts = [:]
         checks = [:]
         pickerID = nil
+        pendingFiles = nil
+        previousSections = []
         busy = 0
     }
 
@@ -222,7 +258,29 @@ struct WorkspacePage: Decodable {
         guard view.seq >= seq else { return }
         if !route.isEmpty && route != view.page { route = view.page }
         page = view
+        if !droppedPaths.isEmpty, let value = view.field("sources")?.value,
+           pendingFiles == nil, value != droppedPaths.joined(separator: "\n") {
+            droppedPaths.removeAll()
+        }
+        if view.page == "queue" { progressChanged() }
+        if let paths = pendingFiles {
+            pendingFiles = nil
+            if route == "new", view.page == route, view.modal.isEmpty {
+                send("drop", value: paths, from: view)
+            }
+        }
         if let picker = view.picker, picker.id != pickerID { pick(picker) }
+    }
+
+    func offer(_ paths: [String]) {
+        guard !paths.isEmpty, page?.modal.isEmpty != false, panel?.choosing != true else { return }
+        droppedPaths = paths
+        if route == "new", page?.page == route {
+            send("drop", value: paths)
+        } else {
+            pendingFiles = paths
+            show("new")
+        }
     }
 
     private func pick(_ picker: WorkspacePage.Picker) {
@@ -241,10 +299,14 @@ struct WorkspacePage: Decodable {
             dialog.allowedContentTypes = [type]
         }
         if picker.path.hasPrefix("/") { dialog.directoryURL = URL(fileURLWithPath: picker.path) }
-        dialog.beginSheetModal(for: panel) { [weak self] result in
+        // A sheet would place a square dimming layer over the rounded glass.
+        panel.choosing = true
+        dialog.level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
+        dialog.begin { [weak self] result in
+            panel.choosing = false
             guard let self, self.pickerID == picker.id else { return }
             self.send("picked", id: picker.id, value: result == .OK ? (dialog.url?.path ?? "") : "")
-            panel.makeKeyAndOrderFront(nil)
+            if panel.presented { panel.makeKeyAndOrderFront(nil) }
         }
     }
 
@@ -287,8 +349,53 @@ private struct MenuTab: Identifiable {
 }
 
 // A wheel event over the floating selector belongs to the list underneath.
-final class ScrollTarget: ObservableObject {
+@MainActor final class ScrollTarget: ObservableObject {
     weak var view: NSScrollView?
+    let anchors = NSMapTable<NSString, NSView>.strongToWeakObjects()
+    var motion: Task<Void, Never>?
+
+    func reveal(_ id: String, inset: CGFloat, reduced: Bool) {
+        motion?.cancel()
+        // Scroll against the growing document, not the old, clamped range
+        // SwiftUI has when it receives the disclosure action.
+        motion = Task { @MainActor [weak self] in
+            guard let self else { return }
+            // During dismissal a short-lived picker and the restored form
+            // can coexist. Resolve the actual header's own scroll view.
+            for _ in 0..<6 {
+                if anchors.object(forKey: id as NSString)?.enclosingScrollView?.window != nil { break }
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: 8_000_000)
+            }
+            guard !Task.isCancelled, let header = anchors.object(forKey: id as NSString),
+                  let scroll = header.enclosingScrollView, let doc = scroll.documentView else { return }
+            view = scroll
+            let clip = scroll.contentView
+            let origin = clip.bounds.origin
+            let rect = header.convert(header.bounds, to: doc)
+            let end = doc.isFlipped ? rect.minY - inset : rect.maxY + inset - clip.bounds.height
+            let start = CACurrentMediaTime()
+            let interval = 1_000_000_000 / max(60, scroll.window?.screen?.maximumFramesPerSecond ?? 60)
+            while !Task.isCancelled, clip.window != nil {
+                let t = reduced ? 1 : min(1, (CACurrentMediaTime() - start)/0.255)
+                var bounds = clip.bounds
+                bounds.origin.y = origin.y + (end - origin.y)*t*t*(3-2*t)
+                clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+                scroll.reflectScrolledClipView(clip)
+                if t == 1 { return }
+                try? await Task.sleep(nanoseconds: UInt64(interval))
+            }
+        }
+    }
+}
+
+private struct FoldAnchor: NSViewRepresentable {
+    let id: String
+    let target: ScrollTarget
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        target.anchors.setObject(view, forKey: id as NSString)
+    }
 }
 
 private struct ScrollAttachment: NSViewRepresentable {
@@ -296,7 +403,11 @@ private struct ScrollAttachment: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         DispatchQueue.main.async { [weak view] in
-            if let scroll = view?.enclosingScrollView { target.view = scroll }
+            guard let scroll = view?.enclosingScrollView, target.view !== scroll else { return }
+            target.view = scroll
+            scroll.autohidesScrollers = true
+            scroll.scrollerStyle = .overlay
+            scroll.verticalScroller?.controlSize = .small
         }
     }
 }
@@ -312,12 +423,14 @@ private struct SegmentTracking: NSViewRepresentable {
     final class Surface: NSView {
         var tracking: SegmentTracking?
         private var start: (x: CGFloat, index: CGFloat)?
+        private var dragging = false
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func scrollWheel(with event: NSEvent) {
             guard let list = tracking?.target?.view, list.window === window,
                   let doc = list.documentView else { super.scrollWheel(with: event); return }
             // A HostingScrollView can ignore a wheel event outside its hit
             // area. Apply the system's deltas (including momentum) only once.
+            tracking?.target?.motion?.cancel()
             let clip = list.contentView
             var bounds = clip.bounds
             let unit: CGFloat = event.hasPreciseScrollingDeltas ? 1 : list.verticalLineScroll
@@ -338,18 +451,21 @@ private struct SegmentTracking: NSViewRepresentable {
             start = nil
             let value = index(event)
             start = (convert(event.locationInWindow, from: nil).x, value)
-            tracking?.track(value)
+            dragging = false
         }
 
         override func mouseDragged(with event: NSEvent) {
-            if start != nil { tracking?.track(index(event)) }
+            guard let start else { return }
+            if !dragging && abs(convert(event.locationInWindow, from: nil).x - start.x) < 3 { return }
+            dragging = true
+            tracking?.track(index(event))
         }
 
         override func mouseUp(with event: NSEvent) {
             guard start != nil else { return }
             let end = Int(index(event).rounded())
             start = nil
-            tracking?.track(nil)
+            if dragging { tracking?.track(nil) }
             if bounds.insetBy(dx: -36, dy: -28).contains(convert(event.locationInWindow, from: nil)) {
                 tracking?.select(end)
             }
@@ -384,12 +500,12 @@ struct FlowSegments: View {
     @State private var held: CGFloat?
     @State private var pending: Int?
     @State private var hovering: Int?
-    private var motion: Animation? { reduced ? nil : .spring(response: 0.26, dampingFraction: 0.91) }
+    private var motion: Animation? { reduced ? nil : .spring(response: 0.32, dampingFraction: 0.90) }
 
     // Keep the thumb at its destination while the controller acknowledges
     // the new period. Don't snap back for a frame after releasing a drag.
     private func choose(_ i: Int) {
-        pending = i
+        withAnimation(motion) { pending = i }
         select(i)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
             if pending == i { pending = nil }
@@ -408,15 +524,8 @@ struct FlowSegments: View {
         RoundedRectangle(cornerRadius: icons == nil ? 30 : 17, style: icons == nil ? .circular : .continuous)
     }
 
-    @ViewBuilder private var lens: some View {
-        let surface = shape.fill(Color.primary.opacity(scheme == .dark ? 0.105 : 0.065))
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) {
-            surface.glassEffect(.regular.interactive(), in: shape)
-        } else { surface }
-        #else
-        surface
-        #endif
+    private var lens: some View {
+        shape.fill(Color.primary.opacity(scheme == .dark ? 0.145 : 0.095))
     }
 
     var body: some View {
@@ -444,7 +553,6 @@ struct FlowSegments: View {
                 }.accessibilityHidden(true).allowsHitTesting(false)
             }.padding(3)
                 .animation(held == nil ? motion : nil, value: offset)
-                .animation(motion, value: held != nil)
                 .animation(motion, value: labels)
                 .overlay {
                     SegmentTracking(count: labels.count, target: target, track: { held = $0 }, select: choose)
@@ -456,13 +564,90 @@ struct FlowSegments: View {
                 }
         }.frame(height: icons == nil ? WorkspaceControls.height : 54)
             .background(icons == nil ? WorkspaceControls.fill : .clear, in: Capsule())
-            .onChange(of: selected) { _ in pending = nil }
+            .onChange(of: selected) { value in
+                if pending == value { pending = nil }
+            }
             .onChange(of: labels) { _ in held = nil; pending = nil }
             .onDisappear { held = nil; pending = nil }
     }
 }
 
+// The outgoing view stays in the hierarchy until it has folded into its
+// header. Measuring at full height keeps labels from re-wrapping mid-flight.
+private struct RevealLayout: Layout {
+    var fraction: CGFloat
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let size = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: size.width, height: size.height * max(0, min(1, fraction)))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+private struct Reveal: ViewModifier, Animatable {
+    var fraction: CGFloat
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+    func body(content: Content) -> some View {
+        RevealLayout(fraction: fraction) { content }
+            .clipped().opacity(min(1, max(0, fraction * 1.4)))
+    }
+}
+
+extension AnyTransition {
+    static var flowReveal: Self {
+        .modifier(active: Reveal(fraction: 0), identity: Reveal(fraction: 1))
+    }
+}
+
+// Measure only short forms. A long list, or a filtered library, keeps its
+// viewport. The footer is outside the scroll view and counts exactly once.
+private struct FormSize: PreferenceKey {
+    static var defaultValue: [String: CGFloat] { [:] }
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: max)
+    }
+}
+
+private extension View {
+    @ViewBuilder func measured(for page: WorkspacePage, part: String) -> some View {
+        if page.fitsContent {
+            background(GeometryReader { geo in
+                Color.clear.preference(key: FormSize.self, value: [page.screen + part: ceil(geo.size.height)])
+            })
+        } else { self }
+    }
+}
+
+private extension WorkspacePage {
+    var fitsContent: Bool {
+        if modal.isEmpty {
+            if page == "queue", let rows = field("jobs")?.rows { return (1...4).contains(rows.count) }
+            return page == "history" && (field("history-table")?.rows?.count ?? 0) < 5
+        }
+        return !["QuickSetup", "CloudBrowser"].contains(modal)
+    }
+}
+
 struct WorkspaceView: View {
+    @State private var sizes: [String: CGFloat] = [:]
+
+    private var contentHeight: CGFloat {
+        guard let page = hub.page else { return loadingHeight }
+        if page.fitsContent, let doc = sizes[page.screen + ".doc"], let footer = sizes[page.screen + ".foot"] {
+            return min(558, max(142, 37 + doc + footer))
+        }
+        return page.preferredHeight
+    }
     @ObservedObject var model: Model
     @ObservedObject var hub: Workspace
     let tint: Color
@@ -530,11 +715,8 @@ struct WorkspaceView: View {
                 ZStack(alignment: .top) {
                     FormBody(hub: hub, model: model, page: page, tint: tint, scrollTarget: scrollTarget)
                         .id(page.screen).allowsHitTesting(page.page == hub.route).transition(.opacity)
-                        .opacity(page.page == hub.route ? 1 : 0)
+                        .opacity(page.page == hub.route ? 1 : 0.55)
                         .animation(transition, value: hub.route)
-                    if page.page != hub.route {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
                     if !modal {
                         let pages = Array(tabs.prefix(4))
                         FlowSegments(labels: pages.map(\.name), selected: pages.firstIndex { $0.id == hub.route },
@@ -548,8 +730,10 @@ struct WorkspaceView: View {
             }
         }
         .animation(transition, value: hub.page?.screen)
-        .frame(height: min(hub.page?.preferredHeight ?? loadingHeight,
-                           max(220, (hub.panel?.screen?.visibleFrame.height ?? 720) - 62)))
+        .onPreferenceChange(FormSize.self) { sizes = $0 }
+        .onChange(of: contentHeight) { _ in model.requestFit.send() }
+        .frame(minHeight: 0, idealHeight: min(contentHeight,
+              max(220, (hub.panel?.screen?.visibleFrame.height ?? 720) - 62)), maxHeight: .infinity, alignment: .top)
     }
 }
 
@@ -565,7 +749,12 @@ private struct FormBody: View {
     @State private var showTotals = false
     @State private var showFile = false
     @State private var jumpToVersions = 0
-    @State private var revealID: String?
+    private func reveal(_ id: String?) {
+        if let id {
+            scrollTarget.reveal(id, inset: underTabs ? WorkspaceControls.height + 14 : 15, reduced: reduced)
+        } else { scrollTarget.motion?.cancel() }
+    }
+    var unfold: Animation? { reduced ? nil : .easeInOut(duration: 0.255) }
     @Environment(\.colorScheme) private var scheme
     var secondaryInk: Color { Color.primary.opacity(scheme == .dark ? 0.80 : 0.76) }
     func tr(_ ru: String, _ en: String) -> String { model.tr(ru, en) }
@@ -608,13 +797,19 @@ private struct FormBody: View {
             case "download-summary": return [1, 3].contains(page.field("source-kind")?.index ?? 0)
             case "variants-intro": return page.field("variant-dest-original")?.disabled != true
             case "watch-status": return field.facts == nil && page.loading != "folder"
-            case "detail-period": return page.field("detail-graph") == nil
-            case "source-hint": return page.field("source-kind")?.index == 1
+            case "detail-period": return page.page == "history" && page.field("detail-graph") == nil
+            case "detail-graph", "detail-phase": return page.page == "history"
+            case "tp-policy": return (field.options?.count ?? 0) > 1
+            case "torrent-info": return !field.disabled
+            case "source-hint":
+                let value = page.field("sources")?.value ?? ""
+                return page.field("source-kind")?.index == 1 &&
+                    !(value.hasPrefix("/") && value.lowercased().hasSuffix(".torrent"))
             case "watch-iina", "watch-web", "analysis-status", "queue-totals": return false
             case "browse", "watch-tools", "watch-up", "watch-refresh", "prefs-language", "native-source-folder",
                  "play-web", "download-video", "tp-none", "help-more", "cloud-source-picker":
                 return !pairedKeys.contains(field.key)
-            case "job-summary": return page.field("jobs")?.rows?.isEmpty != true
+            case "job-summary": return false
             case "prefs-state": return field.label != tr("Сохранено", "Saved")
             default: return !field.key.hasPrefix("variant-local-") && !field.key.hasPrefix("variant-dest-")
             }
@@ -645,19 +840,50 @@ private struct FormBody: View {
         Set(pairs.compactMap { page.field($0.key) != nil ? $0.value : nil } +
             (page.field("watch-home") != nil ? ["watch-up", "watch-refresh"] : []))
     }
+    private struct Section: Identifiable {
+        let header: Field
+        var children: [Field] = []
+        var id: String { header.id }
+    }
+
+    // Reveal one sheet of content below a heading. Collapsing each row
+    // independently would squeeze text together and make it disappear early.
+    private func rows(_ fields: [Field]) -> some View {
+        var sections = [Section]()
+        for field in fields {
+            if let last = sections.last, last.header.kind == "fold", field.depth > last.header.depth {
+                sections[sections.count - 1].children.append(field)
+            } else { sections.append(Section(header: field)) }
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(sections) { section in
+                let field = section.header
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 9) { line(field) }
+                        .padding(.leading, field.depth > 0 ? 7 : 0).padding(.bottom, 9)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background {
+                            if field.kind == "fold" || field.key == "detail-file" {
+                                FoldAnchor(id: field.id, target: scrollTarget).allowsHitTesting(false)
+                            }
+                        }
+                    if !section.children.isEmpty {
+                        AnyView(rows(section.children)).transition(reduced ? .identity : .flowReveal)
+                    }
+                }.transition(reduced ? .identity : .flowReveal)
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { reader in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(fields) { field in
-                            line(field).id(field.id)
-                                .padding(.leading, field.depth > 0 ? 7 : 0)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }.padding(.top, underTabs ? WorkspaceControls.height + 16 : 19).padding(.bottom, 17)
+                    rows(fields)
+                        .padding(.top, underTabs ? WorkspaceControls.height + 16 : 19).padding(.bottom, 8)
                         .padding(.trailing, 14)
-                        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: fields.map(\.id))
+                        .animation(unfold, value: fields.map(\.id))
+                        .measured(for: page, part: ".doc")
                         .background(ScrollAttachment(target: scrollTarget).allowsHitTesting(false))
                         .id("form-start")
                 }
@@ -680,38 +906,28 @@ private struct FormBody: View {
                 .onChange(of: page.field("setup-step")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("prefs-picker")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: showFile) { opened in
-                    if opened, let id = page.field("detail-file")?.id {
-                        withAnimation(reduced ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(id, anchor: .top) }
-                    }
+                    reveal(opened ? page.field("detail-file")?.id : nil)
                 }
                 .onChange(of: page.field("jobs")?.period != nil) { shown in
-                    if shown {
-                        withAnimation(reduced ? nil : .easeInOut(duration: 0.21)) {
-                            reader.scrollTo("queue-chart", anchor: .bottom)
-                        }
+                    if shown && (page.field("jobs")?.index ?? 0) > 0 {
+                        withAnimation(unfold) { reader.scrollTo("queue-chart", anchor: .bottom) }
                     }
                 }.onChange(of: jumpToVersions) { _ in
-                    revealID = page.field("viewing-options")?.id
+                    reveal(page.field("viewing-options")?.id)
                 }.onChange(of: expanded) { [before = expanded] ids in
-                    // The selection heading itself is inserted with the first results.
-                    // The previous field list cannot resolve its new identity.
-                    revealID = ids.subtracting(before).first
+                    reveal(ids.subtracting(before).first)
                 }.onChange(of: page.loading) { [loading = page.loading] next in
                     if loading == "analysis", next != "analysis", let f = page.field("selection"), hub.checked(f) {
-                        revealID = f.id
+                        reveal(f.id)
                     }
-                }.task(id: revealID) {
-                    guard let id = revealID else { return }
-                    // Wait for the inserted fields and the panel's new lower edge.
-                    // Changing tabs or closing the disclosure cancels this scroll.
-                    do { try await Task.sleep(nanoseconds: reduced ? 1 : 190_000_000) } catch { return }
-                    guard revealID == id, expanded.contains(id) else { return }
-                    withAnimation(reduced ? nil : .easeInOut(duration: 0.23)) {
-                        reader.scrollTo(id, anchor: UnitPoint(x: 0.5, y: underTabs ? 0.17 : 0.08))
-                    }
-                    revealID = nil
-                }
+                }.onDisappear { scrollTarget.motion?.cancel() }
             }
+            bottomBar.measured(for: page, part: ".foot")
+        }.animation(reduced ? nil : .easeInOut(duration: 0.19), value: page.notice)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
             if let state = page.loading, ["folder", "audio", "info"].contains(state) {
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.small)
@@ -745,20 +961,22 @@ private struct FormBody: View {
                 HStack(spacing: 7) {
                     ForEach(footer) { f in
                         if f.id == footer.last?.id && footer.count > 1 { Spacer(minLength: 0) }
-                        action(f, main: f.style == "primary" || f.key == "details", compact: true)
+                        action(f, main: ["pause", "resume"].contains(f.key) ||
+                               (f.style == "primary" && f.key != "details"), compact: true)
+                            .transition(reduced ? .identity : .opacity.combined(with: .scale(scale: 0.96)))
                             .layoutPriority(f.key == "enqueue" ? 1 : 0)
                             .frame(maxWidth: footer.count == 1 ? .infinity : nil)
                     }
-                }
+                }.animation(unfold, value: footer.map(\.key))
             }
-        }.animation(reduced ? nil : .easeInOut(duration: 0.19), value: page.notice)
+        }
     }
     var expanded: Set<String> {
         Set(page.fields.filter { $0.kind == "fold" && $0.on == true }.map(\.id))
     }
 
     func summary(_ totals: QueueSummary) -> some View {
-        let percent = totals.fraction.map { "\(Int($0 * 100 + 1e-8))%" } ?? "…"
+        let percent = Item.percent(totals.fraction, en: model.data.en)
         let count = "\(totals.ready) " + tr("из", "of") + " \(totals.count)"
         let remaining = totals.scope + " " + totals.eta
         return VStack(spacing: 6) {
@@ -784,16 +1002,18 @@ private struct FormBody: View {
                 .accessibilityValue([percent, totals.target, totals.amount, count, remaining].joined(separator: ", "))
                 .help(showTotals ? tr("Свернуть итоги", "Collapse totals") : tr("Все показатели очереди", "Show all totals"))
             if showTotals {
-                HStack(spacing: 10) {
-                    Text(totals.target).help(totals.target)
-                    Spacer(minLength: 0)
-                    Text(tr("Готово ", "Completed ") + count)
-                }
-                HStack(spacing: 5) {
-                    metric(tr("Средняя", "Average"), totals.rate, .leading)
-                    metric(tr("Прошло", "Elapsed"), totals.elapsed, .center)
-                    metric(totals.scope, totals.eta, .trailing)
-                }.padding(.bottom, 3)
+                VStack(spacing: 6) {
+                    HStack(spacing: 10) {
+                        Text(totals.target).help(totals.target)
+                        Spacer(minLength: 0)
+                        Text(tr("Готово ", "Completed ") + count)
+                    }
+                    HStack(spacing: 5) {
+                        metric(tr("Средняя", "Average"), totals.rate, .leading)
+                        metric(tr("Прошло", "Elapsed"), totals.elapsed, .center)
+                        metric(totals.scope, totals.eta, .trailing)
+                    }.padding(.bottom, 3)
+                }.transition(reduced ? .identity : .flowReveal)
             }
         }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
     }
@@ -807,7 +1027,21 @@ private struct FormBody: View {
     }
 
     @ViewBuilder func line(_ f: Field) -> some View {
-        if f.key == "library-summary" {
+        if f.key == "sources", !hub.droppedPaths.isEmpty,
+           hub.edit(f).wrappedValue == hub.droppedPaths.joined(separator: "\n") {
+            let names = hub.droppedPaths.map { URL(fileURLWithPath: $0).lastPathComponent }
+            HStack(spacing: 8) {
+                Image(systemName: names.count == 1 ? "doc" : "doc.on.doc").foregroundStyle(tint)
+                FileTitle(text: names.joined(separator: "\n"))
+                Button { hub.edit(f).wrappedValue = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20).contentShape(Circle())
+                }.buttonStyle(Press()).help(tr("Очистить выбор", "Clear selection"))
+            }.padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: WorkspaceControls.height)
+                .background(WorkspaceControls.fill, in: RoundedRectangle(cornerRadius: WorkspaceControls.height / 2))
+        } else if f.key == "tp-name" || (page.modal == "Details" && f.kind == "heading") {
+            FileTitle(text: f.label).font(.system(size: 14))
+        } else if f.key == "library-summary" {
             libraryPath(f)
         } else if f.kind == "source" {
             Label(f.label, systemImage: f.style == "folder" ? "folder" : "doc")
@@ -1065,28 +1299,61 @@ private struct FormBody: View {
                     }
                     let key = field.id + "." + String(i)
                     let active = ["jobs", "history-table"].contains(field.key) && field.index == i
-                    let selectedJob = field.key == "jobs" && active && items[i].count >= 7
-                    VStack(spacing: 0) {
+                    if field.key == "jobs", items[i].count >= 7 {
+                        let reading = field.transfers.flatMap { $0.indices.contains(i) ? $0[i] : nil }
+                        transferRow(field, items[i], reading, index: i, active: active)
+                            .id(reading?.id ?? key)
+                    } else {
                         Button { hub.send("choose", id: field.id, value: i, from: page) } label: {
                             Group {
                                 if let rows = field.media, rows.indices.contains(i) {
                                     libraryItem(rows[i]).padding(.horizontal, 6).padding(.vertical, 7)
                                 } else {
-                                    record(field.key, items[i], selectedJob: selectedJob).padding(8)
+                                    record(field.key, items[i]).padding(8)
                                 }
-                            }
-                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(Press())
-                        if selectedJob {
-                            queuePlot(field, items[i]).padding(.horizontal, 8).padding(.bottom, 7)
-                        }
+                        .background(Color.primary.opacity(active ? 0.105 : pointer == key ? 0.06 : 0),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .onHover { pointer = $0 ? key : "" }
+                        .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
                     }
-                    .background(Color.primary.opacity(active ? 0.105 : pointer == key ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .onHover { pointer = $0 ? key : "" }
-                    .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
                 }
             }
         }
+    }
+
+    func transferRow(_ field: Field, _ row: [String], _ reading: TransferReading?, index: Int, active: Bool) -> some View {
+        let number = row[2].replacingOccurrences(of: ",", with: ".").filter { $0.isNumber || $0 == "." }
+        let fraction = reading.flatMap { model.progress($0) } ?? (Double(number) ?? 0) / 100
+        let percentage = (row[2].hasPrefix("≈") ? "≈ " : "") + Item.percent(fraction, en: model.data.en)
+        let plain = [tr("Скачивается", "Downloading"), tr("Скачивание", "Downloading")].contains(row[1])
+        let select = { if !active { hub.send("choose", id: field.id, value: index, from: page) } }
+        return VStack(alignment: .leading, spacing: 7) {
+            if index > 0 { Divider().padding(.vertical, 3) }
+            FileTitle(text: row[0], select: select).foregroundStyle(active ? .primary : secondaryInk)
+            Button(action: select) {
+                VStack(spacing: 7) {
+                    TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58)).frame(height: 5)
+                    HStack(spacing: 6) {
+                        Text(row[3]).foregroundStyle(secondaryInk)
+                        Spacer(minLength: 0)
+                        if !plain { Text(row[1]).lineLimit(1).foregroundStyle(.secondary).help(row[1]) }
+                        Text(percentage).layoutPriority(1)
+                    }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
+                }.frame(maxWidth: .infinity).contentShape(Rectangle())
+            }.buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
+            if active {
+                queuePlot(field, row).transition(reduced ? .identity : .flowReveal)
+            } else if row[4] != "—" || row[5] != "—" {
+                HStack {
+                    Text(row[4])
+                    Spacer()
+                    if row[5] != "—" { Text(tr("Осталось ", "Left ") + row[5]) }
+                }.font(.system(size: 11.5)).monospacedDigit().onTapGesture(perform: select)
+            }
+        }.animation(unfold, value: active)
+            .animation(unfold, value: row[1])
     }
 
     func queuePlot(_ field: Field, _ row: [String]) -> some View {
@@ -1095,14 +1362,14 @@ private struct FormBody: View {
         return VStack(spacing: 7) {
             HStack(spacing: 6) {
                 Button {
-                    hub.send("queue-plot", id: field.id, value: expanded ? -1 : 60, from: page)
+                    hub.send("queue-plot", id: field.id, value: expanded ? -1 : 0, from: page)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chart.xyaxis.line")
                         Text(tr("График", "Chart"))
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
                             .rotationEffect(.degrees(expanded ? 180 : 0))
-                    }.foregroundStyle(tint).frame(minHeight: 21).contentShape(Rectangle())
+                    }.foregroundStyle(secondaryInk).frame(minHeight: 21).contentShape(Rectangle())
                 }.buttonStyle(Press()).accessibilityLabel(caption)
                     .accessibilityValue(expanded ? tr("Открыт", "Expanded") : tr("Свёрнут", "Collapsed"))
                 Spacer(minLength: 0)
@@ -1114,15 +1381,17 @@ private struct FormBody: View {
             }.font(.system(size: 11.5)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
             if let period = field.period {
                 VStack(spacing: 8) {
-                    plot(field, title: phaseName(field.style), height: 82)
-                        .id(String(period) + (field.style ?? ""))
+                    ZStack {
+                        plot(field, title: phaseName(field.style), height: 86)
+                            .id(String(period) + (field.style ?? "")).transition(.opacity)
+                    }.animation(unfold, value: period)
                     let periods = WorkspaceControls.periods(for: field.span)
                     FlowSegments(labels: periods.map(periodLabel), selected: periods.firstIndex(of: period) ?? periods.count - 1) { i in
                         if period != periods[i] { hub.send("queue-plot", id: field.id, value: periods[i], from: page) }
                     }
-                }.padding(.bottom, 2).id("queue-chart").transition(.opacity)
+                }.padding(.bottom, 2).id("queue-chart").transition(reduced ? .identity : .flowReveal)
             }
-        }.animation(reduced ? nil : .easeInOut(duration: 0.2), value: field.period)
+        }.animation(unfold, value: expanded)
     }
 
     func phaseName(_ phase: String?) -> String {
@@ -1143,31 +1412,8 @@ private struct FormBody: View {
         }
     }
 
-    @ViewBuilder func record(_ key: String, _ row: [String], selectedJob: Bool) -> some View {
-        if key == "jobs", row.count >= 7 {
-            let percent = row[2].replacingOccurrences(of: ",", with: ".")
-            let value = Double(percent.filter { $0.isNumber || $0 == "." }) ?? 0
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text(row[0]).lineLimit(2).truncationMode(.middle)
-                    Spacer()
-                    Text(row[2]).foregroundStyle(tint)
-                }
-                TransferBar(fraction: value / 100, tint: tint).frame(height: 4).id(row[0])
-                HStack {
-                    Text(row[1])
-                    Spacer()
-                    Text(row[3])
-                }.font(.system(size: 11.5)).foregroundStyle(secondaryInk)
-                if !selectedJob && (row[4] != "—" || row[5] != "—") {
-                    HStack {
-                        Text(row[4])
-                        Spacer()
-                        if row[5] != "—" { Text(tr("Осталось ", "Left ") + row[5]) }
-                    }.font(.system(size: 11.5))
-                }
-            }.monospacedDigit()
-        } else if let first = row.first {
+    @ViewBuilder func record(_ key: String, _ row: [String]) -> some View {
+        if let first = row.first {
             let check = key == "analysis" || key == "tp-files"
             let title = check && row.count > 1 ? row[1] : first
             let parts = title.components(separatedBy: "\n")
@@ -1270,7 +1516,7 @@ private extension FormBody {
                     } label: {
                         ZStack {
                             Image(systemName: "circle").foregroundStyle(.primary.opacity(0.34))
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(last ? .secondary : tint)
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(tint.opacity(last ? 0.64 : 1))
                                 .scaleEffect(selected || reduced ? 1 : 0.65).opacity(selected ? 1 : 0)
                         }.font(.system(size: 16))
                             .animation(reduced ? nil : .easeOut(duration: 0.13), value: selected)
@@ -1456,10 +1702,11 @@ private extension FormBody {
         let empty = f.samples?.isEmpty != false
         // Without samples the controller may send a multi-line terminal note instead of a peak.
         let item = Item(id: f.id, title: "", stage: "", state: "", amount: "", rate: "", eta: "",
-                        action: "", fraction: nil, graph: f.samples ?? [], peak: empty ? "" : f.label)
+                        action: "", fraction: nil, graph: f.samples ?? [], peak: empty ? "" : f.label,
+                        encoding: f.style == "encoding")
         // Reserve the chart's own height so the selector stays under the pointer
         // when switching to a range with no measurements, or awaiting the first one.
-        SpeedGraph(model: model, job: item, tint: tint, range: title, height: height, trend: f.trend)
+        SpeedGraph(model: model, job: item, tint: tint, range: title, height: height, trend: f.trend, average: f.average)
             .lineLimit(1).minimumScaleFactor(0.85)
             .opacity(empty ? 0 : 1).accessibilityHidden(empty).allowsHitTesting(!empty)
             .overlay {
@@ -1522,46 +1769,76 @@ private extension FormBody {
             HStack(spacing: 8) {
                 Text(info["state"] ?? "").foregroundStyle(tint)
                 Spacer(minLength: 1)
-                Text(info["percent"] ?? "").monospacedDigit()
+                Text(((info["percent"] ?? "").hasPrefix("≈") ? "≈ " : "") +
+                     Item.percent(f.progress, en: model.data.en)).monospacedDigit()
             }
             if let fraction = f.progress {
                 TransferBar(fraction: fraction, tint: tint).frame(height: 4)
             }
-            HStack(spacing: 8) {
-                Text(info["amount"] ?? "").layoutPriority(1)
-                Spacer(minLength: 1)
-                Text(info["destination"] ?? "").lineLimit(1).truncationMode(.middle).help(info["destination"] ?? "")
-            }.font(.system(size: 11.5)).foregroundStyle(secondaryInk)
+            Text(info["amount"] ?? "").font(.system(size: 12)).foregroundStyle(secondaryInk)
+            if page.page != "history" {
+                Divider().padding(.vertical, 2)
+                HStack(spacing: 6) {
+                    metric(tr("Средняя", "Average"), info["average"] ?? "—", .leading)
+                    metric(tr("Пик", "Peak"), info["peak"] ?? "—", .center)
+                    metric(tr("Прошло", "Elapsed"), info["elapsed"] ?? "—", .trailing)
+                }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
+                if let eta = info["eta"], eta != "—" {
+                    HStack {
+                        Text(tr("Осталось", "Time left")).foregroundStyle(secondaryInk)
+                        Spacer()
+                        Text(eta).monospacedDigit()
+                    }.font(.system(size: 12))
+                }
+            }
             if let error = info["error"], !error.isEmpty {
                 Text(error).foregroundStyle(.orange).font(.system(size: 12)).textSelection(.enabled)
             }
         case "detail-period":
             detailPeriod(f)
+        case "detail-events":
+            HStack {
+                metric(tr("Попыток", "Attempts"), info["attempts"] ?? "—", .leading)
+                metric(tr("Замеров скорости", "Speed readings"), info["measurements"] ?? "—", .trailing)
+            }
+            let events = f.rows ?? []
+            ForEach(events.indices, id: \.self) { index in
+                let event = events[index]
+                HStack(spacing: 8) {
+                    Text(event.first ?? "").monospacedDigit().foregroundStyle(secondaryInk)
+                    Spacer(minLength: 0)
+                    Text(event.last ?? "").multilineTextAlignment(.trailing)
+                }.font(.system(size: 11.5))
+            }
         case "detail-graph":
             let speed = page.field("detail-current-speed")?.label ?? ""
-            plot(f, title: speed.hasSuffix("—") ? tr("Скорость", "Speed") : speed, height: 108)
-                .id((page.field("detail-phase")?.selectedTitle ?? "") + (page.field("detail-period")?.selectedTitle ?? ""))
+            let key = (page.field("detail-phase")?.selectedTitle ?? "") + (page.field("detail-period")?.selectedTitle ?? "")
+            ZStack {
+                plot(f, title: speed.hasSuffix("—") ? tr("Скорость", "Speed") : speed, height: 108)
+                    .id(key).transition(.opacity)
+            }.animation(unfold, value: key)
             if let period = page.field("detail-period") { detailPeriod(period) }
-            HStack(spacing: 6) {
-                metric(tr("Средняя", "Average"), info["average"] ?? "—", .leading)
-                metric(tr("Прошло", "Elapsed"), info["elapsed"] ?? "—", .center)
-                metric(tr("Осталось", "Left"), info["eta"] ?? "—", .trailing)
-            }.lineLimit(1).minimumScaleFactor(0.82).monospacedDigit()
+            HStack {
+                Text(tr("Время работы", "Active time")).foregroundStyle(secondaryInk)
+                Spacer()
+                Text(info["elapsed"] ?? "—").monospacedDigit()
+            }.font(.system(size: 12))
         case "detail-file":
             Divider().padding(.vertical, 3)
             Button {
-                withAnimation(reduced ? nil : .easeInOut(duration: 0.17)) { showFile.toggle() }
+                withAnimation(unfold) { showFile.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
                         .rotationEffect(.degrees(showFile ? 90 : 0))
                         .frame(width: 19, height: 19).background(.primary.opacity(0.06), in: Circle())
-                    Text(tr("О файле", "About the file"))
+                    Text(tr("Файл и место сохранения", "File and destination"))
                     Spacer()
                 }.frame(minHeight: 25).contentShape(Capsule())
             }.buttonStyle(Press()).foregroundStyle(showFile ? tint : .primary)
             if showFile {
                 Text(f.label).font(.system(size: 12)).foregroundStyle(secondaryInk).textSelection(.enabled)
+                    .transition(reduced ? .identity : .flowReveal)
             }
         default: control(f)
         }

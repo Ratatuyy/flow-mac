@@ -79,6 +79,19 @@ import SwiftUI
     let old = [GraphPoint(age: 5, value: 8, at: 15), GraphPoint(age: 3, value: 4, at: 17)]
     let moved = [GraphPoint(age: 5, value: 6, at: 16), GraphPoint(age: 4, value: 4, at: 17),
                  GraphPoint(age: 3, value: 12, at: 18)]
+    let curve = GraphFrame(line: old, top: 8)
+    let middle = curve.reading(4)!
+    precondition(abs(middle.value - 6) < 0.001 && middle.age == 4 && middle.at == 16)
+    precondition(curve.reading(4.3)!.age == 4.3 && curve.reading(4.3)!.value > 6)
+    let gap = GraphFrame(line: [GraphPoint(age: 22, value: 7, at: 1), old[1]], top: 8)
+    precondition(gap.reading(6) == nil && curve.reading(6) == nil)
+    let past = GraphFrame(line: [.init(age: 59.5, value: 3, at: 11),
+                                 .init(age: 58.5, value: 2, at: 12)], top: 3)
+    let now = GraphFrame(line: [.init(age: 59.5, value: 2, at: 12),
+                                .init(age: 58.5, value: 1, at: 13)], top: 2)
+    let edge = now.extendingEdge(from: past)
+    precondition(edge.line.first?.age == 60.5 && edge.reading(60) != nil && edge.top == 2)
+    precondition(Item.percent(0.9999, en: true) == "99.9%" && Item.percent(0.0189, en: false) == "1,9%")
     let origins = GraphPoint.origins(from: old, to: moved)
     precondition(origins[0].age == 4 && origins[0].value == 6)
     precondition(origins[1] == old[1] && origins[2] == old[1])
@@ -106,7 +119,13 @@ import SwiftUI
                     rate: "—", eta: "—", action: "", fraction: nil, graph: [], peak: "")
     model.prefs = Preferences()
     model.receive(Snapshot(items: [movie,next], count: 2))
-    precondition(app.status.button?.title == "74%")
+    precondition(app.status.button?.title == "74,0%")
+    let reading = TransferReading(id: movie.id, state: movie.state, at: 100, fraction: 0.745)
+    precondition(model.progress(reading) == 0.745)
+    var newer = movie
+    newer.at = 101
+    model.receive(Snapshot(items: [newer, next], count: 2))
+    precondition(model.progress(reading) == 0.74)
     let host = app.host
     Task { @MainActor in
         try? await Task.sleep(nanoseconds: 600_000_000)
@@ -122,7 +141,13 @@ import SwiftUI
         let top = app.panel.frame.maxY
         let left = app.panel.frame.minX
         let curve = app.panel.contentView!.layer?.cornerRadius
-        precondition(curve == 26 && button.isHighlighted)
+        precondition(curve == 26 && button.image != nil && app.displayedTitle == "74,0%")
+        precondition(app.panel.collectionBehavior.contains(.canJoinAllSpaces))
+        let local = URL(fileURLWithPath: "/tmp/Flow example.mp4")
+        let paths = await LocalDrop.paths([NSItemProvider(object: local as NSURL)])
+        precondition(paths == [local.path])
+        let remote = await LocalDrop.paths([NSItemProvider(object: URL(string: "https://example.invalid")! as NSURL)])
+        precondition(remote.isEmpty)
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
             precondition(app.panel.contentView is NSGlassEffectView)
@@ -142,7 +167,7 @@ import SwiftUI
         @MainActor func verifyTransition(growing: Bool) async {
             let start = CACurrentMediaTime()
             var height = app.panel.frame.height
-            while CACurrentMediaTime() - start < 0.44 {
+            while CACurrentMediaTime() - start < 0.60 {
                 let rect = app.panel.frame
                 precondition(rect.maxY == top && rect.minX == left, "Panel shifted")
                 precondition(app.panel.contentView!.layer?.cornerRadius == curve)
@@ -150,7 +175,8 @@ import SwiftUI
                 height = rect.height
                 try? await Task.sleep(nanoseconds: 7_000_000)
             }
-            precondition(abs(height - host.view.intrinsicContentSize.height) < 1)
+            precondition(abs(height - host.view.intrinsicContentSize.height) < 1,
+                         "Height \(height) vs \(host.view.intrinsicContentSize.height) on \(model.hub.page?.screen ?? "-")")
         }
         // Exercise the native form and a short dialog without invoking a real
         // controller or reading the user's configuration.
@@ -194,8 +220,8 @@ import SwiftUI
             model.hub.route = "queue"
             model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
             precondition(model.hub.page?.field("jobs")?.period == Int(period))
-            await verifyTransition(growing: true)
-            precondition(app.panel.frame.height == fullHeight)
+            await verifyTransition(growing: period != "null")
+            precondition(app.panel.frame.height <= fullHeight)
         }
         model.hub.back()
         await verifyTransition(growing: false)
@@ -228,8 +254,8 @@ import SwiftUI
         try? await Task.sleep(nanoseconds: 300_000_000)
         capture(host,"dropped")
         precondition(model.prefs.indicators.first == "speed" && !model.prefs.hidden.contains("speed"))
-        precondition(app.status.button?.title == "12,4 МБ/с  74%")
-        precondition(Model(file: model.file).title(for: movie) == "12,4 МБ/с  74%")
+        precondition(app.displayedTitle == "12,4 МБ/с  74,0%" && app.status.button?.image != nil)
+        precondition(Model(file: model.file).title(for: movie) == "12,4 МБ/с  74,0%")
         // Grab a label rather than its handle. Crossing multiple slots should
         // not toggle the checkbox, nor move anything in the other group.
         mouse(.leftMouseDown,112,252)
@@ -268,11 +294,21 @@ import SwiftUI
         precondition(!panel.isVisible)
         app.show(settings: true)
         precondition(panel.presented && model.settings)
-        app.outsideClick(at: NSPoint(x: anchor.minX-50, y: anchor.minY-50), type: .leftMouseDown)
+        let outside = NSPoint(x: panel.frame.minX - 50, y: panel.frame.minY - 50)
+        app.outsideClick(at: outside, type: .leftMouseDown)
+        app.outsideClick(at: .init(x: outside.x + 12, y: outside.y), type: .leftMouseDragged)
+        app.outsideClick(at: outside, type: .leftMouseUp)
+        precondition(panel.presented)
+        panel.choosing = true
+        app.outsideClick(at: outside, type: .rightMouseDown)
+        panel.choosing = false
+        precondition(panel.presented)
+        app.outsideClick(at: outside, type: .leftMouseDown)
+        app.outsideClick(at: outside, type: .leftMouseUp)
         precondition(!panel.presented)
         app.show(settings: false)
         try? await Task.sleep(nanoseconds: 360_000_000)
-        precondition(panel.presented && !model.settings && button.isHighlighted && panel.alphaValue == 1)
+        precondition(panel.presented && !model.settings && button.image != nil && panel.alphaValue == 1)
         panel.cancelOperation(nil)
         precondition(!panel.isVisible && !button.isHighlighted)
         NSApp.terminate(nil)

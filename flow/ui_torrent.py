@@ -33,9 +33,9 @@ class TorrentPicker(ModalScreen[dict | None]):
 
     def compose(self):
         with VerticalScroll(id="large-dialog"):
-            yield Static(_t("Файлы торрента · ") + self.info.get("name", _t("Торрент")), classes="section")
-            yield Static(Text(_t("Сохранить в: ") + self.destination), classes="muted")
-            yield Static(_t("Enter или пробел — выбрать файл. Можно скачать только нужные файлы."), classes="muted")
+            yield Static(Text(_t("Файлы торрента · ") + self.info.get("name", _t("Торрент"))), classes="section", id="tp-name")
+            yield Static(Text(_t("Сохранить в: ") + self.destination), classes="muted", id="tp-folder")
+            yield Static(_t("Enter или пробел — выбрать файл. Можно скачать только нужные файлы."), classes="muted", id="tp-hint")
             with Horizontal(classes="buttons"):
                 yield Button(_t("Выбрать всё"), id="tp-all")
                 yield Button(_t("Снять выбор"), id="tp-none")
