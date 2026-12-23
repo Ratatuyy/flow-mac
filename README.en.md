@@ -99,6 +99,8 @@ The optional installer flag `--with-tools` adds missing command-line tools inclu
 3. **Paste a URL** in Add. Press **F5** to see size, resolution and playlist items, or choose **Start download**. Extra compression is off by default.
 4. **Open Queue.** See the current step, speed and time left. Pause holds a file until you act. Select the Queue button to let it continue automatically when its turn comes.
 
+A YouTube video link from a mix or playlist selects just that video. To review the whole playlist, copy the link from the playlist page. Check the selected file count in **Size and details** before starting.
+
 | Quick setup | Choose a source and destination |
 | :--- | :--- |
 | [![Choose apps](docs/demo/start-en.png)](docs/demo/start-en.png) | [![Add a download](docs/demo/add-en.png)](docs/demo/add-en.png) |

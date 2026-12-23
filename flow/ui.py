@@ -38,7 +38,7 @@ from .config import config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
-from .source_issues import explain, temporary_failure
+from .source_issues import explain, temporary_failure, youtube_video_id
 from .storage import entry_order, listing, mkdir, remotes
 from .sizes import size_label, total_label, byte_progress, resolution_label, resolution_rank
 from .transfer_graph import TransferGraphs
@@ -2218,16 +2218,23 @@ class FlowApp(App):
             "format_id": self.query_one("#format-id", Input).value,
         }
 
+    def size_key(self, options):
+        fields = ("quality", "audio_only", "audio_format", "preferred_audio", "format_id",
+                  "cookie_file", "youtube_safari", "youtube_chrome_flow")
+        tracks = tuple(sorted((key, tuple(value)) for key, value in self.audio_selections.items()))
+        return tuple(str(options.get(k) or "") for k in fields) + (tracks,)
+
+    def cache_size(self, source, key, info):
+        self.size_cache[(source, key)] = (time.monotonic(), info)
+        if len(self.size_cache) > 2000:
+            self.size_cache.pop(next(iter(self.size_cache)))
+
     def start_sizes(self):
         self.size_cancel.set()
         self.size_cancel = threading.Event()
         marker = self.size_marker = uuid.uuid4().hex
         options = self.size_options()
-        self.size_options_key = tuple(
-            str(options.get(k) or "")
-            for k in ("quality", "audio_only", "audio_format", "preferred_audio", "format_id", "cookie_file", "youtube_safari", "youtube_chrome_flow")
-        )
-        self.size_options_key += (tuple(sorted((key, tuple(value)) for key, value in self.audio_selections.items())),)
+        self.size_options_key = self.size_key(options)
         options["selected_audio_by_source"] = self.audio_selections.copy()
         items = [(r["item"], r["kind"]) for r in self.results]
         for item, kind in items:
@@ -2298,9 +2305,7 @@ class FlowApp(App):
             self.analysis_problem = None
             self.query_one("#analysis-status", Static).update("")
         if info.get("bytes") and any(r["item"] is item and r["kind"] == "video" for r in self.results):
-            self.size_cache[(item["webpage_url"], self.size_options_key)] = (time.monotonic(), info)
-            if len(self.size_cache) > 2000:
-                self.size_cache.pop(next(iter(self.size_cache)))
+            self.cache_size(item["webpage_url"], self.size_options_key, info)
         table = self.query_one("#analysis", DataTable)
         for i, row in enumerate(self.results):
             if row["item"] is item and table.row_count > i:
@@ -2402,8 +2407,12 @@ class FlowApp(App):
         self.query_one("#analyze").display = False
         self.query_one("#stop-analysis", Button).display = True
         self.refresh_preparation()
+        preview = None
+        if only is None and len(entries) > 1 and not self.upload_mode and all(map(youtube_video_id, entries)):
+            settings = self.size_options()
+            preview = (settings if not self.audio_selections else None, self.size_key(settings))
         self._analyze_sources(marker, entries[only] if only is not None else raw,
-                              self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel)
+                              self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel, preview)
 
     def refresh_preparation(self):
         if self.preparing and self.query("#analysis-status"):
@@ -2487,34 +2496,59 @@ class FlowApp(App):
             self.enqueue()
 
     @work(thread=True, exclusive=True, group="analysis")
-    def _analyze_sources(self, marker, raw, raw_dest, options, autostart, cancel):
+    def _analyze_sources(self, marker, raw, raw_dest, options, autostart, cancel, preview=None):
         source = ""
+        pool = None
+        stop = threading.Event()
+
+        def cancelled():
+            return cancel.is_set() or stop.is_set()
+
+        def probe(link):
+            if cancelled():
+                return
+            kwargs = {"preview": preview[0]} if preview else {}
+            try:
+                return analyze(link, cancel=cancelled, **kwargs)
+            except FlowError as exc:
+                # Retry only interrupted metadata reads, never a login challenge.
+                if cancelled() or not link.startswith(("https://", "http://")) or not temporary_failure(exc):
+                    raise
+                self.app.call_from_thread(self.analysis_step, marker, _t("Соединение прервалось. Повторяем запрос…"))
+                if not cancel.wait(1) and not cancelled():
+                    return analyze(link, cancel=cancelled, **kwargs)
+
         try:
             sources = [s.strip() for s in raw.splitlines() if s.strip()]
             dest = destination(raw_dest)
             results = []
             review = len(sources) > 1
+            if preview:
+                # Limit concurrent metadata readers, never parallelize transfers.
+                pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+                futures = [pool.submit(probe, link) for link in sources]
+                videos = []
             for index, source in enumerate(sources, 1):
                 if cancel.is_set():
                     return
                 self.app.call_from_thread(
                     self.analysis_step, marker, _t('Получаем сведения об источнике {}/{}…').format(index, len(sources))
                 )
+                if preview:
+                    result = futures[index - 1].result()
+                    if cancel.is_set():
+                        return
+                    if result["kind"] != "video" or len(result["items"]) != 1 or result.get("is_playlist"):
+                        raise FlowError(_t("YouTube вернул другой ролик или подборку. Проверьте ссылку на одно видео."))
+                    videos.append(result)
+                    continue
                 if self.upload_mode and Path(source).expanduser().exists():
                     p = Path(source).expanduser().absolute()
                     result = {"kind": "upload", "items": [upload_item(p)]}
                 else:
-                    try:
-                        result = analyze(source, cancel=cancel.is_set)
-                    except FlowError as exc:
-                        # Repeat only a read-only metadata request, never a
-                        # login challenge, an enqueue or a transfer.
-                        if not source.startswith(("https://", "http://")) or not temporary_failure(exc):
-                            raise
-                        self.app.call_from_thread(self.analysis_step, marker, _t("Соединение прервалось. Повторяем запрос…"))
-                        if cancel.wait(1):
-                            return
-                        result = analyze(source, cancel=cancel.is_set)
+                    result = probe(source)
+                    if cancel.is_set():
+                        return
                 review = review or result.get("is_playlist", False) or result["kind"] == "torrent"
                 if result["kind"] == "torrent":
                     from .torrent import inspect
@@ -2536,12 +2570,27 @@ class FlowApp(App):
                 for row in rows:
                     row.update(kind=result["kind"], group=source)
                 results += rows
+            if preview and not cancel.is_set():
+                self.app.call_from_thread(
+                    self.analysis_step, marker, _t('Найдено {} · Проверяем файлы в папке назначения…').format(len(videos))
+                )
+                # Check each shared destination once. Preserve input order and
+                # each link's scheduling group even when probes finish out of order.
+                results = compare_or_wait([v["items"][0] for v in videos], dest, options=options, cancel=cancel.is_set)
+                for row, link, video in zip(results, sources, videos, strict=True):
+                    row.update(kind="video", group=link)
+                    if video.get("preview", {}).get("bytes"):
+                        row["preview"] = (preview[1], video["preview"])
             if cancel.is_set():
                 return
             self.app.call_from_thread(self.analysis_complete, marker, results, autostart and not review, autostart)
         except Exception as e:
             if not cancel.is_set():
                 self.app.call_from_thread(self.analysis_failed, marker, str(e), source)
+        finally:
+            stop.set()
+            if pool:
+                pool.shutdown(cancel_futures=True)
 
     def analysis_complete(self, marker, results, autostart, requested_start=False):
         if marker != self.analysis_marker:
@@ -2550,6 +2599,8 @@ class FlowApp(App):
         previous = {r["item"]["webpage_url"]: r for r in self.previous_analysis}
         for row in results:
             source = row["item"]["webpage_url"]
+            if cached := row.pop("preview", None):
+                self.cache_size(source, *cached)
             if source in previous:
                 row["selected"] = checked_selection(previous[source], row,
                                                     self.previous_analysis_destination, self.analysis_destination)

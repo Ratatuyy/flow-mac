@@ -1352,5 +1352,6 @@ EN = {
     '\nНезавершённые версии этого файла тоже будут удалены.': '\nUnfinished versions of this file will also be removed.',
     'Где сохранять новые загрузки?': 'Where should new downloads go?',
     'Включая временные': 'Includes staged',
+    'YouTube вернул другой ролик или подборку. Проверьте ссылку на одно видео.': 'YouTube returned a different video or a collection. Check the individual video link.',
     'Останавливается': 'Stopping',
 }

@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from .config import tool, config
 from .db import Database
 from .process import json_run, video_request
 from .safety import FlowError, filename, join, url, remote
+from .source_issues import youtube_video_id
 from .storage import listing
 from .i18n import translate as _t
 
@@ -178,15 +179,29 @@ def planned_destinations(items, base, options, *, cancel=None):
     return targets
 
 
-def analyze(source: str, *, cancel=None):
+def analyze(source: str, *, cancel=None, preview=None):
     kind = classify(source)
     if kind == "video":
+        from .engines import video_format_args
+
+        video_id = youtube_video_id(source)
+        # A watch link copied from a Mix still identifies a single video.
+        # Leave explicit playlist URLs and other extractors intact.
+        probe = preview is not None and bool(video_id)
+        flags = ["--no-playlist"] if video_id else []
+        request_url = source
+        if video_id and "list" in parse_qs(urlsplit(source).query, keep_blank_values=True):
+            request_url = "https://www.youtube.com/watch?v=" + video_id
+        if probe:
+            flags.extend(video_format_args(preview))
+
         def fetch(cookie_args):
             return json_run(
                 [
                     tool("yt-dlp"),
                     "--ignore-config",
                     "--flat-playlist",
+                    *flags,
                     "--dump-single-json",
                     "--skip-download",
                     "--socket-timeout",
@@ -195,19 +210,25 @@ def analyze(source: str, *, cancel=None):
                     "1",
                     *cookie_args,
                     "--",
-                    source,
+                    request_url,
                 ],
                 timeout=90,
                 cancel=cancel,
             )
         data = video_request(source, config(), fetch)
+        if video_id:
+            # Reject an unexpected collection before persisting it, scanning
+            # folders, probing sizes or handing any entries to the queue.
+            actual = data.get("id") or youtube_video_id(data.get("webpage_url") or "")
+            if "entries" in data or actual != video_id:
+                raise FlowError(_t("YouTube вернул другой ролик или подборку. Проверьте ссылку на одно видео."))
         entries = data.get("entries") if "entries" in data else [data]
         items = []
         for i, e in enumerate(entries or [], 1):
             if not e:
                 continue
             e = dict(e)
-            target = e.get("webpage_url") or e.get("url")
+            target = request_url if video_id else e.get("webpage_url") or e.get("url")
             if target and not target.startswith(("http://", "https://")):
                 if "youtube" in str(e.get("ie_key", data.get("extractor_key", ""))).lower():
                     target = "https://www.youtube.com/watch?v=" + str(e.get("id"))
@@ -231,6 +252,9 @@ def analyze(source: str, *, cancel=None):
             "is_playlist": "entries" in data,
         }
         Database().remember_playlist(source, {"title": result["title"], "id": result["id"]}, items)
+        if probe and data.get("formats"):
+            # Keep derived facts out of the stored catalog and the job options.
+            result["preview"] = size_from_details(items[0], preview, data)
         return result
     if kind == "direct":
         name = Path(urlsplit(source).path).name or "download"
@@ -276,10 +300,14 @@ def video_details(source, *, options=None, cancel=None):
 
 
 def size_details(item, options, *, cancel=None):
+    data = video_details(item["webpage_url"], options=options, cancel=cancel)
+    return size_from_details(item, options, data)
+
+
+def size_from_details(item, options, data):
     from .engines import embedded_audio_donor
     from .sizes import picture_resolution, resolution_rank, selected_size
 
-    data = video_details(item["webpage_url"], options=options, cancel=cancel)
     size, _approximate = selected_size(data)
     resolution = None
     if not options.get("audio_only"):
