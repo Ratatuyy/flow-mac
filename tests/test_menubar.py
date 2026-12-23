@@ -97,6 +97,50 @@ def test_isolation_and_preferences(monkeypatch, tmp_path):
     assert menubar.enabled(Database())
 
 
+def test_supervisor_recovers_after_exit_without_reopening_hidden_menu(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    now = 10
+    starts = []
+
+    def start(*args, **kwargs):
+        child = SimpleNamespace(poll=lambda: None)
+        starts.append(child)
+        return child
+
+    monkeypatch.setattr(menubar, "installed", lambda: True)
+    monkeypatch.setattr(menubar, "LOCK", tmp_path / "lock")
+    monkeypatch.setattr(menubar, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(menubar.subprocess, "Popen", start)
+    save_config({"menu_bar": True})
+    supervisor = menubar.MenuSupervisor()
+    with menubar.LOCK.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        supervisor.poll()
+        assert not starts and not menubar.running()  # Still compiling.
+    now += 15
+    supervisor.poll()
+    now += 15
+    supervisor.poll()
+    assert len(starts) == 1
+    starts[0].poll = lambda: 1
+    now += 15
+    supervisor.poll()
+    assert len(starts) == 2
+    starts[1].poll = lambda: 1
+    now += 15
+    supervisor.poll()
+    assert len(starts) == 3
+    starts[2].poll = lambda: 1
+    now += 15
+    supervisor.poll()
+    assert len(starts) == 3  # Consecutive failures back off.
+    save_config({"menu_bar": False})
+    now += 120
+    supervisor.poll()
+    assert len(starts) == 3
+
+
 def test_native_pipe_protocol_with_synthetic_client(monkeypatch):
     db = Database()
     jid = add(db, "downloading")

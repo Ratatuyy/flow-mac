@@ -1306,20 +1306,11 @@ private struct Dashboard: View {
             return event
         }) { local = monitor }
         #endif
-        if let button = status.button {
-            button.target = self
-            button.action = #selector(tapped)
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            #if compiler(>=6.4)
-            if #available(macOS 27, *) {
-                // The menu bar host owns the pressed state from mouse-down
-                // through dismissal. Never toggle twice for the same click.
-                status.expandedInterfaceDelegate = self
-                button.sendAction(on: .rightMouseUp)
-            }
-            #endif
-            button.imagePosition = .imageOnly
-            button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        configureStatus()
+        let workspace = NSWorkspace.shared.notificationCenter
+        for notification in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+                             NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspace.addObserver(self, selector: #selector(menuWoke(_:)), name: notification, object: nil)
         }
         model.onChange = { [weak self] in self?.update() }
         model.hub.progressChanged = { [weak self] in self?.update() }
@@ -1335,6 +1326,67 @@ private struct Dashboard: View {
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
         #endif
+    }
+
+    private func configureStatus() {
+        #if !FLOW_SMOKE
+        status.autosaveName = "Flow"
+        #endif
+        if let button = status.button {
+            button.target = self
+            button.action = #selector(tapped)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            #if compiler(>=6.4)
+            if #available(macOS 27, *) {
+                // The menu bar host owns the pressed state from mouse-down
+                // through dismissal. Never toggle twice for the same click.
+                status.expandedInterfaceDelegate = self
+                button.sendAction(on: .rightMouseUp)
+            }
+            #endif
+            button.imagePosition = .imageOnly
+            button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        }
+    }
+
+    // A wake can replace the menu bar host's scene while the process and
+    // its lock are still alive. Renew only the item, keeping the controller,
+    // drafts and downloads intact. Coalesce display, session and Mac wakes.
+    private var recovery: Task<Void, Never>?
+    private var pendingRecovery = false
+
+    @objc func menuWoke(_ notification: Notification) { scheduleRecovery() }
+
+    private func scheduleRecovery() {
+        recovery?.cancel()
+        recovery = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 750_000_000) } catch { return }
+            self?.renewStatus()
+        }
+    }
+
+    private func renewStatus() {
+        guard !panel.presented, !panel.choosing, panel.attachedSheet == nil else {
+            pendingRecovery = true
+            return
+        }
+        pendingRecovery = false
+        paintMotion.cancel()
+        let old = status
+        old.button?.target = nil
+        old.button?.action = nil
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) {
+            old.expandedInterfaceDelegate = nil
+            old.expandedInterfaceSession?.cancel()
+        }
+        #endif
+        NSStatusBar.system.removeStatusItem(old)
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        configureStatus()
+        displayedTitle = nil
+        displayedRate = nil
+        update()
     }
 
     private let paintMotion = MenuMotion()
@@ -1450,16 +1502,18 @@ private struct Dashboard: View {
         model.settings = settings
         model.selected = nil
         model.chartAge = nil
+        #if !FLOW_SMOKE
+        let openedAt = ProcessInfo.processInfo.systemUptime
+        #endif
         panel.present(measuredSize(), below: button)
-        guard panel.presented else { return }
+        guard panel.presented else { scheduleRecovery(); return }
         #if !FLOW_SMOKE
         if !settings && model.hub.route.isEmpty { model.hub.prepare() }
-        #endif
-        #if !FLOW_SMOKE
         outside = NSEvent.addGlobalMonitorForEvents(matching: [
             .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown
         ]) { [weak self] event in
-            guard let self else { return }
+            // A delayed opening press must not be treated as a second click.
+            guard let self, event.timestamp > openedAt else { return }
             self.outsideClick(at: event.locationInWindow, type: event.type, inStatusSession: self.trackingStatusItem)
         }
         #endif
@@ -1498,7 +1552,11 @@ private struct Dashboard: View {
         }
     }
 
-    func applicationWillTerminate(_ notification: Notification) { model.hub.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        recovery?.cancel()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        model.hub.stop()
+    }
 
     private func didClose() {
         #if compiler(>=6.4)
@@ -1509,6 +1567,7 @@ private struct Dashboard: View {
         if let outside { NSEvent.removeMonitor(outside) }
         outside = nil
         outsidePress = nil
+        if pendingRecovery { scheduleRecovery() }
     }
 
     private var trackingStatusItem: Bool {
@@ -1523,12 +1582,13 @@ private struct Dashboard: View {
 @available(macOS 27, *)
 extension Delegate: @MainActor NSStatusItemExpandedInterfaceDelegate {
     func statusItem(_ item: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
+        guard item === status else { session.cancel(); return }
         show(settings: NSEvent.modifierFlags.contains(.control))
         if !panel.presented && item.expandedInterfaceSession === session { session.cancel() }
     }
 
     func statusItemDidEndExpandedInterfaceSession(_ item: NSStatusItem, animated: Bool) {
-        guard !trackingStatusItem, panel.presented, !panel.choosing, panel.attachedSheet == nil else { return }
+        guard item === status, !trackingStatusItem, panel.presented, !panel.choosing, panel.attachedSheet == nil else { return }
         // The system session can end on the first press in Finder. Let the
         // existing outside monitor distinguish a click from a file drag.
         if outsidePress != nil || (NSEvent.pressedMouseButtons & 1 != 0 &&

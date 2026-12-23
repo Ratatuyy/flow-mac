@@ -570,6 +570,7 @@ EN = {
     'На этом Mac': 'On this Mac',
     'Проверяем программы…': 'Checking apps…',
     'Проверить программы': 'Check apps',
+    'Добавить  →  Размер и сведения  →  Начать загрузку\nПрогресс появится в «Очереди». Для помощи нажмите «?».': 'Add  →  Size and details  →  Start download\nTrack progress in Queue. Click ? for help.',
     'Добавить  →  Размер и сведения  →  Начать загрузку\nПрогресс появится в «Очереди». Помощь — F1.': 'Add  →  Size and details  →  Start download\nTrack progress in Queue. Press F1 for help.',
     'Проверить снова': 'Check again',
     'Назад': 'Back',

@@ -194,7 +194,11 @@ class QuickSetup(ModalScreen):
                     yield Static(_t("На этом Mac"), classes="section")
                     yield Static(_t("Проверяем программы…"), id="setup-summary")
                     yield Button(_t("Проверить программы"), id="setup-return", classes="text-action")
-                    yield Static(_t("Добавить  →  Размер и сведения  →  Начать загрузку\nПрогресс появится в «Очереди». Помощь — F1."), classes="muted")
+                    if getattr(self.app, "companion", False):
+                        hint = _t("Добавить  →  Размер и сведения  →  Начать загрузку\nПрогресс появится в «Очереди». Для помощи нажмите «?».")
+                    else:
+                        hint = _t("Добавить  →  Размер и сведения  →  Начать загрузку\nПрогресс появится в «Очереди». Помощь — F1.")
+                    yield Static(hint, id="setup-next-steps", classes="muted")
             yield Static("", id="setup-status")
             with Horizontal(id="setup-actions"):
                 yield Button(_t("Проверить снова"), id="setup-recheck")

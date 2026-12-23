@@ -760,8 +760,9 @@ def worker():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     with Lock(HOME / "worker.lock"), worker_owns_daemon():
-        from .menubar import start_if_enabled
-        start_if_enabled()
+        from .menubar import MenuSupervisor
+        menu = MenuSupervisor()
+        menu.poll()
         for j in db.jobs():
             if j["kind"] == "torrent" and j["state"] in (*ACTIVE, "waiting_network", "waiting_disk", "waiting_space"):
                 db.update(j["id"], state="paused", control="", run_requested=0, speed=0, eta=0,
@@ -786,6 +787,7 @@ def worker():
         with QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futures = {}
             while not STOP.is_set():
+                menu.poll()
                 poll_daemon_request(db)
                 futures = {f: job for f, job in futures.items() if not f.done()}
                 from .removal import drain

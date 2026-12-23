@@ -61,7 +61,15 @@ def request(view, key, op="press", value=None):
 
 async def act(app, pilot, key, op="press", value=None):
     assert app.apply(request(app.view(), key, op, value)), key
-    await pilot.pause(.12)
+    if key == "history-details":
+        # Match serve(): Details joins the screen stack before its fields
+        # are mounted. Read the same complete screen the native panel gets.
+        from flow.ui import Details
+        async with asyncio.timeout(4):
+            while not isinstance(app.screen, Details) or not app.screen.is_mounted:
+                await pilot.pause(.02)
+    else:
+        await pilot.pause(.12)
     return app.view()
 
 
@@ -623,6 +631,8 @@ async def test_menu_setup_steps_and_rejected_stale_step(app, monkeypatch, finish
         assert app.apply(request(view, "setup-next"))
         view = await step(3)
         assert find(view, "setup-result")
+        hint = find(view, "setup-next-steps")["text"]
+        assert "?" in hint and "F1" not in hint
         assert app.apply(request(view, "setup-next" if finish else "setup-cancel"))
         async with asyncio.timeout(4):
             while app.view()["modal"]:

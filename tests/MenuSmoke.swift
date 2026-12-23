@@ -460,6 +460,31 @@ import SwiftUI
         button.performClick(nil)
         try? await Task.sleep(nanoseconds: 200_000_000)
         precondition(!panel.isVisible && !button.isHighlighted && button.image === logo)
+
+        // Simulate wake callbacks only in this fixture, without sleeping
+        // the host or broadcasting a notification to other applications.
+        let original = app.status
+        app.show(settings: true)
+        app.menuWoke(Notification(name: NSWorkspace.didWakeNotification))
+        app.menuWoke(Notification(name: NSWorkspace.screensDidWakeNotification))
+        try? await Task.sleep(nanoseconds: 950_000_000)
+        precondition(panel.presented && model.settings && app.status === original)
+        panel.dismiss()
+        try? await Task.sleep(nanoseconds: 1_050_000_000)
+        let renewed = app.status
+        precondition(renewed !== original && renewed.button?.image != nil && !panel.isVisible)
+        model.receive(Snapshot(items: [movie], count: 1))
+        app.menuWoke(Notification(name: NSWorkspace.sessionDidBecomeActiveNotification))
+        try? await Task.sleep(nanoseconds: 1_050_000_000)
+        precondition(app.status !== renewed && app.displayedTitle == "12,4 МБ/с  74,0%")
+        let fresh = app.status.button!
+        precondition(fresh.image != nil && fresh.window != nil)
+        fresh.performClick(nil)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        precondition(panel.presented && panel.alphaValue == 1)
+        fresh.performClick(nil)
+        try? await Task.sleep(nanoseconds: 230_000_000)
+        precondition(!panel.isVisible)
         NSApp.terminate(nil)
     }
 }

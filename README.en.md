@@ -99,6 +99,10 @@ The optional installer flag `--with-tools` adds missing command-line tools inclu
 
 ## Flow in the macOS menu bar
 
+> The installer above installs version 1.17.0 with the compact panel. The full set of views below and automatic recovery are currently available on `main`.
+
+After wake, Flow refreshes the icon once the panel is closed. If the panel exits unexpectedly, the background service usually brings it back within 15 seconds. An icon you hid stays hidden. If the icon is visible but unresponsive, run `flow menubar off`, wait for it to disappear, then run `flow menubar on`. The queue keeps running.
+
 During a transfer, the macOS menu bar shows the percentage for the current stage of the first active file. An empty queue shows the Flow mark. Click it for a one-minute graph, speed and time left. Hover over the line for local time and speed. The ≈ symbol marks an estimate. **Add**, **Queue** and **Watch** open inside the menu.
 
 To start, click **Add**, choose the source, check the folder and start the transfer. You can check available file sizes first. Open the versions section to choose copies for the destination and the Mac separately. Flow keeps the original by default.

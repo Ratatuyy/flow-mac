@@ -43,13 +43,15 @@ def enabled(db=None):
     return values.get("menu_bar", DEFAULTS["menu_bar"]) is True
 
 
-def running():
+def running(*, include_starting=False):
     try:
         with LOCK.open("r") as f:
             try:
                 fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
-                return f.read().strip() == str(BINARY) and BINARY.is_file()
+                # Compilation also owns this lock. Only the launcher should
+                # treat that as a reason not to start another controller.
+                return include_starting or (f.read().strip() == str(BINARY) and BINARY.is_file())
     except OSError:
         pass
     return False
@@ -58,12 +60,34 @@ def running():
 def start_if_enabled():
     # Never block the queue on the optional UI, including the initial Swift build.
     try:
-        if enabled() and not running():
-            subprocess.Popen([sys.executable, "-I", "-m", "flow.menubar"], cwd=HOME,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+        if enabled() and not running(include_starting=True):
+            return subprocess.Popen([sys.executable, "-I", "-m", "flow.menubar"], cwd=HOME,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
     except (OSError, sqlite3.Error, ValueError):
         pass
+
+
+class MenuSupervisor:
+    """The worker checks its optional companion without waiting for it."""
+
+    def __init__(self):
+        self.child = None
+        self.next_check = 0
+        self.delay = 15
+
+    def poll(self):
+        now = time.monotonic()
+        if now < self.next_check:
+            return
+        self.next_check = now + 15
+        if self.child is None or self.child.poll() is not None:
+            self.child = start_if_enabled()
+            if self.child is not None:
+                self.next_check = now + self.delay
+                self.delay = min(120, self.delay * 2)
+                return
+        self.delay = 15
 
 
 def command(args):
