@@ -27,6 +27,9 @@ def installed_bundle(*, strict=False):
         target = current_target(base, launcher)
     except (OSError, InstallError):
         return None
+    from .desktop import frozen, application
+    if frozen():
+        return application() if target == application() / MAIN else None
     if target is None or target.parent.parent != Path(sys.prefix):
         return None
     bundle = target.parent.parent / "Flow.app"

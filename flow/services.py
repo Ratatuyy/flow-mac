@@ -58,6 +58,24 @@ def wait_for_worker(attempts=100):
     raise FlowError(_t("Очередь не подтвердила запуск. Повторите запуск из настроек Flow."))
 
 
+def torrent_command():
+    return [
+        tool("transmission-daemon"),
+        "--foreground",
+        "--paused",
+        "--config-dir",
+        str(HOME / "transmission"),
+        "--port",
+        str(config()["torrent_port"]),
+        "--rpc-bind-address",
+        "127.0.0.1",
+        "--no-auth",
+        "--allowed",
+        "127.0.0.1",
+        "--no-portmap",
+    ]
+
+
 def install_service(name, enabled=None):
     if name != "torrent" and not owns_services():
         raise FlowError(_t("В отдельном профиле запуск служб macOS отключён. Для своей очереди выполните flow worker."))
@@ -65,21 +83,7 @@ def install_service(name, enabled=None):
         enabled = config().get("autostart", True) if name == "worker" else False
     init_paths()
     if name == "torrent":
-        args = [
-            tool("transmission-daemon"),
-            "--foreground",
-            "--paused",
-            "--config-dir",
-            str(HOME / "transmission"),
-            "--port",
-            str(config()["torrent_port"]),
-            "--rpc-bind-address",
-            "127.0.0.1",
-            "--no-auth",
-            "--allowed",
-            "127.0.0.1",
-            "--no-portmap",
-        ]
+        args = torrent_command()
         from .torrent_supervisor import start_daemon
 
         start_daemon(args, HOME / "logs" / "torrent.log")

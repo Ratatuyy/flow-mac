@@ -46,6 +46,36 @@ def wait(cache):
         assert not job['thread'].is_alive()
 
 
+def test_cache_status_available_during_checkpoint(tmp_path, monkeypatch):
+    cache = c.WatchCache(tmp_path / "cache", reserve=0, limit=4096)
+    data = b"sample" * 100
+    info = {"ID": "example", "Size": len(data)}
+    path = "cloud:sample"
+    blocked, proceed = threading.Event(), threading.Event()
+    normal = cache.save
+
+    def save(folder, state):
+        if state["done"] and not blocked.is_set():
+            blocked.set()
+            assert proceed.wait(5)
+        normal(folder, state)
+
+    monkeypatch.setattr(cache, "save", save)
+    cache.prepare(path, info, lambda: Source(data, []))
+    try:
+        assert blocked.wait(5)
+        assert cache.lock.acquire(timeout=1)
+        try:
+            assert cache.status(path, info)["received"] >= 16
+        finally:
+            cache.lock.release()
+    finally:
+        proceed.set()
+        wait(cache)
+    assert cache.ready(path, info).read_bytes() == data
+    cache.close()
+
+
 def test_verified_copy_is_reused_and_modified_copy_is_rejected(tmp_path):
     data, reads = b'synthetic-movie-payload' * 5, []
     info = {'Size': len(data), 'ID': 'movie', 'ModTime': 'version-1'}

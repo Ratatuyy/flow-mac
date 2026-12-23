@@ -102,7 +102,6 @@ class Transmission:
                     "hashString",
                     "name",
                     "files",
-                    "fileStats",
                     "totalSize",
                     "percentDone",
                     "rateDownload",

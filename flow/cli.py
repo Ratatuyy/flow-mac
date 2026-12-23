@@ -238,9 +238,11 @@ def main():
                 print(json.dumps(audit(), ensure_ascii=False, indent=2))
         elif command == "update":
             from .installation import install
-            from .updates import latest, apply_release
+            from .updates import latest, apply_release, desktop_instructions, frozen
 
             if args.sources:
+                if frozen():
+                    raise FlowError(desktop_instructions())
                 if len(args.sources) != 1:
                     raise FlowError(_t("Укажите одну папку исходников Flow"))
                 version = install(Path(args.sources[0]).expanduser().resolve(), report=print)
@@ -253,6 +255,9 @@ def main():
                     print(_t('Доступна версия {}. Для установки выполните flow update --yes').format(tag))
                     return
                 version = apply_release(tag)
+                if version is None:
+                    print(desktop_instructions())
+                    return
             print(_t('Flow {} установлен. Заново откройте интерфейс. Уже открытый просмотр продолжит работу.').format(version))
         elif command in ("pause", "resume", "cancel"):
             if not args.sources:

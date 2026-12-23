@@ -63,7 +63,10 @@ def chart(widget):
         window = widget.window
         if not window or not window["count"]:
             return {"kind": "note", "text": words(widget.render())}
-        return recorded_chart(window, widget.phase) | {"style": widget.phase}
+        if getattr(widget, "_menu_window", None) is not window:
+            widget._menu_plot = recorded_chart(window, widget.phase)
+            widget._menu_window = window
+        return widget._menu_plot | {"style": widget.phase}
     # Playback telemetry uses monotonic time, unlike SQLite history.
     points = widget.points[-120:]
     if not points:
@@ -343,7 +346,8 @@ class Workspace(FlowApp):
 
     def __init__(self):
         super().__init__()
-        self.show_welcome = False
+        from .desktop import frozen
+        self.show_welcome = self.show_welcome and frozen()
         self.handles = weakref.WeakKeyDictionary()
         self.serial = count(1)
         self.actions = {}
@@ -755,6 +759,8 @@ class Workspace(FlowApp):
             return self.attach_sources(request.get("value"))
         if op == "tab":
             page = request.get("value")
+            if self.show_welcome and page == "new" and type(self.screen).__name__ == "QuickSetup":
+                return True  # Initial native routing must not dismiss the first-run wizard.
             if len(self.screen_stack) > 1 or page not in TABS:
                 return False
             if page != "new":

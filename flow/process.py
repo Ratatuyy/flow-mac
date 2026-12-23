@@ -178,7 +178,9 @@ def cookie_options(path="", *, source=""):
             text = str(exc).lower()
             if "cannot use a string pattern on a bytes-like object" in text:
                 raise BrowserUnavailable(_t("Загрузчик не поддерживает данные входа этого Chrome.")) from None
-            if any(key in text for key in ("not a bot", "sign in", "login required", "cookie",
+            if "not a bot" in text or "captcha" in text:
+                raise FlowError(_t("YouTube просит подтвердить, что вы не робот в Chrome для Flow.")) from None
+            if any(key in text for key in ("sign in", "login required", "cookie",
                                            "keychain", "chrome safe storage", str(user).lower())):
                 raise FlowError(_t("Проверьте вход в YouTube в отдельном окне Chrome для Flow.")) from None
             raise
@@ -190,11 +192,17 @@ def cookie_options(path="", *, source=""):
                    "--no-write-info-json", "--no-embed-info-json"]
         except FlowError as exc:
             text = str(exc).lower()
-            if ("cookies.binarycookies" in text or ("safari" in text and "cookie" in text)) and any(
+            store = "cookies.binarycookies" in text or ("safari" in text and "cookie" in text)
+            if store and ("no such file" in text or "could not find" in text) and not any(
+                    key in text for key in ("permission denied", "operation not permitted")):
+                raise BrowserUnavailable(_t("Данные входа Safari не найдены.")) from None
+            if store and any(
                     s in text for s in ("permission denied", "operation not permitted", "could not find",
                                         "could not copy", "no such file", "failed to load cookies")):
                 raise BrowserUnavailable(_t("Нет доступа к cookies Safari. Проверьте вход в обычном окне Safari и разрешения macOS.")) from None
-            if "not a bot" in text or "sign in to confirm" in text or "login required" in text:
+            if "not a bot" in text or "captcha" in text:
+                raise FlowError(_t("YouTube просит подтвердить, что вы не робот в Safari.")) from None
+            if "sign in to confirm" in text or "login required" in text:
                 raise FlowError(_t("YouTube не принял вход из Safari. Проверьте вход в обычном окне Safari и повторите позже.")) from None
             raise
         return

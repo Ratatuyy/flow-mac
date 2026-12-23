@@ -55,6 +55,17 @@ def explain(message, source=""):
                      "Проверьте yt-dlp в «Настройки → Обновления». Если обновлений нет, в диагностике выберите Safari или отключите вход. Повторять вход в Chrome не нужно."),
                     ("Chrome sign-in is incompatible",
                      "Signing in again won’t fix this. Check yt-dlp in Settings → Updates. If current, select a different sign-in method in Diagnostics."), "tools")
+    if video and any(p in text for p in ("not a bot", "не робот", "captcha")):
+        name = "Safari" if "safari" in text else "Chrome" if "chrome" in text else ""
+        return info(
+            ("YouTube просит пройти проверку" + (" · " + name if name else ""),
+             "Откройте ролик в том же браузере, который выбран для входа в Flow. Если появится проверка, пройдите её и повторите запрос. Отдельной ссылки на проверку нет. Если ролик уже играет, проверьте вход в диагностике. Файл cookies не нужен."),
+            ("YouTube wants to verify you’re human" + (" · " + name if name else ""),
+             "Open the video in the browser selected in Flow. Complete the check if shown, then retry. There is no separate challenge link. If the video already plays, check sign-in under Diagnostics. No cookies file needed."),
+            "tools") | {"recovery": "challenge", "browser": name}
+    if "данные входа safari не найдены" in text or "safari sign-in data not found" in text:
+        return info(("Данные входа Safari не найдены", "Откройте YouTube в обычном окне Safari и войдите. Если вход уже выполнен, проверьте разрешение Flow в диагностике."),
+                    ("Safari sign-in data not found", "Sign in to YouTube in a regular Safari window. If signed in, check Flow permissions under Diagnostics."), "tools") | {"recovery": "signin"}
     if "chrome для flow" in text or "chrome window for flow" in text or "chrome profile for flow" in text:
         return info(("Проверьте вход через Chrome",
                      "В диагностике нажмите «Войти в YouTube…». Войдите в отдельном окне, закройте его и сохраните настройки. Если вход уже выполнен, повторите позже. YouTube может отклонить запрос даже после входа."),
@@ -62,14 +73,14 @@ def explain(message, source=""):
                      "In Diagnostics click “Sign in to YouTube…”. Sign in in the separate window, close it and save settings. If already signed in, try later. YouTube can still reject a request."), "tools")
     if "нет доступа к cookies safari" in text or "cannot access safari cookies" in text:
         return info(("Не удалось прочитать cookies Safari",
-                     "macOS не дала Flow прочитать данные Safari. В диагностике откройте «Как разрешить доступ к Safari на Mac?». Не выдавайте полный доступ к диску Python."),
+                     "Перетащите выделенную Flow.app в «Полный доступ к диску» и включите Flow. Это даёт широкий доступ к личным данным. Не добавляйте Python. Когда очередь свободна, перезапустите Flow."),
                     ("Safari cookies unavailable",
-                     "macOS denied Flow access to Safari. In Diagnostics open “How do I allow Safari access on Mac?”. Do not give Python Full Disk Access."), "tools")
+                     "Drag the selected Flow.app to Full Disk Access and enable Flow. This grants broad access to personal data. Do not add Python. Restart Flow when the queue is idle."), "tools") | {"recovery": "privacy"}
     if "youtube не принял вход из safari" in text or "youtube did not accept the safari session" in text:
         return info(("YouTube не принял вход из Safari",
                      "В обычном окне Safari откройте YouTube и проверьте, что виден ваш профиль. Если вход уже выполнен, повторите позже. YouTube может отклонять запросы загрузчика даже после входа."),
                     ("YouTube did not accept Safari sign-in",
-                     "Check that your YouTube profile appears in a regular Safari window. If signed in, try again later. YouTube can reject downloader requests even when signed in."), "tools")
+                     "Check that your YouTube profile appears in a regular Safari window. If signed in, try again later. YouTube can reject downloader requests even when signed in."), "tools") | {"recovery": "signin"}
     if "not a bot" in text or "не робот" in text:
         if video or "youtube" in text:
             return info(
@@ -87,6 +98,9 @@ def explain(message, source=""):
              "Open the video in your browser and complete the check. Flow uses a separate session. "
              "If prompted again, select your own Netscape cookies file under Diagnostics, save and retry. Never share this file."),
             "tools")
+    if video and ("login required" in text or "sign in to confirm" in text) and "private video" not in text:
+        return info(("YouTube требует вход", "Проверьте вход в Safari, затем выберите Safari в «Настройки → Диагностика» и сохраните. Для отдельного профиля Chrome войдите через диагностику. Вход не снимает ограничения автора."),
+                    ("YouTube requires sign-in", "Sign in with Safari, select Safari under Settings → Diagnostics and save. For the separate Chrome profile, sign in through Diagnostics. Creator restrictions still apply."), "tools") | {"recovery": "signin"}
     if any(p in text for p in ("private video", "members-only", "login required", "sign in to confirm", "age-restricted")):
         return info(("Сайт ограничил доступ к видео", "Проверьте в браузере, доступно ли видео вашему аккаунту. Для YouTube выберите способ входа в «Настройки → Диагностика». Для других сайтов можно указать свой файл cookies. Никому его не отправляйте."),
                     ("The site restricted this video", "Check that your account can play it. For YouTube choose a sign-in method in Settings → Diagnostics. For other sites you can select your own cookies file. Never share it."), "tools")

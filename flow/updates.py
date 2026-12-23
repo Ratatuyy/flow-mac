@@ -16,6 +16,7 @@ import httpx
 
 from . import __version__
 from .db import Database
+from .desktop import frozen
 from .installation import InstallError, current_target, idle_queue, install, location
 from .i18n import translate as _t
 
@@ -57,7 +58,8 @@ def latest():
 def installed():
     try:
         base, launcher = location()
-        return current_target(base, launcher) == Path(sys.prefix) / "bin/flow"
+        target = Path(sys.executable) if frozen() else Path(sys.prefix) / "bin/flow"
+        return current_target(base, launcher) == target
     except (OSError, InstallError):
         return False
 
@@ -96,6 +98,10 @@ def checkout(tag, folder):
         raise InstallError(_t("Коммит не совпал с GitHub. Установка отменена."))
 
 
+def desktop_instructions():
+    return _t("Скачайте DMG для вашего Mac. Когда очередь свободна, замените Flow.app в «Программах» и откройте её снова.")
+
+
 def apply_release(tag, report=print):
     if not installed():
         raise InstallError(_t("Откройте установленный Flow через ~/.local/bin/flow."))
@@ -106,6 +112,13 @@ def apply_release(tag, report=print):
         report(_t("Проверяем выпуск на GitHub…"))
         if latest() != tag:
             raise InstallError(_t("Список выпусков изменился. Проверьте обновления заново."))
+        if frozen():
+            try:
+                subprocess.run(["/usr/bin/open", f"https://github.com/{REPO}/releases/tag/{tag}"],
+                               check=True, timeout=10)
+            except subprocess.SubprocessError:
+                raise InstallError(_t("Не удалось открыть страницу выпуска на GitHub.")) from None
+            return None
         with tempfile.TemporaryDirectory(prefix="flow-release-") as directory:
             folder = Path(directory) / "source"
             report(_t("Получаем исходники выпуска ") + tag + "…")

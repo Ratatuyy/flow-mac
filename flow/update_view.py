@@ -26,12 +26,12 @@ class InstallDialog(ModalScreen):
 
     def compose(self):
         with Vertical(id="dialog"):
-            yield Static(_t("Установить Flow ") + self.tag[1:] + "?", classes="section")
-            yield Static(_t("Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. "
+            yield Static((_t("Открыть выпуск Flow ") if updates.frozen() else _t("Установить Flow ")) + self.tag[1:] + "?", classes="section")
+            yield Static(updates.desktop_instructions() if updates.frozen() else _t("Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. "
                          "Сохраните изменения в настройках и форме добавления. История и файлы останутся на месте. "
                          "Текущий просмотр не прервётся."), id="install-progress")
             with Horizontal(classes="buttons"):
-                yield Button(_t("Установить"), id="install-yes", variant="primary")
+                yield Button(_t("Открыть выпуск…") if updates.frozen() else _t("Установить"), id="install-yes", variant="primary")
                 yield Button(_t("Позже"), id="install-no")
 
     def action_close(self):
@@ -59,7 +59,10 @@ class InstallDialog(ModalScreen):
         except Exception:
             self.app.call_from_thread(self.failed, _t("Не удалось установить Flow. Проверьте доступ к GitHub и место на Mac."))
         else:
-            self.app.call_from_thread(self.app.exit, "relaunch")
+            if updates.frozen():
+                self.app.call_from_thread(self.failed, updates.desktop_instructions())
+            else:
+                self.app.call_from_thread(self.app.exit, "relaunch")
 
     def failed(self, message):
         self.installing = False
@@ -75,7 +78,7 @@ class UpdatePanel(Vertical):
         yield Static(f"Flow {__version__}", id="release-status")
         with Horizontal(id="release-actions"):
             yield Button(_t("Проверить обновления"), id="release-check")
-            yield Button(_t("Установить…"), id="release-install", variant="primary")
+            yield Button(_t("Открыть выпуск…") if updates.frozen() else _t("Установить…"), id="release-install", variant="primary")
 
     def on_mount(self):
         self.tag = ""

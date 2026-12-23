@@ -77,8 +77,10 @@ def start_daemon(args, log_path):
         if _supervisor is not None:
             _supervisor.stdin.close()
         with log_path.open("ab") as log:
+            from .desktop import frozen
+            command = ["--torrent-monitor"] if frozen() else ["-m", "flow.torrent_supervisor", *args]
             _supervisor = subprocess.Popen(
-                [sys.executable, "-m", "flow.torrent_supervisor", *args],
+                [sys.executable, *command],
                 stdin=subprocess.PIPE,
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -107,6 +109,10 @@ def supervise(args, owner_fd):
                 child.wait()
 
 
-if __name__ == "__main__":
+def monitor(args):
     with FileLock(HOME / "torrent-supervisor.lock", _t("Предыдущий торрент-демон ещё останавливается.")):
-        supervise(sys.argv[1:], sys.stdin.fileno())
+        supervise(args, sys.stdin.fileno())
+
+
+if __name__ == "__main__":
+    monitor(sys.argv[1:])

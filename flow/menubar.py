@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from . import i18n
+from . import i18n, desktop
 from .appearance import PALETTES
 from .config import HOME, DEFAULTS, config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
@@ -25,7 +25,7 @@ from .sizes import byte_progress
 from .variant_jobs import ordered, title
 
 LOCK = HOME / "menubar.lock"
-BINARY = Path(sys.prefix) / "bin" / "FlowMenu"
+BINARY = (Path(sys.executable).with_name("FlowMenu") if desktop.frozen() else Path(sys.prefix) / "bin/FlowMenu")
 LAUNCHER = Path.home() / ".local/bin/flow"
 LIMIT = 6
 
@@ -33,7 +33,16 @@ LIMIT = 6
 def installed():
     from .services import owns_services
     return (sys.platform == "darwin" and owns_services()
-            and LAUNCHER.resolve() == BINARY.with_name("flow") and LAUNCHER.is_file())
+            and LAUNCHER.resolve() == BINARY.with_name("Flow" if desktop.frozen() else "flow") and LAUNCHER.is_file()
+            and (not desktop.frozen() or _current_build()))
+
+
+def _current_build():
+    from . import __version__
+    try:
+        return (HOME / "desktop-version").read_text().strip() == __version__
+    except OSError:
+        return False
 
 
 def enabled(db=None):
@@ -106,6 +115,10 @@ def request_panel():
     if folder.is_symlink():
         raise OSError("Invalid menu directory")
     request = folder / "present"
+    if desktop.frozen():
+        from .setup_view import first_run
+        if first_run() and not os.path.lexists(folder / "setup"):
+            (folder / "setup").touch(mode=0o600, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         signal = Path(temp) / "present"
         signal.touch(mode=0o600)
@@ -264,7 +277,8 @@ def snapshot(db, now=None):
 
 def open_terminal(queue):
     # Only two fixed shortcuts. Never paste URLs, paths or a job title into a shell.
-    command = BINARY.with_name("Flow Queue.command" if queue else "Flow Add.command")
+    folder = HOME if desktop.frozen() else BINARY.parent
+    command = folder / ("Flow Queue.command" if queue else "Flow Add.command")
     prefix = "export FLOW_OPEN_QUEUE=1\n" if queue else ""
     with tempfile.TemporaryDirectory(dir=command.parent) as directory:
         tmp = Path(directory) / command.name

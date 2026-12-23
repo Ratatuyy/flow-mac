@@ -277,6 +277,23 @@ struct GraphFrame: Equatable {
         return GraphPoint(age: age, value: a.value + (b.value-a.value)*t*t*(3-2*t), at: a.at + (b.at-a.at)*x)
     }
 
+    // Both pages use the same 60-unit time axis. Move the entire trace,
+    // including the boundary sample, through the clipped viewport.
+    func sliding(from old: Self, direction: Double, fraction t: Double) -> Self {
+        if t >= 1 { return self }
+        if t <= 0 { return old }
+        func shift(_ points: [GraphPoint], by delta: Double) -> [GraphPoint] {
+            points.map { GraphPoint(age: $0.age + delta, value: $0.value, at: $0.at) }
+        }
+        let outgoing = shift(old.line, by: direction * t * 60)
+        let incoming = shift(line, by: direction * (t - 1) * 60)
+        let left = direction > 0 ? outgoing : incoming
+        let right = direction > 0 ? incoming : outgoing
+        let edge = left.last?.age ?? .infinity
+        return Self(line: left + right.drop(while: { $0.age >= edge }),
+                    top: old.top + (top - old.top) * t)
+    }
+
     func moving(from old: Self?, fraction t: Double) -> Self {
         guard t < 1, let old, old.line.count == line.count else { return self }
         return Self(line: zip(old.line, line).map { $0.toward($1, fraction: t) },
@@ -369,6 +386,20 @@ struct SpeedGraph: View {
     var trend: [GraphPoint]? = nil
     var average: String? = nil
     var allowedGap: Double = 6
+    var history: HistoryViewport? = nil
+    @State private var viewport: HistoryViewport?
+    @State private var slide: Double = 0
+    private var duration: Double { history == nil ? 0.6 : 0.24 }
+    private struct TraceKey: Equatable {
+        let frame: GraphFrame
+        let viewport: HistoryViewport?
+    }
+    private func draw(_ frame: GraphFrame, _ fraction: Double) -> GraphFrame {
+        if slide != 0, let previous {
+            return frame.sliding(from: previous, direction: slide, fraction: fraction)
+        }
+        return frame.moving(from: previous, fraction: fraction)
+    }
     @State private var hover: Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var previous: GraphFrame?
@@ -403,9 +434,9 @@ struct SpeedGraph: View {
         let wallOffset = (samples.first?.wall ?? samples.first?.at ?? 0) - (samples.first?.at ?? 0)
         let mean = (average ?? localMean).map { model.tr("Средняя  ", "Average  ") + $0 }
         TimelineView(.animation(paused: started == nil || reduced)) { tick in
-            let phase = started.map { min(1, max(0, tick.date.timeIntervalSince($0) / 0.6)) } ?? 1
+            let phase = started.map { min(1, max(0, tick.date.timeIntervalSince($0) / duration)) } ?? 1
             let t = reduced ? 1 : phase * phase * (3 - 2 * phase)
-            let plot = (target ?? frame).moving(from: previous, fraction: t)
+            let plot = draw(target ?? frame, t)
             let selected = plot.reading(hover ?? model.chartAge, allowedGap: allowedGap)
             let time = selected.map { Self.clock.string(from: Date(timeIntervalSince1970: $0.at + wallOffset)) }
             let estimate = selected.map { p in
@@ -456,20 +487,37 @@ struct SpeedGraph: View {
                 }.frame(height: height)
             }
         }
-        .task(id: frame) {
+        .task(id: TraceKey(frame: frame, viewport: history)) {
+            let prior = viewport
+            viewport = history
             guard !reduced, let old = target, !old.line.isEmpty, !frame.line.isEmpty else {
                 target = frame
                 started = nil
                 previous = nil
                 return
             }
-            let t = started.map { min(1, max(0, Date().timeIntervalSince($0)/0.6)) } ?? 1
-            let displayed = old.moving(from: previous, fraction: t*t*(3-2*t))
-            let next = frame.extendingEdge(from: displayed)
-            previous = GraphFrame(line: GraphPoint.origins(from: displayed.line, to: next.line), top: displayed.top)
-            target = next
+            let t = started.map { min(1, max(0, Date().timeIntervalSince($0)/duration)) } ?? 1
+            let displayed = draw(old, t*t*(3-2*t))
+            slide = 0
+            if let history, let prior, history.source == prior.source,
+               history.pages > 1, abs(history.page - prior.page) == 1 {
+                slide = history.page > prior.page ? 1 : -1
+                previous = displayed
+                target = frame
+            } else {
+                let next = history == nil ? frame.extendingEdge(from: displayed) : frame
+                var origins = GraphPoint.origins(from: displayed.line, to: next.line)
+                if let history, let prior, prior.end > prior.start, history.zoomed {
+                    origins = next.line.map {
+                        GraphPoint(age: 60 * (prior.end - $0.at) / (prior.end - prior.start),
+                                   value: $0.value, at: $0.at)
+                    }
+                }
+                previous = GraphFrame(line: origins, top: displayed.top)
+                target = next
+            }
             started = Date()
-            do { try await Task.sleep(nanoseconds: 610_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: UInt64(duration * 1e9) + 10_000_000) } catch { return }
             started = nil
             previous = nil
         }
@@ -1302,6 +1350,9 @@ private struct Dashboard: View {
             guard let self, let stamp = try? request.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   Darwin.unlink(request.path) == 0, abs(stamp.timeIntervalSinceNow) < 45,
                   !self.panel.presented else { return }
+            if Darwin.unlink(directory.appendingPathComponent("setup").path) == 0 {
+                self.model.hub.show("new")
+            }
             self.show(settings: false)
         }
         source.setEventHandler(handler: present)

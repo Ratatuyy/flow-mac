@@ -104,6 +104,19 @@ import SwiftUI
     precondition(abs((commands[0]["start"] as! Double) - 115) < 0.5)
     precondition(abs((commands[0]["end"] as! Double) - 145) < 0.5)
 
+    mouse(.leftMouseDown, 77)
+    mouse(.leftMouseDragged, 223)
+    mouse(.leftMouseUp, 223)
+    precondition(commands.count == 2)
+    for key in ["start", "end"] {
+        precondition(commands[0][key] as! Double == commands[1][key] as! Double)
+    }
+    commands.removeLast()
+    let earlier = GraphFrame(line: [GraphPoint(age: 15, value: 2, at: 45)], top: 2)
+    let later = GraphFrame(line: [GraphPoint(age: 45, value: 6, at: 75)], top: 6)
+    let mid = later.sliding(from: earlier, direction: 1, fraction: 0.5)
+    precondition(mid.line.map(\.age) == [45, 15] && mid.top == 4)
+    precondition(earlier.sliding(from: later, direction: -1, fraction: 0.5) == mid)
     host.rootView = chart.modifier(navigation(3))
     try? await Task.sleep(nanoseconds: 120_000_000)
     func surface(_ view: NSView) -> HistorySwipe.Surface? {
@@ -292,14 +305,14 @@ import SwiftUI
         try? await Task.sleep(nanoseconds: 180_000_000)
         capture(host, "hover")
         model.chartAge = nil
-        @MainActor func verifyTransition(growing: Bool) async {
+        @MainActor func verifyTransition(growing: Bool, line: Int = #line) async {
             let start = CACurrentMediaTime()
             var height = app.panel.frame.height
             while CACurrentMediaTime() - start < 0.60 {
                 let rect = app.panel.frame
                 precondition(rect.maxY == top && rect.minX == left, "Panel shifted")
                 precondition(app.panel.contentView!.layer?.cornerRadius == curve)
-                precondition(growing ? rect.height >= height : rect.height <= height, "Height bounced")
+                precondition(growing ? rect.height >= height : rect.height <= height, "Height bounced at \(line), \(height) to \(rect.height), growing \(growing)")
                 height = rect.height
                 try? await Task.sleep(nanoseconds: 7_000_000)
             }
@@ -377,6 +390,27 @@ import SwiftUI
             let e = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
                                       windowNumber:panel.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
             panel.sendEvent(e)
+        }
+        // Expanding ordinary content must not change even one outer frame.
+        func addForm(_ open: Bool) -> WorkspacePage {
+            let details = open ? #",{"id":"data","key":"description","kind":"text","text":"Options","depth":1,"disabled":false}"# : ""
+            let raw = """
+            {"seq":3,"page":"new","modal":"","screen":"Stable","revision":"3",
+             "choices":"1","notice":"","warning":false,"fields":[
+              {"id":"source","key":"source-kind","kind":"select","index":0,"options":["URL"],"depth":0,"disabled":false},
+              {"id":"opts","key":"selection","kind":"fold","on":\(open),"text":"More","depth":0,"disabled":false}\(details)]}
+            """
+            return try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+        }
+        model.hub.page = addForm(false)
+        try? await Task.sleep(nanoseconds: 460_000_000)
+        let fixed = panel.frame
+        for expanded in [true, false] {
+            model.hub.page = addForm(expanded)
+            for _ in 0..<28 {
+                try? await Task.sleep(nanoseconds: 13_000_000)
+                precondition(panel.frame == fixed, "Disclosure changed panel bounds")
+            }
         }
         // Totals, an unknown size and the inline chart must all fit the same window.
         var closedQueue: WorkspacePage?

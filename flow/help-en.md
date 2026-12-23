@@ -1,6 +1,8 @@
-# Flow 1.19.0 · User guide
+# Flow 1.20.0 · User guide
 
 ## Get started
+
+After installing from a DMG, open Flow from Applications and use the menu bar icon. To update, choose Open release and replace the app from the new image when the queue is idle. Allow Safari access only if using Safari sign-in.
 
 Open **Quick setup** from Help or Settings. A check mark means a tool is ready. Select a missing tool to include it in the installation. A solid dot marks your choices. Install uses Homebrew and shows the current tool. After a manual installation, check again.
 

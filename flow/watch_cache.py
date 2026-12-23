@@ -216,6 +216,26 @@ class WatchCache:
             baseline = sum(min(CHUNK, info['Size'] - i * CHUNK) for i in done)
             job['received'] = baseline
             begin = time.monotonic()
+            # Each writer waits for its own durable checkpoint. Overlapping
+            # completions can share the next flush, without blocking progress
+            # reports, cancellation or another file on the global cache lock.
+            checkpoint = threading.Lock()
+            completed = set()
+
+            def persist(i):
+                with self.lock:
+                    completed.add(i)
+                with checkpoint:
+                    if i in done:
+                        return
+                    with self.lock:
+                        batch = completed | {i}
+                        completed.clear()
+                    os.fsync(fd)
+                    state['done'] = sorted(done | batch)
+                    self.save(folder, state)
+                    done.update(batch)
+
             def fetch(i):
                 if job['stop'].is_set():
                     raise FlowError(_t('Подготовка приостановлена'))
@@ -240,11 +260,7 @@ class WatchCache:
                         job['eta'] = (info['Size'] - job['received']) / speed if speed else None
                 if offset != start + length:
                     raise NetworkInterruption(_t('Соединение прервалось до получения всего фрагмента.'))
-                with self.lock:
-                    os.fsync(fd)
-                    done.add(i)
-                    state['done'] = sorted(done)
-                    self.save(folder, state)
+                persist(i)
             with ThreadPoolExecutor(max_workers=self.workers) as pool:
                 remaining = iter(i for i in range(count) if i not in done)
                 pending = {pool.submit(fetch, i) for i in list_next(remaining, self.workers)}

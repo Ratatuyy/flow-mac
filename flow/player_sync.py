@@ -33,7 +33,9 @@ def activate_player(pid):
         return False
     import sys
     try:
-        result = subprocess.run([sys.executable, str(Path(__file__).with_name('player_focus.py')), str(pid)],
+        from .desktop import frozen
+        entry = '--focus-player' if frozen() else str(Path(__file__).with_name('player_focus.py'))
+        result = subprocess.run([sys.executable, entry, str(pid)],
                                 capture_output=True, timeout=5)
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):

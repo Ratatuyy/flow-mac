@@ -30,7 +30,8 @@ def location():
 def current_target(base, launcher):
     if launcher.is_symlink():
         target = launcher.resolve()
-        if target == base / "venv/bin/flow" or (
+        from .desktop import recognized
+        if recognized(target) or target == base / "venv/bin/flow" or (
             target.parent.parent.parent == base / "versions" and target.parts[-2:] == ("bin", "flow")
         ):
             return target

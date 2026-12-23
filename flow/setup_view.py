@@ -155,6 +155,7 @@ class QuickSetup(ModalScreen):
                             yield Static(_t("Для видео с сайтов выберите yt-dlp, Deno и FFmpeg. Для Google Диска "
                                          "нужен rclone, для просмотра — IINA. Для торрентов нужен Transmission "
                                          "и сеть, где разрешён P2P. «Далее» пропускает установку."))
+                        yield Static(_t("YouTube обычно работает без входа. Для входа через Safari нужен доступ Flow к данным браузера."), id="setup-youtube-note", classes="muted")
                         yield SafariAccess("setup")
                         with Collapsible(title=_t("Как установить вручную?"), id="setup-manual-help"):
                             yield Static(_t("Если macOS запросит инструменты "

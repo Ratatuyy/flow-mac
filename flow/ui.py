@@ -194,6 +194,7 @@ class Details(ModalScreen):
         self.follow_phase = True
         self.window = None
         self.history_key = None
+        self.history_cache = {}
 
     def compose(self):
         with Vertical(id="details-dialog"):
@@ -273,9 +274,20 @@ class Details(ModalScreen):
         key = (int(time.time()) if phase == self.phase else None, job["state"], self.phase, self.period,
                columns, self.minute, self.zoom)
         if self.history_key != key:
-            with db.connect() as c:
-                self.window = history_window(c, job["id"], self.phase, self.period, columns,
-                                             live=phase == self.phase, minute=self.minute, zoom=self.zoom)
+            # A finished job is immutable. Keep only a few visited views,
+            # scoped to this dialog, and never reuse a live measurement.
+            if job["state"] != "done":
+                self.history_cache.clear()
+            if key not in self.history_cache:
+                with db.connect() as c:
+                    self.window = history_window(c, job["id"], self.phase, self.period, columns,
+                                                 live=phase == self.phase, minute=self.minute, zoom=self.zoom)
+                if job["state"] == "done":
+                    if len(self.history_cache) >= 16:
+                        self.history_cache.pop(next(iter(self.history_cache)))
+                    self.history_cache[key] = self.window
+            else:
+                self.window = self.history_cache[key]
             graph.set_window(self.window, self.phase)
             self.history_key = key
         self.query_one("#detail-chart-note", Static).update(_t("Линия — замеры движка. Наведение — реальный замер, время по часам Mac.") if self.period == 60 else _t("Линия — сглаженная средняя; приглушённые точки — пики и просадки. Наведение — реальный замер, время по часам Mac."))
@@ -1007,7 +1019,9 @@ class FlowApp(App):
         if self.visible_panel:
             self.storage_refresh()
         if self.companion:
-            return  # Opening the menu never starts services or another setup session.
+            if self.show_welcome:
+                self.call_after_refresh(self.open_setup)
+            return  # The companion never starts another worker.
         from .menubar import start_if_enabled
         start_if_enabled()
         open_queue = os.environ.pop("FLOW_OPEN_QUEUE", "") == "1"

@@ -116,7 +116,7 @@ struct WorkspacePage: Decodable {
             let graph: CGFloat = history ? 176 : 0
             let selector: CGFloat = history && field("detail-phase") != nil ? 40 : 0
             let torrent: CGFloat = field("torrent-info")?.disabled == false ? 35 : 0
-            return min(558, 297 + graph + selector + torrent + (fields.contains { $0.kind == "fold" && $0.on == true } ? 210 : 0))
+            return min(558, 297 + graph + selector + torrent)
         case "AudioPicker":
             let rows = fields.filter { $0.key.hasPrefix("audio-track-") }.count
             return min(470, 177 + CGFloat(rows) * 32)
@@ -125,7 +125,6 @@ struct WorkspacePage: Decodable {
             return 520
         case "":
             if page == "new", let kind = field("source-kind")?.index {
-                if fields.contains(where: { $0.kind == "fold" && $0.on == true }) { return 558 }
                 let base: CGFloat = kind == 3 ? 479 : kind == 2 ? 544 : kind == 1 ? 542 : 501
                 let draft = SourceDraft(field("sources")?.value ?? "", kind: kind, local: field("sources")?.options)
                 return min(558, base + draft.height - 18 + CGFloat(draft.files.count * 39)
@@ -229,11 +228,17 @@ struct WorkspacePage: Decodable {
         busy = 0
     }
 
+    static var executable: URL {
+        let bin = Bundle.main.executableURL!.deletingLastPathComponent()
+        return bin.lastPathComponent == "MacOS" ? bin.appendingPathComponent("Flow")
+            : bin.deletingLastPathComponent().appendingPathComponent("Flow.app/Contents/MacOS/Flow")
+    }
+
     private func start(preparing: Bool = false) {
         failed = false
         let process = Process(), requests = Pipe(), updates = Pipe()
         let bin = Bundle.main.executableURL!.deletingLastPathComponent()
-        let app = bin.deletingLastPathComponent().appendingPathComponent("Flow.app/Contents/MacOS/Flow")
+        let app = Self.executable
         if FileManager.default.isExecutableFile(atPath: app.path) {
             process.executableURL = app
             process.arguments = [preparing ? "--prepare" : "--workspace"]
@@ -643,7 +648,7 @@ private struct MenuTab: Identifiable {
         motion.cancel()
     }
 
-    func reveal(_ id: String, inset: CGFloat, reduced: Bool, minimal: Bool = false) {
+    func reveal(_ id: String, inset: CGFloat, reduced: Bool, minimal: Bool = false, canGrow: Bool = false) {
         stop()
         // Scroll against the growing document, not the old, clamped range
         // SwiftUI has when it receives the disclosure action.
@@ -667,7 +672,7 @@ private struct MenuTab: Identifiable {
             let end = doc.isFlipped ? rect.minY - inset : rect.maxY + inset - clip.bounds.height
             // Scroll only the overflow that will still exist after the
             // panel has grown. A short queue never needs to move its bar.
-            let spare = max(0, (scroll.window as? MenuPanel)?.growthRoom ?? 0)
+            let spare = canGrow ? max(0, (scroll.window as? MenuPanel)?.growthRoom ?? 0) : 0
             guard minimal || end > origin.y else { return }
             let advance: (CGFloat) -> Void = { [weak scroll] progress in
                 guard let scroll, scroll.window != nil, scroll.documentView === doc else { return }
@@ -986,7 +991,10 @@ private extension WorkspacePage {
             if page == "queue", let rows = field("jobs")?.rows { return (1...4).contains(rows.count) }
             return page == "history" && (field("history-table")?.rows?.count ?? 0) < 5
         }
-        return !["QuickSetup", "CloudBrowser"].contains(modal)
+        // Regular disclosures scroll within a stable viewport. Only small
+        // self-sizing dialogs and explicit queue controls resize the window.
+        return !["QuickSetup", "CloudBrowser", "Details"].contains(modal)
+            && !fields.contains { $0.kind == "fold" }
     }
 }
 
@@ -1008,6 +1016,7 @@ struct WorkspaceView: View {
             }
             // Keep the presented height until both measurements for THIS
             // screen arrive. Never fit an estimated dialog en route.
+            if page.page == "queue", page.modal.isEmpty { return page.preferredHeight }
             if let panel = hub.panel, panel.presented { return panel.frame.height - 30 }
         }
         return page.preferredHeight
@@ -1029,10 +1038,13 @@ struct WorkspaceView: View {
     }
     private var modal: Bool { hub.page?.modal.isEmpty == false }
     private var loadingHeight: CGFloat {
+        if hub.route == "queue" {
+            return model.data.count == 0 ? WorkspacePage.emptyQueueHeight : min(558, 393 + CGFloat(model.data.count) * 77)
+        }
         if model.data.count > 0, let panel = hub.panel, panel.presented { return panel.frame.height - 30 }
         // Without a first snapshot the idle queue would grow to full height
         // and immediately shrink again when the controller responds.
-        return hub.route == "queue" && model.data.count == 0 ? WorkspacePage.emptyQueueHeight : 558
+        return 558
     }
     private var title: String {
         switch hub.page?.modal ?? "" {
@@ -1099,15 +1111,23 @@ struct WorkspaceView: View {
         .onPreferenceChange(FormSize.self) { value in
             guard let page = hub.page, page.fitsContent,
                   value[page.screen + ".doc"] != nil, value[page.screen + ".foot"] != nil else { return }
-            if value[page.screen + ".moving"] != nil, let panel = hub.panel, panel.presented,
+            // A longer title or expanded error belongs inside the scroll view.
+            // Refit its document only for a different queue size or chart state.
+            var current = value.filter { $0.key.hasPrefix(page.screen + ".") }
+            let key = page.screen + ".layout"
+            if current[page.screen + ".plotMotion"] == nil, hub.panel?.followingFold != true,
+               let layout = current[key], layout == sizes[key], let previous = sizes[page.screen + ".doc"] {
+                current[page.screen + ".doc"] = previous
+            }
+            if current[page.screen + ".moving"] != nil, let panel = hub.panel, panel.presented,
                page.page == hub.route, !model.settings,
-               let doc = value[page.screen + ".doc"], let footer = value[page.screen + ".foot"] {
+               let doc = current[page.screen + ".doc"], let footer = current[page.screen + ".foot"] {
                 panel.followFold(height: height(document: doc, footer: footer) + 30)
             } else {
-                if sizes == value, hub.panel?.followingFold == true {
+                if sizes == current, hub.panel?.followingFold == true {
                     hub.panel?.followFold(height: contentHeight + 30)
                 }
-                sizes = value
+                if sizes != current { sizes = current }
             }
         }
         .onChange(of: contentHeight) { _ in model.requestFit.send() }
@@ -1155,8 +1175,31 @@ private struct ProblemNote: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }.contentShape(Rectangle()).padding(.vertical, 6)
             }.buttonStyle(Press()).help(en ? "Show or hide advice" : "Как исправить")
-            if let url = YouTubeVideo.url(info["youtubeID"]) {
-                Button { NSWorkspace.shared.open(url) } label: {
+            if info["recovery"] == "privacy" {
+                Button(en ? "Show Flow and open Full Disk Access…" : "Показать Flow и открыть доступ к диску…") {
+                    let app = Workspace.executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                    if Bundle(url: app)?.bundleIdentifier == "com.flow.manager.queue" {
+                        NSWorkspace.shared.activateFileViewerSelecting([app])
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+                    } else { diagnostics() }
+                }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
+            } else if info["recovery"] == "signin", let url = URL(string: "https://www.youtube.com/") {
+                Button(en ? "Sign in on YouTube…" : "Войти на YouTube…") {
+                    if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
+                        NSWorkspace.shared.open([url], withApplicationAt: safari, configuration: .init())
+                    } else { NSWorkspace.shared.open(url) }
+                }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
+            }
+            if info["browser"] == "Chrome" {
+                Button(en ? "Open Chrome sign-in settings…" : "Открыть настройки входа Chrome…", action: diagnostics)
+                    .buttonStyle(Press()).foregroundStyle(tint)
+            } else if info["recovery"] != "privacy", let url = YouTubeVideo.url(info["youtubeID"]) {
+                Button {
+                    if info["browser"] == "Safari",
+                       let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
+                        NSWorkspace.shared.open([url], withApplicationAt: safari, configuration: .init())
+                    } else { NSWorkspace.shared.open(url) }
+                } label: {
                     HStack(spacing: 4) {
                         Text(browser.isEmpty ? (en ? "Open video" : "Открыть ролик")
                              : (en ? "Open video in " : "Открыть ролик в ") + browser).lineLimit(1)
@@ -1164,7 +1207,8 @@ private struct ProblemNote: View {
                     }.padding(.bottom, 6)
                 }.buttonStyle(Press()).foregroundStyle(tint)
                     .onAppear {
-                        browser = NSWorkspace.shared.urlForApplication(toOpen: url)?.deletingPathExtension().lastPathComponent ?? ""
+                        browser = info["browser"] == "Safari" ? "Safari" :
+                            NSWorkspace.shared.urlForApplication(toOpen: url)?.deletingPathExtension().lastPathComponent ?? ""
                     }
             }
             FlowFold(value: expanded ? info["steps"] : nil) { steps in
@@ -1213,7 +1257,7 @@ private struct FormBody: View {
     }
     private func reveal(_ id: String?) {
         if let id {
-            scrollTarget.reveal(id, inset: underTabs ? WorkspaceControls.height + 14 : 15, reduced: reduced)
+            scrollTarget.reveal(id, inset: underTabs ? WorkspaceControls.height + 14 : 15, reduced: reduced, canGrow: page.fitsContent)
         } else { scrollTarget.stop() }
     }
     var unfold: Animation? { reduced ? nil : .easeInOut(duration: FoldMotion.duration) }
@@ -1416,7 +1460,13 @@ private struct FormBody: View {
             }
         }
         .transformPreference(FormSize.self) { sizes in
-            if foldID != nil { sizes[page.screen + ".moving"] = 1 }
+            if page.modal.isEmpty, let jobs = page.field("jobs"), let rows = jobs.rows, page.fitsContent {
+                sizes[page.screen + ".layout"] = CGFloat(rows.count * 2 + (jobs.period == nil ? 0 : 1))
+            }
+            if foldID != nil {
+                sizes[page.screen + ".moving"] = 1
+                if !movingTotals { sizes[page.screen + ".plotMotion"] = 1 }
+            }
         }
         .task(id: foldID) {
             guard foldID != nil else { return }
@@ -2318,7 +2368,7 @@ private extension FormBody {
         // Reserve the chart's own height so the selector stays under the pointer
         // when switching to a range with no measurements, or awaiting the first one.
         SpeedGraph(model: model, job: item, tint: tint, range: title, height: height, trend: f.trend,
-                   average: f.average, allowedGap: f.viewport?.allowedGap ?? 6)
+                   average: f.average, allowedGap: f.viewport?.allowedGap ?? 6, history: f.viewport)
             .lineLimit(1).minimumScaleFactor(0.85)
             .opacity(empty ? 0 : 1).accessibilityHidden(empty).allowsHitTesting(!empty)
             .overlay {
@@ -2465,7 +2515,7 @@ struct HistoryNavigation: ViewModifier {
             private func track(_ event: NSEvent, finished: Bool) {
                 guard let start else { return }
                 let end = x(event)
-                let area = abs(start - end) >= 6 ? min(start, end)...max(start, end) : nil
+                let area = abs(start - end) >= (finished ? 2 : 0) ? min(start, end)...max(start, end) : nil
                 brush?.change(area, bounds.width, finished)
             }
             override func mouseDown(with event: NSEvent) { start = x(event) }
@@ -2513,7 +2563,10 @@ struct HistoryNavigation: ViewModifier {
                         Rectangle().fill(tint.opacity(0.16))
                             .overlay(Rectangle().strokeBorder(tint.opacity(0.68), lineWidth: 1))
                             .frame(width: area.upperBound - area.lowerBound, height: height)
-                            .offset(x: area.lowerBound).allowsHitTesting(false)
+                            .offset(x: area.lowerBound)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .transaction { $0.animation = nil }
+                            .allowsHitTesting(false)
                     }
                 }
             HStack(spacing: 5) {
@@ -2608,11 +2661,7 @@ private extension FormBody {
         case "detail-graph":
             let speed = page.field("detail-current-speed")?.label ?? ""
             let height: CGFloat = 108
-            let key = (f.viewport?.source ?? "") + "/" + String(f.viewport?.page ?? 0)
-            let chart = ZStack {
-                plot(f, title: speed.hasSuffix("—") ? tr("Скорость", "Speed") : speed, height: height)
-                    .id(key).transition(.opacity)
-            }.animation(unfold, value: key)
+            let chart = plot(f, title: speed.hasSuffix("—") ? tr("Скорость", "Speed") : speed, height: height)
             if let viewport = f.viewport {
                 chart.modifier(HistoryNavigation(view: viewport, height: height, tint: tint, model: model) {
                     hub.send("history-graph", id: f.id, value: $0, from: page)

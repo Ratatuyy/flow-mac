@@ -30,7 +30,12 @@ def plan(base, launcher):
     legacy = base / "venv"
     if managed_environment(legacy):
         folders.append(legacy)
-    if current.parent.parent not in folders:
+    from .desktop import recognized
+    if recognized(current):
+        # The .app may be shared across accounts. Detach only this user's
+        # launcher and agents, retaining any earlier source installations.
+        folders = []
+    elif current.parent.parent not in folders:
         raise FlowError(_t("Не удалось подтвердить принадлежность установки Flow. Файлы сохранены."))
     agents = {}
     if services.owns_services():
@@ -56,7 +61,10 @@ def uninstall(*, preview=False, confirmed=False):
     link = shortcut()
     links = [link] if (not link.parent.is_symlink() and link.is_symlink()
                        and link.readlink() in {folder / "Flow.app" for folder in folders}) else []
-    print(_t("В Корзину попадут команда flow, установки Flow и файлы его фоновых служб."))
+    if folders:
+        print(_t("В Корзину попадут команда flow, установки Flow и файлы его фоновых служб."))
+    else:
+        print(_t("Будут удалены только команда и службы. Саму Flow.app можно убрать из «Программ» вручную."))
     print(_t("Установок:"), len(folders), _t(" ·  служб:"), len(agents))
     print(_t("Загрузки, история, настройки и незавершённые файлы останутся на Mac."))
     print(_t("Homebrew, внешние программы и подключения rclone сохранятся."))
@@ -100,4 +108,5 @@ def uninstall(*, preview=False, confirmed=False):
                 if name in ("worker", "watch"):
                     services.install_service(name)
             raise
-    print(_t("Flow перемещён в Корзину. Данные профиля сохранены."))
+    if folders:
+        print(_t("Flow перемещён в Корзину. Данные профиля сохранены."))

@@ -1,6 +1,15 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Данные входа Safari не найдены.': 'Safari sign-in data not found.',
+    'YouTube просит подтвердить, что вы не робот в Safari.': 'YouTube asks you to confirm you are not a bot in Safari.',
+    'YouTube просит подтвердить, что вы не робот в Chrome для Flow.': 'YouTube asks you to confirm you are not a bot in Chrome for Flow.',
+    'YouTube обычно работает без входа. Для входа через Safari нужен доступ Flow к данным браузера.': 'Try YouTube without signing in first. Safari sign-in requires Flow to access browser data.',
+    'Будут удалены только команда и службы. Саму Flow.app можно убрать из «Программ» вручную.': 'Only the command and services will be removed. You can remove Flow.app from Applications manually.',
+    'Не удалось открыть страницу выпуска на GitHub.': 'Could not open the GitHub release page.',
+    'Скачайте DMG для вашего Mac. Когда очередь свободна, замените Flow.app в «Программах» и откройте её снова.': 'Download the DMG for your Mac. When the queue is idle, replace Flow.app in Applications and reopen it.',
+    'Открыть выпуск Flow ': 'Open Flow release ',
+    'Открыть выпуск…': 'Open release…',
     'Как разрешить доступ к Safari на Mac?': 'How do I allow Safari access on Mac?',
     'Для обычных загрузок этот шаг можно пропустить. Если YouTube требует вход, включите «Вход в YouTube через Safari» в диагностике и сохраните настройки.': 'Skip this step for ordinary downloads. If YouTube requires sign-in, enable “Use Safari for YouTube sign-in” in Diagnostics and save.',
     'Finder → Flow.app → «Полный доступ к диску». Перетащите выделенную программу в список и включите переключатель Flow. Python добавлять не нужно.': 'Finder → Flow.app → Full Disk Access. Drag the selected app to the list and turn on Flow. You do not need to add Python.',

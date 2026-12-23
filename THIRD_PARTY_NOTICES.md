@@ -10,3 +10,9 @@ Python dependencies are installed separately as listed in `pyproject.toml`
 and constrained by `requirements.lock`; their upstream licenses remain applicable.
 yt-dlp, FFmpeg, rclone, Transmission, IINA and VLC are separate external programs
 and are not bundled with this source repository or its GitHub source releases.
+
+The optional macOS disk image includes the CPython runtime, application
+dependencies and the PyInstaller bootloader. The bundle contains license
+notices in Contents/Resources/Licenses. The test build uses CPython 3.13
+from [python-build-standalone](https://github.com/astral-sh/python-build-standalone).
+See the [PyInstaller license and bootloader exception](https://pyinstaller.org/en/stable/license.html).

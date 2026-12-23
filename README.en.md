@@ -1,8 +1,8 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.19.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.20.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
-  <strong>Download, transfer and watch videos in the macOS Terminal</strong><br>
+  <strong>Download, transfer and watch videos from the macOS menu bar and Terminal</strong><br>
   Queue links and files together. Save them to your Mac, an external drive or Google Drive.
 </p>
 
@@ -14,10 +14,24 @@
 
 ## Install
 
+### Finder · Apple silicon
+
+[Download the test DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.0/Flow-1.20.0-arm64-test.dmg) · [SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.0/Flow-1.20.0-arm64-test.dmg.sha256)
+
+1. Open the image and drag **Flow** onto **Applications**.
+2. Open Flow from Applications. Look in the menu bar next to the clock.
+3. Choose English in setup. The app includes its own Python runtime. Setup offers optional tools for video and cloud storage through Homebrew.
+
+**Test build for macOS 13 or later.** This image lacks Developer ID signing and Apple notarization. macOS may refuse to open it. Keep system protection enabled and use the source installation below if needed. A private repository requires access to download.
+
+Opening the installed app also creates `~/.local/bin/flow`. Both installation methods share a queue, history and settings. Pick one method and wait for an idle queue before switching. An old shortcut in your personal Applications folder may still point to the previous build.
+
+### Terminal
+
 You need macOS, Git and access to the repository. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
 
 ```sh
-git clone --depth 1 --branch v1.19.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.20.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 With Command Line Tools, setup adds a Flow shortcut to your personal Applications folder (`~/Applications`) if the name is available. Double-click to show the menu bar panel. If the panel is disabled, Flow opens in Terminal. Closing the panel leaves the queue running. This build is tied to the installation. Run setup again on a different Mac.
@@ -181,6 +195,10 @@ Flow builds the menu helper locally on first launch. It requires macOS 13 or lat
 </details>
 
 ## Update or uninstall
+
+**DMG.** Choose Open release in update settings. Download the matching image, wait for transfers to finish, replace Flow in Applications and reopen it. The uninstall command removes your launcher and services. You can then move Flow.app to the Trash.
+
+**Source installation.**
 
 Open **Settings → Updates** to check for a release. Finish or pause active transfers before installing. Flow checks the new installation and background queue startup. The previous version stays on your Mac. An existing Flow Watch server keeps its version until stopped.
 
