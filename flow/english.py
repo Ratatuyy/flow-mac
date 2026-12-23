@@ -1,6 +1,7 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Соединение прервалось. Повторяем запрос…': 'Connection interrupted. Retrying…',
     # appearance
     'Хвоя': 'Pine',
     'Лён': 'Linen',

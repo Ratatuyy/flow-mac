@@ -220,10 +220,49 @@ import SwiftUI
         precondition(button.image === idleImage)
         precondition(app.panel.collectionBehavior.contains(.canJoinAllSpaces))
         let local = URL(fileURLWithPath: "/tmp/Flow example.mp4")
-        let paths = await LocalDrop.paths([NSItemProvider(object: local as NSURL)])
+        @MainActor func urls(_ providers: [NSItemProvider]) async -> [String] {
+            await withCheckedContinuation { continuation in
+                LocalDrop.load(providers) { continuation.resume(returning: $0) }
+            }
+        }
+        let paths = await urls([NSItemProvider(object: local as NSURL)])
         precondition(paths == [local.path])
-        let remote = await LocalDrop.paths([NSItemProvider(object: URL(string: "https://example.invalid")! as NSURL)])
+        let remote = await urls([NSItemProvider(object: URL(string: "https://example.invalid")! as NSURL)])
         precondition(remote.isEmpty)
+        let paths2 = await urls([local, URL(fileURLWithPath: "/tmp/Test.torrent")].map { NSItemProvider(object: $0 as NSURL) })
+        precondition(paths2 == [local.path, "/tmp/Test.torrent"])
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let editor = SourceTextView(frame: NSRect(x: 0, y: 0, width: 246, height: 80))
+        let firstURL = "https://example.invalid/first?next=https://example.invalid/"
+        board.setString(firstURL, forType: .string)
+        editor.pasteBoard(board)
+        board.clearContents()
+        board.setString("https://example.invalid/2 https://example.invalid/3", forType: .string)
+        editor.pasteBoard(board)
+        precondition(editor.string == firstURL + "\nhttps://example.invalid/2\nhttps://example.invalid/3")
+        for letter in ["v", "м"] {
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .capsLock],
+                                       timestamp: 0, windowNumber: app.panel.windowNumber, context: nil,
+                                       characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 9)!
+            precondition(MenuPanel.editAction(key) == #selector(NSText.paste(_:)))
+        }
+        editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
+        board.clearContents()
+        board.setString(firstURL, forType: .string)
+        editor.pasteBoard(board)
+        precondition(editor.string == firstURL)
+        board.clearContents()
+        board.setString(String(repeating: "a", count: 32769), forType: .string)
+        editor.pasteBoard(board)
+        precondition(editor.string == firstURL)
+        let draft = SourceDraft("/tmp/A.torrent\n/tmp/B.torrent", kind: 1)
+        precondition(draft.text.isEmpty && draft.files.count == 2)
+        precondition(SourceDraft(firstURL, kind: 0).height > draft.height)
+        let wrapped = SourceDraft("https://example.invalid/watch?v=sample\nhttps://example.invalid/sample-video-2", kind: 0)
+        precondition(wrapped.height(for: 231) > wrapped.height(for: 300))
+        precondition(wrapped.height(for: 231) <= 72)
+        precondition(!SourceDraft.accepts(String(repeating: "link\n", count: 101)))
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
             precondition(app.panel.contentView is NSGlassEffectView)

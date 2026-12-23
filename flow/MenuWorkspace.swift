@@ -27,6 +27,7 @@ struct TransferReading: Decodable, Equatable {
     let id, state: String
     let at: Double
     let fraction: Double?
+    var problem: [String: String]? = nil
 }
 
 struct LibraryEntry: Decodable, Equatable {
@@ -77,6 +78,7 @@ struct WorkspacePage: Decodable {
     let seq: Int
     let page, modal, screen, revision, choices, notice: String
     let warning: Bool
+    let problem: [String: String]?
     let loading: String?
     let theme: MenuTheme?
     let fields: [Field]
@@ -118,12 +120,8 @@ struct WorkspacePage: Decodable {
             if page == "new", let kind = field("source-kind")?.index {
                 if fields.contains(where: { $0.kind == "fold" && $0.on == true }) { return 558 }
                 let base: CGFloat = kind == 3 ? 479 : kind == 2 ? 544 : kind == 1 ? 542 : 501
-                let source = field("sources")?.value ?? ""
-                let lines = source.components(separatedBy: "\n").reduce(0) { count, line in
-                    count + max(1, Int(ceil((line as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width / 245)))
-                }
-                let pickedTorrent = kind == 1 && source.hasPrefix("/") && source.lowercased().hasSuffix(".torrent")
-                return min(558, base + (pickedTorrent ? -42 : CGFloat(min(3, lines - 1)) * 16)
+                let draft = SourceDraft(field("sources")?.value ?? "", kind: kind, local: field("sources")?.options)
+                return min(558, base + draft.height - 18 + CGFloat(draft.files.count * 39)
                            + (field("cloud-source-name") == nil ? 0 : 45)
                            + (field("analysis-status") == nil ? 0 : 29) + (notice.isEmpty && loading != "audio" ? 0 : 24))
             }
@@ -161,7 +159,8 @@ struct WorkspacePage: Decodable {
     private var pickerID: String?
     private var previousSections: [String] = []
     private var pendingFiles: [String]?
-    private(set) var droppedPaths: [String] = []
+    @Published private(set) var fileTarget = false
+    private var exitDrag: Task<Void, Never>?
     var progressChanged: () -> Void = {}
     private let writes = DispatchQueue(label: "flow.menu.actions")
 
@@ -171,7 +170,7 @@ struct WorkspacePage: Decodable {
 
     func checked(_ field: Field) -> Bool { checks[field.id]?.1 ?? field.on ?? false }
 
-    func show(_ tab: String) {
+    func show(_ tab: String, section: String = "") {
         let first = route.isEmpty
         if ["settings", "help"].contains(tab) {
             if !first && route != tab { previousSections.append(route) }
@@ -180,7 +179,7 @@ struct WorkspacePage: Decodable {
         route = tab
         if child == nil { start() }
         if first { visible(true) }
-        if page?.modal.isEmpty != false { send("tab", value: tab) }
+        if page?.modal.isEmpty != false { send("tab", id: section, value: tab) }
     }
 
     func visible(_ yes: Bool) {
@@ -270,15 +269,13 @@ struct WorkspacePage: Decodable {
 
     private func receive(_ view: WorkspacePage) {
         if busy <= view.seq { busy = 0 }
+        // A stale response cannot clear an optimistic edit. Its replacement
+        // has not arrived yet, so doing so would briefly restore old text.
+        guard view.seq >= seq else { return }
         if !drafts.isEmpty { drafts = drafts.filter { $0.value.0 > view.seq } }
         if !checks.isEmpty { checks = checks.filter { $0.value.0 > view.seq } }
-        guard view.seq >= seq else { return }
         if !route.isEmpty && route != view.page { route = view.page }
         page = view
-        if !droppedPaths.isEmpty, let value = view.field("sources")?.value,
-           pendingFiles == nil, value != droppedPaths.joined(separator: "\n") {
-            droppedPaths.removeAll()
-        }
         if view.page == "queue" { progressChanged() }
         if let paths = pendingFiles {
             pendingFiles = nil
@@ -289,13 +286,28 @@ struct WorkspacePage: Decodable {
         if let picker = view.picker, picker.id != pickerID { pick(picker) }
     }
 
+    func dragTarget(_ inside: Bool) {
+        // AppKit and SwiftUI momentarily hand off the drag over the editor.
+        exitDrag?.cancel()
+        if inside {
+            if !fileTarget { fileTarget = true }
+        } else {
+            exitDrag = Task { @MainActor [weak self] in
+                do { try await Task.sleep(nanoseconds: 95_000_000) } catch { return }
+                self?.fileTarget = false
+            }
+        }
+    }
+
     func offer(_ paths: [String]) {
-        guard !paths.isEmpty, page?.modal.isEmpty != false, panel?.choosing != true else { return }
-        droppedPaths = paths
+        exitDrag?.cancel()
+        if fileTarget { fileTarget = false }
+        guard page?.modal.isEmpty != false, panel?.choosing != true else { return }
+        guard !paths.isEmpty else { send("drop-error"); return }
         if route == "new", page?.page == route {
             send("drop", value: paths)
         } else {
-            pendingFiles = paths
+            pendingFiles = (pendingFiles ?? []) + paths
             show("new")
         }
     }
@@ -311,32 +323,41 @@ struct WorkspacePage: Decodable {
         dialog.canCreateDirectories = folders
         dialog.canChooseDirectories = folders
         dialog.canChooseFiles = !folders
-        dialog.allowsMultipleSelection = false
+        dialog.allowsMultipleSelection = picker.kind == "torrent"
         if picker.kind == "torrent", let type = UTType(filenameExtension: "torrent") {
             dialog.allowedContentTypes = [type]
         }
         if picker.path.hasPrefix("/") { dialog.directoryURL = URL(fileURLWithPath: picker.path) }
         // A sheet would place a square dimming layer over the rounded glass.
         panel.choosing = true
+        panel.makeFirstResponder(nil)
+        panel.resignKey()
+        if #available(macOS 14, *) { NSApp.activate() }
+        else { NSApp.activate(ignoringOtherApps: true) }
         dialog.level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
         dialog.begin { [weak self] result in
             panel.choosing = false
             guard let self, self.pickerID == picker.id else { return }
-            self.send("picked", id: picker.id, value: result == .OK ? (dialog.url?.path ?? "") : "")
+            if dialog.allowsMultipleSelection {
+                self.send("picked", id: picker.id, value: result == .OK ? dialog.urls.map { $0.path } : [])
+            } else {
+                self.send("picked", id: picker.id, value: result == .OK ? (dialog.url?.path ?? "") : "")
+            }
             if panel.presented { panel.makeKeyAndOrderFront(nil) }
         }
+        dialog.makeKeyAndOrderFront(nil)
     }
 
     func send(_ op: String, id: String = "", value: Any = "", from source: WorkspacePage? = nil) {
         guard let input else { return }
         let origin = source ?? page
-        if !id.isEmpty, op != "picked", origin?.page != route { return }
+        if !id.isEmpty, op != "picked", op != "tab", origin?.page != route { return }
         if op == "press", busy > 0 { return }
         seq += 1
         let event: [String: Any] = ["op": op, "seq": seq, "id": id, "value": value,
                                     "screen": origin?.screen ?? "", "revision": origin?.revision ?? "",
                                     "choices": origin?.choices ?? ""]
-        guard var line = try? JSONSerialization.data(withJSONObject: event) else { return }
+        guard var line = try? JSONSerialization.data(withJSONObject: event) else { seq -= 1; return }
         if op == "edit", let text = value as? String { drafts[id] = (seq, text) }
         if op == "check", let state = value as? Bool { checks[id] = (seq, state) }
         if op == "press" { busy = seq }
@@ -353,6 +374,223 @@ struct WorkspacePage: Decodable {
                   (self.drafts[field.id]?.1 ?? live.value) != value else { return }
             self.send("edit", id: field.id, value: value)
         })
+    }
+}
+
+// The controller owns one newline-delimited draft. Local attachments are
+// separate rows in the menu, never editable path fragments in the URL field.
+struct SourceDraft {
+    let text: String
+    let files: [String]
+
+    init(_ value: String, kind: Int?, local: [String]? = nil) {
+        var lines = [String](), paths = [String]()
+        let attached = Set(local ?? [])
+        for line in value.components(separatedBy: "\n") {
+            if line.hasPrefix("/") && (attached.contains(line) || (kind != 2 && line.lowercased().hasSuffix(".torrent"))) {
+                paths.append(line)
+            } else { lines.append(line) }
+        }
+        files = paths
+        text = lines.joined(separator: "\n")
+    }
+
+    static func combined(_ text: String, _ files: [String]) -> String {
+        ((text.isEmpty ? [] : [text]) + files).joined(separator: "\n")
+    }
+
+    static func accepts(_ value: String) -> Bool {
+        guard value.utf8.count <= 32768 && !value.contains("\0") else { return false }
+        return value.filter(\.isNewline).count + (value.last?.isNewline == true ? 0 : 1) <= 100
+    }
+
+    static func paste(_ incoming: String, into current: String, range: NSRange) -> String {
+        let cleaned = incoming.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let start = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ["https://", "http://", "magnet:?"].contains(where: start.hasPrefix) else { return cleaned }
+        // A query may itself contain https://. Split only at whitespace or
+        // the boundary of a fresh paste, never inside a signed URL.
+        let urls = start.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: "\n")
+        let original = current as NSString
+        let before = original.substring(to: range.location)
+        let after = original.substring(from: NSMaxRange(range))
+        return (before.isEmpty || before.hasSuffix("\n") ? "" : "\n") + urls +
+            (after.isEmpty || after.hasPrefix("\n") ? "" : "\n")
+    }
+
+    var height: CGFloat { height(for: 230) }
+
+    func height(for width: CGFloat) -> CGFloat {
+        guard !text.isEmpty else { return 18 }
+        // Match NSTextView's line breaking, even when an overlay scrollbar
+        // becomes a full-width scroller. Stop laying out after four lines.
+        let storage = NSTextStorage(string: text + "\u{200B}", attributes: [.font: NSFont.systemFont(ofSize: 13)])
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: max(1, width), height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.maximumNumberOfLines = 4
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        return max(18, ceil(layout.usedRect(for: container).height) + 1)
+    }
+}
+
+@MainActor final class SourceTextView: NSTextView {
+    var changed: (String) -> Void = { _ in }
+    var valid: (String) -> Bool = SourceDraft.accepts
+    var rejected: () -> Void = {}
+    var addFiles: ([String]) -> Void = { _ in }
+    var dragTarget: (Bool) -> Void = { _ in }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeKey()
+        super.mouseDown(with: event)
+    }
+
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if let replacementString, affectedCharRange.location != NSNotFound,
+           (replacementString.utf8.count > 32768 ||
+            !valid((string as NSString).replacingCharacters(in: affectedCharRange, with: replacementString))) {
+            rejected()
+            return false
+        }
+        return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        changed(string)
+    }
+
+    override func paste(_ sender: Any?) { pasteBoard(.general) }
+    override func pasteAsPlainText(_ sender: Any?) { pasteBoard(.general) }
+
+    func pasteBoard(_ board: NSPasteboard) {
+        if let files = LocalDrop.files(board) {
+            addFiles(files)
+            return
+        }
+        guard let raw = board.string(forType: .string) ?? board.string(forType: .URL) else { return }
+        guard raw.utf8.count <= 32768 else { rejected(); return }
+        let range = selectedRange()
+        insertText(SourceDraft.paste(raw, into: string, range: range), replacementRange: range)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let action = MenuPanel.editAction(event), tryToPerform(action, with: nil) { return }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let action = MenuPanel.editAction(event), tryToPerform(action, with: nil) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.availableType(from: [.fileURL]) != nil {
+            dragTarget(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.availableType(from: [.fileURL]) != nil { return .copy }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        dragTarget(false)
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        sender.draggingPasteboard.availableType(from: [.fileURL]) != nil || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let files = LocalDrop.files(sender.draggingPasteboard) {
+            addFiles(files)
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+}
+
+private struct SourceEditor: NSViewRepresentable {
+    @Binding var text: String
+    let prompt: String
+    let tint: Color
+    let ink: Color
+    let valid: (String) -> Bool
+    let rejected: () -> Void
+    let drop: ([String]) -> Void
+    let dragTarget: (Bool) -> Void
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        let editor = SourceTextView(frame: NSRect(x: 0, y: 0, width: 246, height: 18))
+        editor.isRichText = false
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.isContinuousSpellCheckingEnabled = false
+        editor.drawsBackground = false
+        editor.font = .systemFont(ofSize: 13)
+        editor.textContainerInset = .zero
+        editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainer?.widthTracksTextView = true
+        editor.isHorizontallyResizable = false
+        editor.isVerticallyResizable = true
+        editor.autoresizingMask = [.width]
+        editor.minSize = .zero
+        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        editor.allowsUndo = true
+        scroll.documentView = editor
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let editor = scroll.documentView as? SourceTextView else { return }
+        editor.setAccessibilityLabel(prompt)
+        editor.changed = { text = $0 }
+        editor.valid = valid
+        editor.rejected = rejected
+        editor.addFiles = drop
+        editor.dragTarget = dragTarget
+        if editor.string != text && !editor.hasMarkedText() {
+            editor.string = text
+            editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            editor.scrollRangeToVisible(editor.selectedRange())
+        }
+        editor.textColor = NSColor(ink)
+        editor.insertionPointColor = NSColor(tint)
+    }
+}
+
+private struct SourceFileRow: View {
+    let path: String
+    let removeLabel: String
+    let remove: () -> Void
+    @State private var hover = false
+    var body: some View {
+        let file = URL(fileURLWithPath: path)
+        HStack(spacing: 7) {
+            Image(systemName: file.pathExtension.lowercased() == "torrent" ? "arrow.down.doc" : "doc")
+                .foregroundStyle(.secondary)
+            Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle).help(path)
+            Spacer(minLength: 0)
+            Button(action: remove) {
+                Image(systemName: "xmark.circle.fill").frame(width: 20, height: 20)
+                    .contentShape(Circle()).foregroundStyle(.secondary)
+            }.buttonStyle(Press()).opacity(hover ? 1 : 0).help(removeLabel).accessibilityLabel(removeLabel)
+        }.padding(.horizontal, 12).frame(height: 32)
+            .background(WorkspaceControls.fill, in: Capsule()).contentShape(Capsule())
+            .onHover { hover = $0 }.animation(.easeOut(duration: 0.12), value: hover)
     }
 }
 
@@ -846,6 +1084,41 @@ private struct RowHighlight: ViewModifier {
     }
 }
 
+private struct ProblemNote: View {
+    let info: [String: String]
+    let en: Bool
+    let tint: Color
+    let diagnostics: () -> Void
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                    Text(info["title"] ?? "").multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 2)
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }.contentShape(Rectangle()).padding(.vertical, 6)
+            }.buttonStyle(Press()).help(en ? "Show or hide advice" : "Как исправить")
+            FlowFold(value: expanded ? info["steps"] : nil) { steps in
+                VStack(alignment: .leading, spacing: 7) {
+                    ViewThatFits(in: .vertical) {
+                        Text(steps).fixedSize(horizontal: false, vertical: true)
+                        ScrollView { Text(steps).fixedSize(horizontal: false, vertical: true) }.frame(height: 112)
+                    }.frame(maxHeight: 112).textSelection(.enabled)
+                    if info["action"] == "tools" {
+                        Button(en ? "Open Diagnostics…" : "Открыть диагностику…", action: diagnostics)
+                            .buttonStyle(Press()).foregroundStyle(tint)
+                    }
+                }.padding(.bottom, 5)
+            }
+        }.font(.system(size: 12)).animation(reduced ? nil : .easeInOut(duration: 0.19), value: expanded)
+    }
+}
+
 private struct FormBody: View {
     @ObservedObject var hub: Workspace
     @ObservedObject var model: Model
@@ -859,6 +1132,7 @@ private struct FormBody: View {
     @State private var showTotals = false
     @State private var showFile = false
     @State private var jumpToVersions = 0
+    @State private var editorWidth: CGFloat = 230
     @State private var foldID: UUID?
     @State private var movingTotals = false
 
@@ -984,7 +1258,10 @@ private struct FormBody: View {
             ForEach(sections) { section in
                 let field = section.header
                 VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 9) { line(field) }
+                    // Keep SwiftUI from instantiating the entire tree of
+                    // possible controls inside every scroll/layout modifier.
+                    // The controller's field id above owns row identity.
+                    VStack(alignment: .leading, spacing: 9) { AnyView(line(field)) }
                         .padding(.leading, field.depth > 0 ? 7 : 0).padding(.bottom, 9)
                         .fixedSize(horizontal: false, vertical: true)
                         .background {
@@ -1054,7 +1331,7 @@ private struct FormBody: View {
                     }
                 }.onDisappear { scrollTarget.stop() }
             }.frame(maxHeight: pinList ? documentHeight : nil)
-            bottomBar.fixedSize(horizontal: false, vertical: true).measured(for: page, part: ".foot")
+            AnyView(bottomBar).fixedSize(horizontal: false, vertical: true).measured(for: page, part: ".foot")
         }
         .frame(height: pinList ? availableHeight : nil, alignment: .top)
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
@@ -1086,6 +1363,14 @@ private struct FormBody: View {
                     Text(state == "audio" ? tr("Получаем аудиодорожки…", "Loading tracks…") :
                          state == "folder" ? tr("Открываем папку…", "Opening folder…") : tr("Получаем сведения…", "Loading…"))
                 }.font(.system(size: 12)).foregroundStyle(secondaryInk).padding(.vertical, 5)
+            } else if let problem = page.problem {
+                HStack(alignment: .top, spacing: 8) {
+                    ProblemNote(info: problem, en: model.data.en, tint: tint) { hub.show("settings", section: "tools") }
+                        .id(problem["steps"])
+                    Button { hub.send("dismiss-error") } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(secondaryInk).frame(width: 23, height: 26)
+                    }.buttonStyle(Press()).accessibilityLabel(tr("Закрыть", "Close"))
+                }
             } else if !page.notice.isEmpty {
                 Text(page.notice).font(.system(size: 12)).foregroundStyle(page.warning ? .orange : tint)
                     .lineLimit(4).help(page.notice).padding(.vertical, 5)
@@ -1096,7 +1381,10 @@ private struct FormBody: View {
                 Divider().padding(.vertical, 7)
                 librarySummary(facts).help(status.label)
             }
-            if let status = page.field("analysis-status") {
+            if let info = page.field("analysis-status")?.facts, info["steps"] != nil {
+                ProblemNote(info: info, en: model.data.en, tint: tint) { hub.show("settings", section: "tools") }
+                    .id(info["title"])
+            } else if let status = page.field("analysis-status") {
                 HStack(spacing: 6) {
                     if page.loading == "analysis" { ProgressView().controlSize(.small) }
                     Text(status.label).font(.system(size: 12)).foregroundStyle(tint).lineLimit(3).help(status.label)
@@ -1114,11 +1402,17 @@ private struct FormBody: View {
                     ForEach(footer) { f in
                         let queue = page.page == "queue" && page.modal.isEmpty
                         if !queue && f.id == footer.last?.id && footer.count > 1 { Spacer(minLength: 0) }
-                        action(f, main: ["pause", "resume"].contains(f.key) ||
+                        if f.key == "analyze", let sources = page.field("sources"),
+                           let raw = sources.value, raw.split(whereSeparator: \.isNewline).count > 1 {
+                            inspectMenu(f, source: sources, entries: raw.components(separatedBy: .newlines)
+                                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+                        } else {
+                            action(f, main: ["pause", "resume"].contains(f.key) ||
                                (f.style == "primary" && f.key != "details"), compact: true)
                             .transition(reduced ? .identity : .opacity.combined(with: .scale(scale: 0.96)))
                             .layoutPriority(f.key == "enqueue" ? 1 : 0)
                             .frame(maxWidth: footer.count == 1 ? .infinity : nil)
+                        }
                         if queue && f.key == "details" { Spacer(minLength: 0) }
                     }
                 }.animation(unfold, value: footer.map(\.key))
@@ -1184,19 +1478,79 @@ private struct FormBody: View {
             .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder func line(_ f: Field) -> some View {
-        if f.key == "sources", !hub.droppedPaths.isEmpty,
-           hub.edit(f).wrappedValue == hub.droppedPaths.joined(separator: "\n") {
-            let names = hub.droppedPaths.map { URL(fileURLWithPath: $0).lastPathComponent }
-            HStack(spacing: 8) {
-                Image(systemName: names.count == 1 ? "doc" : "doc.on.doc").foregroundStyle(tint)
-                FileTitle(text: names.joined(separator: "\n"))
-                Button { hub.edit(f).wrappedValue = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20).contentShape(Circle())
-                }.buttonStyle(Press()).help(tr("Очистить выбор", "Clear selection"))
+    private func sourceInput(_ field: Field) -> some View {
+        let value = hub.edit(field)
+        let kind = page.field("source-kind")?.index
+        let draft = SourceDraft(value.wrappedValue, kind: kind, local: field.options)
+        let height = draft.height(for: editorWidth)
+        let text = Binding<String>(get: { draft.text }, set: { value.wrappedValue = SourceDraft.combined($0, draft.files) })
+        let prompt = placeholders["sources"] ?? ""
+        let valid: (String) -> Bool = { SourceDraft.accepts(SourceDraft.combined($0, draft.files)) }
+        let reject = { hub.send("draft-limit") }
+        return VStack(spacing: 7) {
+            HStack(spacing: 6) {
+                ZStack(alignment: .leading) {
+                    if draft.text.isEmpty {
+                        Text(prompt).lineLimit(1).font(.system(size: 12.5))
+                            .foregroundStyle(Color.primary.opacity(scheme == .dark ? 0.48 : 0.54))
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    SourceEditor(text: text, prompt: prompt, tint: tint, ink: ink,
+                                 valid: valid, rejected: reject, drop: hub.offer, dragTarget: hub.dragTarget)
+                        .frame(height: height).clipped()
+                        .background(GeometryReader { geo in
+                            Color.clear.onAppear { editorWidth = geo.size.width }
+                                .onChange(of: geo.size.width) { editorWidth = $0 }
+                        })
+                }
+                Button {
+                    if let files = LocalDrop.files(.general) { hub.offer(files); return }
+                    guard let raw = NSPasteboard.general.string(forType: .string) ?? NSPasteboard.general.string(forType: .URL) else { return }
+                    guard raw.utf8.count <= 32768 else { reject(); return }
+                    let end = NSRange(location: (draft.text as NSString).length, length: 0)
+                    let next = draft.text + SourceDraft.paste(raw, into: draft.text, range: end)
+                    if valid(next) { text.wrappedValue = next } else { reject() }
+                } label: {
+                    Image(systemName: "doc.on.clipboard").frame(width: 22, height: 20).contentShape(Rectangle())
+                }.buttonStyle(Press()).help(tr("Вставить", "Paste"))
             }.padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: WorkspaceControls.height)
-                .background(WorkspaceControls.fill, in: RoundedRectangle(cornerRadius: WorkspaceControls.height / 2))
+                .background(WorkspaceControls.fill, in: RoundedRectangle(cornerRadius: WorkspaceControls.height / 2, style: .circular))
+                .animation(reduced ? nil : .easeInOut(duration: 0.2), value: height)
+            ForEach(Array(draft.files.enumerated()), id: \.offset) { index, path in
+                SourceFileRow(path: path, removeLabel: tr("Убрать из списка", "Remove from list")) {
+                    var files = draft.files
+                    files.remove(at: index)
+                    value.wrappedValue = SourceDraft.combined(draft.text, files)
+                }
+            }
+        }.animation(unfold, value: draft.files)
+    }
+
+    @ViewBuilder private func inspectMenu(_ field: Field, source: Field, entries: [String]) -> some View {
+        Menu {
+            Button(tr("Все источники", "All sources") + " (\(entries.count))") {
+                hub.send("press", id: field.id, from: page)
+            }
+            Divider()
+            ForEach(entries.indices, id: \.self) { i in
+                let item = entries[i]
+                let name = item.hasPrefix("/") ? URL(fileURLWithPath: item).lastPathComponent : item
+                Button("\(i + 1). " + String(name.prefix(72))) {
+                    hub.send("inspect-one", id: source.id,
+                             value: ["index": i, "draft": source.value ?? ""], from: page)
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(tr("Размер и сведения", "Size and details")).lineLimit(1).minimumScaleFactor(0.85)
+                Image(systemName: "chevron.down").font(.system(size: 9))
+            }.font(.system(size: 12)).foregroundStyle(tint)
+        }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).disabled(field.disabled)
+    }
+
+    @ViewBuilder func line(_ f: Field) -> some View {
+        if f.key == "sources" {
+            AnyView(sourceInput(f)).disabled(f.disabled)
         } else if f.key == "tp-name" || (page.modal == "Details" && f.kind == "heading") {
             FileTitle(text: f.label).font(.system(size: 14))
         } else if f.key == "library-summary" {
@@ -1287,20 +1641,31 @@ private struct FormBody: View {
                 Spacer(minLength: 0)
                 action(partner)
             }
+        } else if f.key == "setting-cookie_file" {
+            HStack {
+                Text(tr("Файл cookies", "Cookies file")).foregroundStyle(secondaryInk)
+                Spacer()
+                Button(tr("Выбрать…", "Choose…")) { hub.send("cookies-picker", id: f.id, from: page) }
+                    .buttonStyle(Press()).foregroundStyle(tint)
+            }
+            control(f)
+            Text(tr("Только свой файл в формате Netscape. Он даёт доступ к аккаунту. Не передавайте его другим людям.",
+                    "Use only your own Netscape file. It grants access to your account. Never share it."))
+                .font(.system(size: 11.5)).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
         } else if f.key == "source-kind" {
             FlowSegments(labels: [tr("Ссылка", "Link"), tr("Торрент", "Torrent"), tr("Файл", "File"), tr("Диск", "Drive")],
                          selected: f.index, icons: ["link", "arrow.down.to.line", "folder", "icloud"]) { i in
                 if f.index != i { hub.send("choose", id: f.id, value: i, from: page) }
             }.disabled(f.disabled)
         } else {
-            control(f).disabled(f.disabled).opacity(f.disabled ? 0.52 : 1)
+            AnyView(control(f)).disabled(f.disabled).opacity(f.disabled ? 0.52 : 1)
         }
     }
 
     var placeholders: [String: String] {
         let prompt: String
         switch page.field("source-kind")?.index {
-        case 1: prompt = tr("Magnet-ссылка или путь к .torrent", "Magnet link or .torrent path")
+        case 1: prompt = tr("Вставьте magnet-ссылку", "Paste a magnet link")
         case 2: prompt = tr("Путь к файлу или папке", "File or folder path")
         default: prompt = tr("Вставьте одну или несколько ссылок", "Paste one or more links")
         }
@@ -1359,16 +1724,10 @@ private struct FormBody: View {
                             .foregroundStyle(Color.primary.opacity(scheme == .dark ? 0.48 : 0.54))
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
-                    TextField("", text: value, axis: f.key == "sources" ? .vertical : .horizontal)
+                    TextField("", text: value)
                         .textFieldStyle(.plain).lineLimit(1...4).accessibilityLabel(prompt)
                 }
-                if f.key == "sources" {
-                    Button {
-                        if let value = NSPasteboard.general.string(forType: .string) { hub.edit(f).wrappedValue = value }
-                    } label: {
-                        Image(systemName: "doc.on.clipboard").frame(width: 22, height: 20).contentShape(Rectangle())
-                    }.buttonStyle(Press()).help(tr("Вставить", "Paste"))
-                } else if f.key.contains("search"), !value.wrappedValue.isEmpty {
+                if f.key.contains("search"), !value.wrappedValue.isEmpty {
                     let clear = tr("Очистить поиск", "Clear search")
                     Button { value.wrappedValue = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -1377,7 +1736,6 @@ private struct FormBody: View {
                 }
             }.padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: WorkspaceControls.height)
                 .background(WorkspaceControls.fill, in: RoundedRectangle(cornerRadius: WorkspaceControls.height / 2, style: .circular))
-                .animation(reduced || f.key != "sources" ? nil : .easeInOut(duration: 0.16), value: value.wrappedValue)
         case "toggle": toggle(f, label: f.label)
         case "label": Text(f.label).foregroundStyle(secondaryInk).font(.system(size: 12))
         case "capacity":
@@ -1394,7 +1752,7 @@ private struct FormBody: View {
                 Divider()
             }.padding(.top, 3)
         case "note": Text(f.label).font(.system(size: 12)).foregroundStyle(secondaryInk)
-        case "table": table(f).disabled(page.loading == "folder")
+        case "table": AnyView(table(f)).disabled(page.loading == "folder")
         case "progress": ProgressView(value: f.progress).tint(tint)
         case "manual":
             ForEach(Array(f.label.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
@@ -1524,6 +1882,9 @@ private struct FormBody: View {
                     }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
             }.buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
+            if let info = reading?.problem {
+                ProblemNote(info: info, en: model.data.en, tint: tint) { hub.show("settings", section: "tools") }
+            }
             if active {
                 queuePlot(field, row).transition(reduced ? .identity : .flowReveal)
             } else if row[4] != "—" || row[5] != "—" {
@@ -1638,7 +1999,7 @@ private extension FormBody {
             HStack(spacing: 5) {
                 Text(name).foregroundStyle(secondaryInk).font(.system(size: 12))
                 Spacer(minLength: 2)
-                control(f).frame(maxWidth: f.kind == "input" ? 62 : nil, alignment: .trailing)
+                AnyView(control(f)).frame(maxWidth: f.kind == "input" ? 62 : nil, alignment: .trailing)
                     .fixedSize(horizontal: false, vertical: true)
                     .disabled(f.disabled).opacity(f.disabled ? 0.52 : 1)
             }
@@ -2208,7 +2569,7 @@ private extension FormBody {
             FlowFold(value: showFile ? f.label : nil) { text in
                 Text(text).font(.system(size: 12)).foregroundStyle(secondaryInk).textSelection(.enabled)
             }
-        default: control(f)
+        default: AnyView(control(f))
         }
     }
 }

@@ -35,12 +35,19 @@ from .menubar import menu_theme, time_text
 from .playback_view import PlaybackGraph
 from .queue_view import QueueTotals
 from .safety import FlowError, redacted, remote
+from .settings_view import Preferences
+from .source_issues import explain
 from .ui import FlowApp, destination_label
 
 TABS = ("new", "queue", "library", "history", "settings", "help")
 SKIP = {"setup-logo", "prefs-nav", "edit-versions", "palette-caption", "prefs-setup-hint", "tp-hint",
         "health", "setup-spacer", "variant-headings", "watch-open"}
 SELECTED = {"jobs", "history-table", "analysis", "watch-files"}
+
+
+def bounded_draft(value):
+    return ("\0" not in value and len(value.encode("utf-8", errors="replace")) <= 32768
+            and len(value.splitlines()) <= 100)
 
 
 def words(value):
@@ -341,6 +348,7 @@ class Workspace(FlowApp):
         self.serial = count(1)
         self.actions = {}
         self.banner = ""
+        self.problem = None
         self.warning = False
         self.expiry = 0
         self.visible_panel = True
@@ -351,10 +359,12 @@ class Workspace(FlowApp):
         self.pick_lock = threading.Lock()
         self.picked_path = None
         self.prewarmed = False
+        self.dropped_local = set()
         self.pending_setup_step = None
 
     def notify(self, message, *, title="", severity="information", timeout=5, **kwargs):
         self.banner = redacted((title + "  " if title else "") + str(message))
+        self.problem = explain(self.banner) if severity == "error" else None
         self.warning = severity != "information"
         self.expiry = time.monotonic() + min(timeout or 5, 2.2 if len(self.banner) <= 65 else 5)
 
@@ -375,6 +385,39 @@ class Workspace(FlowApp):
         finally:
             self.picker = None
             self.pick_lock.release()
+
+    def draft_warning(self):
+        self.notify("Up to 100 lines and 32 KB per batch." if i18n.LANGUAGE == "en" else
+                    "За один раз можно добавить до 100 строк и 32 КБ текста.", severity="warning")
+
+    def attach_sources(self, paths, *, torrents_only=False):
+        if isinstance(paths, list) and len(paths) > 100:
+            self.draft_warning()
+            return True
+        if (not isinstance(paths, list) or not paths
+                or any(not isinstance(p, str) or not Path(p).is_absolute() or p.strip() != p
+                       or len(p.splitlines()) != 1 or "\0" in p for p in paths)):
+            return False
+        torrent = [p.lower().endswith(".torrent") for p in paths]
+        if (torrents_only or any(torrent)) and not all(torrent):
+            self.notify("Select .torrent files separately." if i18n.LANGUAGE == "en" else
+                        "Добавьте .torrent отдельно от обычных файлов.", severity="warning")
+            return True
+        draft = self.query_one("#sources", TextArea)
+        if all(torrent):
+            existing = [s for s in draft.text.splitlines() if s.startswith("magnet:?")
+                        or (s.startswith("/") and s.lower().endswith(".torrent"))]
+            paths = list(dict.fromkeys(existing + paths))
+        value = "\n".join(paths)
+        if not bounded_draft(value):
+            self.draft_warning()
+            return True
+        self.workers.cancel_group(self, "audio-tracks")
+        self.query_one("#delete-original", Checkbox).value = False
+        self.query_one("#source-kind", Select).value = "torrent" if all(torrent) else "upload"
+        self.dropped_local = set() if all(torrent) else set(paths)
+        draft.load_text(value)
+        return True
 
     def controls(self, widget, depth=0):
         name = widget.id or ""
@@ -429,6 +472,14 @@ class Workspace(FlowApp):
             en = i18n.LANGUAGE == "en"
             if name == "cloud-source-picker":
                 label = "Browse Google Drive…" if en else "Открыть Google Диск…"
+            elif name == "native-file" and self.query_one("#source-kind", Select).value == "torrent":
+                label = "Add .torrent…" if en else "Добавить .torrent…"
+            elif name == "enqueue" and label == i18n.translate("Выбрать файлы торрента"):
+                label = "Choose files" if en else "Выбрать файлы"
+            elif name == "enqueue" and self.results and sum(r["selected"] for r in self.results):
+                count = sum(r["selected"] for r in self.results)
+                if label == i18n.translate("Скачать выбранное ({})").format(count):
+                    label = f"Download ({count})" if en else f"Скачать ({count})"
             elif name == "analyze" and self.results:
                 label = "Refresh" if en else "Обновить"
             elif name == "select-missing":
@@ -450,6 +501,8 @@ class Workspace(FlowApp):
         elif isinstance(widget, (TextArea, Input)):
             data = dict(kind="input", text=words(getattr(widget, "placeholder", "")),
                         value=widget.text if isinstance(widget, TextArea) else widget.value)
+            if name == "sources" and self.dropped_local:
+                data["options"] = [p for p in widget.text.splitlines() if p in self.dropped_local]
         elif isinstance(widget, (DataTable, ListView)):
             content = rows(widget)
             active = widget.index if isinstance(widget, ListView) else widget.cursor_row
@@ -514,6 +567,8 @@ class Workspace(FlowApp):
                 return
             if "prefs-intro" in widget.classes and widget.parent.id in {"page-downloads", "page-system", "page-folders", "page-tools"}:
                 return
+            if "pref-label" in widget.classes and widget.parent.query("#setting-cookie_file"):
+                return
             if "prefs-intro" in widget.classes and widget.parent.id == "page-look":
                 value = ("Themes apply to the menu and terminal. Pine follows macOS in the menu."
                          if i18n.LANGUAGE == "en" else "Тема для меню и терминала. В меню «Хвоя» следует оформлению macOS.")
@@ -549,6 +604,8 @@ class Workspace(FlowApp):
                                          size=("≥ " if total.get("unknown") else "") + quantity(pretty_bytes(total["bytes"])))
         if name == "save-heading":
             data["facts"] = download_facts(self)
+        if name == "analysis-status" and self.analysis_problem and value == self.analysis_problem["title"]:
+            data["facts"] = self.analysis_problem
         if name == "detail-status" and hasattr(self.screen, "menu_facts"):
             info = self.screen.menu_facts.copy()
             for label in ("average", "peak", "amount"):
@@ -632,11 +689,16 @@ class Workspace(FlowApp):
             self.revision = str(next(self.serial))
         return dict(page=tab, modal=type(root).__name__ if modal else "", screen=self.handle(root),
                     revision=self.revision, choices=self.choice_revision, fields=fields, picker=self.picker,
-                    notice=self.banner if time.monotonic() < self.expiry else "", warning=self.warning,
+                    notice=self.banner if time.monotonic() < self.expiry else "", warning=self.warning, problem=self.problem,
                     loading=self.loading(tab, modal), theme=menu_theme(self.theme))
 
     def apply(self, request):
         op = request.get("op")
+        if op in {"edit", "choose", "press", "drop", "tab", "inspect-one", "dismiss-error"} and self.problem:
+            self.problem = None
+            self.banner = ""
+        if op == "dismiss-error":
+            return True
         if op == "visible":
             self.visible_panel = bool(request.get("value"))
             if not self.visible_panel:
@@ -652,6 +714,24 @@ class Workspace(FlowApp):
             return True
         if op == "picked":
             if self.picker and request.get("id") == self.picker["id"]:
+                if self.picker["kind"] == "cookies":
+                    self.picker = None
+                    path = request.get("value")
+                    if not path:
+                        return True
+                    if (not isinstance(path, str) or not Path(path).is_absolute()
+                            or not bounded_draft(path) or len(path.splitlines()) != 1):
+                        return False
+                    self.query_one("#setting-cookie_file", Input).value = path
+                    return True
+                if self.picker.get("batch"):
+                    self.picker = None
+                    paths = request.get("value")
+                    if paths in (None, "", []):
+                        return True
+                    if len(self.screen_stack) != 1 or self.query_one("#tabs").active != "new":
+                        return False
+                    return self.attach_sources(paths if isinstance(paths, list) else [paths], torrents_only=True)
                 self.picked_path = request.get("value")
                 self.picker = None
                 self.pick_event.set()
@@ -659,22 +739,18 @@ class Workspace(FlowApp):
             return False
         if not self.visible_panel or self.picker:
             return False
-        if op == "drop":
-            paths = request.get("value")
-            if (len(self.screen_stack) != 1 or self.query_one("#tabs").active != "new"
-                    or request.get("screen") != self.view()["screen"] or self.cloud_adding
-                    or not isinstance(paths, list) or not 0 < len(paths) <= 100
-                    or any(not isinstance(p, str) or not Path(p).is_absolute() or p.strip() != p
-                           or len(p.splitlines()) != 1 or "\0" in p for p in paths)):
-                return False
-            self.workers.cancel_group(self, "audio-tracks")
-            # A drop only fills the draft. It never starts a transfer or
-            # inherits a previous file's destructive move option.
-            self.query_one("#delete-original", Checkbox).value = False
-            self.query_one("#source-kind", Select).value = (
-                "torrent" if len(paths) == 1 and paths[0].lower().endswith(".torrent") else "upload")
-            self.query_one("#sources", TextArea).load_text("\n".join(paths))
+        if op == "draft-limit":
+            self.draft_warning()
             return True
+        if op == "drop-error":
+            self.notify("Could not read the selection. Choose up to 100 local files." if i18n.LANGUAGE == "en"
+                        else "Не удалось прочитать выбор. Добавьте до 100 локальных файлов.", severity="warning")
+            return True
+        if op == "drop":
+            if (len(self.screen_stack) != 1 or self.query_one("#tabs").active != "new"
+                    or request.get("screen") != self.view()["screen"] or self.cloud_adding):
+                return False
+            return self.attach_sources(request.get("value"))
         if op == "tab":
             page = request.get("value")
             if len(self.screen_stack) > 1 or page not in TABS:
@@ -682,6 +758,8 @@ class Workspace(FlowApp):
             if page != "new":
                 self.workers.cancel_group(self, "audio-tracks")
             self.query_one("#tabs", TabbedContent).active = page
+            if page == "settings" and request.get("id") == "tools":
+                self.query_one(Preferences).go("tools")
             self.banner = ""
             return True
         uid = request.get("id")
@@ -695,7 +773,14 @@ class Workspace(FlowApp):
         if widget.is_disabled or not widget.is_attached:
             return False
         value = request.get("value")
-        if op == "queue-plot":
+        if op == "cookies-picker" and widget.id == "setting-cookie_file":
+            self.picker = dict(id=str(next(self.serial)), kind="cookies", path="")
+        elif op == "inspect-one" and widget.id == "sources":
+            if (type(value) is not dict or type(value.get("index")) is not int or self.preparing
+                    or value.get("draft") != widget.text or self.cloud_adding):
+                return False
+            self.analyze_sources(only=value["index"])
+        elif op == "queue-plot":
             if (widget.id != "jobs" or request.get("revision") != current["revision"]
                     or not options or not 0 <= widget.cursor_row < len(options)
                     or type(value) is not int or value not in (-1, 60, 600, 3600, 0)):
@@ -709,8 +794,12 @@ class Workspace(FlowApp):
             return inspect_history(self.screen, widget, value)
         elif op == "edit" and isinstance(value, str):
             if isinstance(widget, TextArea):
+                if widget.id == "sources" and not bounded_draft(value):
+                    self.draft_warning()
+                    return True
                 if widget.id == "sources" and widget.text != value:
                     self.workers.cancel_group(self, "audio-tracks")
+                    self.dropped_local.intersection_update(value.splitlines())
                 widget.text = value
             elif isinstance(widget, Input):
                 widget.value = value
@@ -743,6 +832,9 @@ class Workspace(FlowApp):
                     return False
                 widget.value = value
         elif op == "press" and isinstance(widget, Button) and request.get("revision") == current["revision"]:
+            if widget.id == "native-file" and self.query_one("#source-kind", Select).value == "torrent":
+                self.picker = dict(id=str(next(self.serial)), kind="torrent", path="", batch=True)
+                return True
             # Button.press queues its event. Two presses can arrive before
             # the first one moves the setup screen and changes its revision.
             if widget.id in {"setup-next", "setup-back"}:

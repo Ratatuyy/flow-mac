@@ -793,30 +793,40 @@ private struct Editor: View {
 }
 
 enum LocalDrop {
-    static func paths(_ providers: [NSItemProvider]) async -> [String] {
-        guard (1...100).contains(providers.count) else { return [] }
-        var paths: [String] = []
-        for provider in providers {
-            let path: String? = await withCheckedContinuation { result in
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
-                    guard let data, let url = URL(dataRepresentation: data, relativeTo: nil),
-                          url.isFileURL, ["", "localhost"].contains(url.host ?? ""),
-                          url.path.hasPrefix("/"), url.path.rangeOfCharacter(from: .newlines) == nil else {
-                        result.resume(returning: nil)
-                        return
-                    }
-                    result.resume(returning: url.path)
+    private static func local(_ url: URL) -> String? {
+        guard url.isFileURL, ["", "localhost"].contains(url.host ?? ""),
+              url.path.hasPrefix("/"), url.path.rangeOfCharacter(from: .newlines) == nil else { return nil }
+        return url.path
+    }
+
+    static func files(_ board: NSPasteboard) -> [String]? {
+        guard board.availableType(from: [.fileURL]) != nil,
+              let items = board.pasteboardItems, !items.isEmpty else { return nil }
+        guard items.count <= 100 else { return [] }
+        let paths = items.compactMap { $0.string(forType: .fileURL).flatMap(URL.init(string:)).flatMap(local) }
+        return paths.count == items.count ? paths : []
+    }
+
+    // Finder grants access during the drop callback. Start ALL loads before
+    // returning to AppKit and restore the original order on completion.
+    @MainActor static func load(_ providers: [NSItemProvider], finish: @escaping ([String]) -> Void) {
+        guard (1...100).contains(providers.count) else { finish([]); return }
+        var paths = [String?](repeating: nil, count: providers.count)
+        var remaining = paths.count
+        for (index, provider) in providers.enumerated() {
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+                let path = data.flatMap { URL(dataRepresentation: $0, relativeTo: nil) }.flatMap(local)
+                DispatchQueue.main.async {
+                    paths[index] = path
+                    remaining -= 1
+                    if remaining == 0 { finish(paths.contains(nil) ? [] : paths.compactMap { $0 }) }
                 }
             }
-            guard let path else { return [] }
-            paths.append(path)
         }
-        return paths
     }
 }
 
 private struct Dashboard: View {
-    @State private var fileTarget = false
     @ObservedObject var hub: Workspace
     @ObservedObject var model: Model
     @Environment(\.colorScheme) private var scheme
@@ -847,7 +857,7 @@ private struct Dashboard: View {
         .frame(width: 334).fixedSize(horizontal: false, vertical: hub.route.isEmpty || model.settings)
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         .overlay {
-            if fileTarget, hub.page?.modal.isEmpty != false {
+            if hub.fileTarget, hub.page?.modal.isEmpty != false {
                 VStack(spacing: 10) {
                     Image(systemName: "arrow.down.doc").font(.system(size: 25)).foregroundStyle(tint)
                     Text(model.tr("Отпустите, чтобы добавить", "Drop to add")).font(.body)
@@ -857,18 +867,17 @@ private struct Dashboard: View {
                 .padding(6).allowsHitTesting(false).transition(pageTransition)
             }
         }
-        .animation(reduced ? nil : .easeInOut(duration: 0.16), value: fileTarget)
+        .animation(reduced ? nil : .easeInOut(duration: 0.16), value: hub.fileTarget)
         .background(theme?.background.opacity(0.78) ?? .clear, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .tint(tint)
         .foregroundStyle(ink)
         .environment(\.colorScheme, theme?.scheme ?? scheme)
         .onAppear { syncAppearance() }
         .onChange(of: theme) { _ in syncAppearance() }
-        .onDrop(of: [UTType.fileURL], isTargeted: $fileTarget) { providers in
-            guard hub.page?.modal.isEmpty != false, hub.panel?.choosing != true, providers.count <= 100 else { return false }
-            Task { @MainActor in
-                let paths = await LocalDrop.paths(providers)
-                guard !paths.isEmpty else { return }
+        .onDrop(of: [UTType.fileURL], isTargeted: Binding(get: { hub.fileTarget }, set: hub.dragTarget)) { providers in
+            guard hub.page?.modal.isEmpty != false, hub.panel?.choosing != true else { return false }
+            hub.dragTarget(false)
+            LocalDrop.load(providers) { paths in
                 model.settings = false
                 hub.offer(paths)
             }
@@ -1091,11 +1100,18 @@ private struct Dashboard: View {
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
 
     // Accessory apps have no Edit menu to forward standard field-editor commands.
+    static func editAction(_ event: NSEvent) -> Selector? {
+        guard event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command else { return nil }
+        // Russian input sends "м" for the physical V key. Prefer a Latin
+        // equivalent where available, then fall back to the hardware key.
+        let actions = ["a": #selector(NSText.selectAll(_:)), "v": #selector(NSText.paste(_:)),
+                       "c": #selector(NSText.copy(_:)), "x": #selector(NSText.cut(_:))]
+        if let key = event.charactersIgnoringModifiers?.lowercased(), let action = actions[key] { return action }
+        return actions[[0: "a", 9: "v", 8: "c", 7: "x"][Int(event.keyCode)] ?? ""]
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           let editor = firstResponder as? NSTextView,
-           let action = ["a": #selector(NSText.selectAll(_:)), "v": #selector(NSText.paste(_:)),
-                         "c": #selector(NSText.copy(_:)), "x": #selector(NSText.cut(_:))][event.charactersIgnoringModifiers ?? ""] {
+        if let editor = firstResponder as? NSTextView, let action = Self.editAction(event) {
             return editor.tryToPerform(action, with: nil)
         }
         return super.performKeyEquivalent(with: event)
@@ -1183,8 +1199,16 @@ private struct Dashboard: View {
     }
 
     func present(_ size: CGSize, below button: NSStatusBarButton) {
-        guard let window = button.window, let screen = window.screen, size.height > 0 else { return }
-        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        // The menu bar host can temporarily park its button offscreen in
+        // a fullscreen Space. A click must still open on the current display.
+        let pointer = NSEvent.mouseLocation
+        guard size.height > 0, let screen = button.window?.screen
+            ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else { return }
+        var anchor = NSRect(x: pointer.x, y: screen.visibleFrame.maxY, width: 0, height: 0)
+        if let window = button.window {
+            let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
+            if rect.intersects(screen.frame) { anchor = rect }
+        }
         let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
         let x = min(max(visible.minX, (anchor.midX - size.width/2).rounded()), visible.maxX - size.width)
         endHeight = ceil(size.height)

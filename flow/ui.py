@@ -38,6 +38,7 @@ from .config import config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
+from .source_issues import explain, temporary_failure
 from .storage import entry_order, listing, mkdir, remotes
 from .sizes import size_label, total_label, byte_progress, resolution_label, resolution_rank
 from .transfer_graph import TransferGraphs
@@ -772,6 +773,8 @@ class FlowApp(App):
         self.last_queue = None
         self.transfer_graphs = TransferGraphs()
         self.worker_failure = ""
+        self.analysis_problem = None
+        self.analysis_index = None
         self.queue_summary = ""
         self.capacity_info = {}
         self.connected_clouds = set()
@@ -1344,6 +1347,7 @@ class FlowApp(App):
     @on(Select.Changed, "#source-kind")
     def source_kind_changed(self, event):
         if event.value != Select.BLANK:
+            self.analysis_problem = None
             boxes = list(self.query(".variant-row Checkbox"))
             if event.value in ("cloud", "upload") and self.other_profiles is None:
                 self.other_profiles = {box.id: box.value for box in boxes}
@@ -1478,6 +1482,8 @@ class FlowApp(App):
                         if self.companion:
                             table.menu_progress[j["id"]] = dict(id=j["id"], state=j["state"],
                                                                fraction=fraction, at=j["progress_at"] or 0)
+                            if j["state"] == "error" and j["error"]:
+                                table.menu_progress[j["id"]]["problem"] = explain(j["error"])
                         percent = int(fraction * 100)
                         percent_text = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
                         filled = min(5, max(0, round(fraction * 5)))
@@ -2006,6 +2012,9 @@ class FlowApp(App):
             return
         if self.preparing:
             self.cancel_preparation(_t("Ссылка изменена. Нажмите «Начать загрузку»."))
+        self.analysis_problem = None
+        self.query_one("#analysis-status", Static).update("")
+        self.query_one("#torrent-preview", Static).update("")
         self.results = []
         for key in ("series", "season", "episode", "filename"):
             self.query_one("#" + key, Input).value = ""
@@ -2333,11 +2342,16 @@ class FlowApp(App):
             Text(_t("Список сохранён. Не удалось проверить новую папку: ") + error)
         )
 
-    def analyze_sources(self, autostart=False):
+    def analyze_sources(self, autostart=False, *, only=None):
         if self.preparing:
             return
+        self.analysis_problem = None
         self.size_cancel.set()
         raw = self.query_one("#sources", TextArea).text
+        entries = [s.strip() for s in raw.splitlines() if s.strip()]
+        if only is not None and not 0 <= only < len(entries):
+            return
+        self.analysis_index = only
         if not raw.strip():
             self.query_one("#analysis-status", Static).update(_t("Сначала вставьте ссылку или выберите исходный файл."))
             self.query_one("#sources", TextArea).focus()
@@ -2367,7 +2381,8 @@ class FlowApp(App):
         self.query_one("#analyze").display = False
         self.query_one("#stop-analysis", Button).display = True
         self.refresh_preparation()
-        self._analyze_sources(marker, raw, self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel)
+        self._analyze_sources(marker, entries[only] if only is not None else raw,
+                              self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel)
 
     def refresh_preparation(self):
         if self.preparing and self.query("#analysis-status"):
@@ -2467,7 +2482,17 @@ class FlowApp(App):
                     p = Path(source).expanduser().absolute()
                     result = {"kind": "upload", "items": [upload_item(p)]}
                 else:
-                    result = analyze(source, cancel=cancel.is_set)
+                    try:
+                        result = analyze(source, cancel=cancel.is_set)
+                    except FlowError as exc:
+                        # Repeat only a read-only metadata request, never a
+                        # login challenge, an enqueue or a transfer.
+                        if not source.startswith(("https://", "http://")) or not temporary_failure(exc):
+                            raise
+                        self.app.call_from_thread(self.analysis_step, marker, _t("Соединение прервалось. Повторяем запрос…"))
+                        if cancel.wait(1):
+                            return
+                        result = analyze(source, cancel=cancel.is_set)
                 review = review or result.get("is_playlist", False) or result["kind"] == "torrent"
                 if result["kind"] == "torrent":
                     from .torrent import inspect
@@ -2583,6 +2608,10 @@ class FlowApp(App):
         from .safety import redacted
 
         error = redacted(error)
+        if self.companion:
+            self.analysis_problem = explain(error)
+            self.query_one("#analysis-status", Static).update(Text(self.analysis_problem["title"]))
+            return
         lowered = error.lower()
         if any(x in lowered for x in ("clip was deleted", "video has been removed", "video is unavailable")):
             error = _t("Источник сообщает, что видео удалено или недоступно. Проверьте ссылку на сайте.")
@@ -2731,7 +2760,13 @@ class FlowApp(App):
                 active.add((r["kind"], source, target))
             save_config({"destination": dest, "movie_folders": opts["movie_folders"]})
             if added:
+                remaining = []
+                if self.analysis_index is not None and self.analysis_source:
+                    entries = [s.strip() for s in self.analysis_source.splitlines() if s.strip()]
+                    remaining = [s for i, s in enumerate(entries) if i != self.analysis_index]
                 self.reset_submission()
+                if remaining:
+                    self.query_one("#sources", TextArea).load_text("\n".join(remaining))
             self.start_worker()
             self.show_queue(first_added)
             self.notify(_t('Добавлено заданий: {}').format(added) if added else _t("Эти задания уже находятся в очереди"))

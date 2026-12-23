@@ -125,7 +125,7 @@ def compile_menu():
                         "-target", platform.machine() + "-apple-macosx13.0",
                         str(Path(__file__).with_name("MenuBar.swift")),
                         str(Path(__file__).with_name("MenuWorkspace.swift")), "-o", str(out)],
-                       check=True, timeout=150, capture_output=True)
+                       check=True, timeout=360, capture_output=True)
         out.chmod(0o700)
         out.replace(BINARY)
 

@@ -750,3 +750,148 @@ async def test_menu_switches_player_without_stale_data_or_exposing_hidden_progre
         app.screen.show_playback({"player": {"fresh": False}})
         assert not find(app.view(), "playback-status").get("samples")
         await act(app, pilot, "watch-dismiss")
+
+
+async def test_torrent_picker_appends_only_after_confirmation(app, tmp_path, monkeypatch):
+    files = [tmp_path / f"Example {i}.torrent" for i in range(3)]
+    for path in files:
+        path.write_bytes(b"dummy")
+    paths = list(map(str, files))
+    inspected = []
+
+    def inspect(path, **kwargs):
+        inspected.append(path)
+        return len(inspected), dict(name=path.split("/")[-1], files=[dict(name="test", length=120)], totalSize=120)
+
+    monkeypatch.setattr("flow.torrent.inspect", inspect)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        original = "https://example.invalid/demo"
+        await act(app, pilot, "sources", "edit", original)
+        await act(app, pilot, "source-kind", "choose", 1)
+        for result in ([], paths[:2]):
+            view = await act(app, pilot, "native-file")
+            assert view["picker"]["kind"] == "torrent"
+            assert app.apply(dict(op="picked", id=view["picker"]["id"], value=result))
+            await pilot.pause(.1)
+            assert find(app.view(), "sources")["value"] == ("\n".join(result) if result else original)
+        assert app.apply(dict(op="drop", screen=app.view()["screen"], value=paths[1:]))
+        await pilot.pause(.1)
+        assert find(app.view(), "sources")["value"].splitlines() == paths
+        assert find(app.view(), "source-kind")["index"] == 1
+        assert not inspected and not Database().jobs()
+        await act(app, pilot, "analyze")
+        async with asyncio.timeout(5):
+            while len(app.results) != 3:
+                await pilot.pause(.04)
+        assert inspected == paths
+        assert len(find(app.view(), "analysis")["rows"]) == 3
+        assert not Database().jobs()
+
+
+async def test_menu_inspect_one_and_keep_unsubmitted_sources(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "start_worker", lambda: None)
+    links = ["https://example.invalid/a.mp4", "https://example.invalid/b.mp4"]
+    draft = "\n".join(links)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        view = await act(app, pilot, "sources", "edit", draft)
+        assert not app.apply(request(view, "sources", "inspect-one", dict(index=0, draft="stale")))
+        await act(app, pilot, "sources", "inspect-one", dict(index=1, draft=draft))
+        async with asyncio.timeout(5):
+            while not app.results:
+                await pilot.pause(.04)
+        assert [r["group"] for r in app.results] == links[1:]
+        assert not Database().jobs()
+        await act(app, pilot, "enqueue")
+        async with asyncio.timeout(5):
+            while app.view()["page"] != "queue":
+                await pilot.pause(.04)
+        assert [j["source"] for j in Database().jobs()] == links[1:]
+        assert find(await tab(app, pilot, "new"), "sources")["value"] == links[0]
+
+
+async def test_menu_draft_limits_and_youtube_advice(app, tmp_path, monkeypatch):
+    from flow.safety import FlowError
+    attempts = []
+
+    def denied(url, **kw):
+        attempts.append(url)
+        raise FlowError("ERROR: [youtube] Sign in to confirm you’re not a bot https://example.invalid/secret")
+
+    monkeypatch.setattr("flow.ui.analyze", denied)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        link = "https://example.invalid/video"
+        await act(app, pilot, "sources", "edit", link)
+        for too_much in ("я" * 17000, "\n".join([link] * 101)):
+            view = await act(app, pilot, "sources", "edit", too_much)
+            assert find(view, "sources")["value"] == link and view["warning"]
+        await act(app, pilot, "analyze")
+        async with asyncio.timeout(5):
+            while app.preparing:
+                await pilot.pause(.04)
+        facts = find(app.view(), "analysis-status")["facts"]
+        assert facts["action"] == "tools" and "YouTube" in facts["title"]
+        assert "cookies" in facts["steps"] and "secret" not in str(facts)
+        assert attempts == [link]
+        assert app.apply(dict(op="tab", value="settings", id="tools"))
+        await pilot.pause(.2)
+        view = await act(app, pilot, "setting-cookie_file", "cookies-picker")
+        assert view["picker"]["kind"] == "cookies"
+        example = str(tmp_path / "test-cookies.txt")
+        assert app.apply(dict(op="picked", id=view["picker"]["id"], value=example))
+        assert find(app.view(), "setting-cookie_file")["value"] == example
+        assert config()["cookie_file"] != example  # Explicit Save is required.
+        assert find(await tab(app, pilot, "new"), "sources")["value"] == link
+        view = await act(app, pilot, "sources", "edit", "")
+        assert all("steps" not in f.get("facts", {}) for f in view["fields"])
+        app.notify("Connection reset by peer", severity="error")
+        app.expiry = 0
+        assert app.view()["problem"]["steps"]
+        assert app.apply(dict(op="dismiss-error"))
+        assert not app.view()["problem"]
+
+
+async def test_menu_retries_once_on_interrupted_metadata(app, monkeypatch):
+    from flow.safety import FlowError
+    attempts = []
+
+    def flaky(url, **kw):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise FlowError("Connection reset by peer")
+        return dict(kind="direct", items=[dict(title="Test", webpage_url=url)])
+
+    monkeypatch.setattr("flow.ui.analyze", flaky)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        url = "https://example.invalid/video.mp4"
+        await act(app, pilot, "sources", "edit", url)
+        await act(app, pilot, "analyze")
+        async with asyncio.timeout(5):
+            while not app.results:
+                await pilot.pause(.05)
+        assert attempts == [url, url] and not Database().jobs()
+
+
+def test_menu_source_advice_redacts_secrets_and_classifies_retries(monkeypatch):
+    from flow import i18n
+    from flow.source_issues import explain, temporary_failure
+
+    monkeypatch.setattr(i18n, "LANGUAGE", "en")
+    assert "YouTube" in explain("[youtube] Sign in to confirm you're not a bot")["title"]
+    assert not temporary_failure("Sign in to confirm you're not a bot. Connection reset")
+    assert not temporary_failure("HTTP Error 429")
+    assert temporary_failure("HTTP Error 503")
+    assert "private123" not in explain("Failure https://example.invalid/private123 token=private123")["steps"]
+
+
+async def test_menu_failed_job_has_recovery_advice(app, tmp_path):
+    db = Database()
+    job = db.add("video", "https://example.invalid/source", "Sample", str(tmp_path), {})
+    db.update(job, state="error", error="[youtube] Sign in to confirm you're not a bot")
+    async with app.run_test(size=(140, 45)) as pilot:
+        await tab(app, pilot, "queue")
+        app.refresh_queue()
+        assert find(app.view(), "jobs")["transfers"][0]["problem"]["action"] == "tools"
