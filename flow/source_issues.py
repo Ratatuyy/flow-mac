@@ -49,15 +49,23 @@ def explain(message, source=""):
         return result
 
     video = youtube_video_id(source) if source else ""
+    if "нет доступа к cookies safari" in text or "cannot access safari cookies" in text:
+        return info(("Не удалось прочитать cookies Safari",
+                     "Проверьте вход на YouTube в обычном окне Safari. Если macOS не разрешает доступ, отключите вход через Safari. Не выдавайте полный доступ к диску ради одной загрузки."),
+                    ("Safari cookies unavailable",
+                     "Check YouTube sign-in in a regular Safari window. If macOS blocks access, turn off Safari sign-in. Avoid granting full disk access just for one download."), "tools")
+    if "youtube не принял вход из safari" in text or "youtube did not accept the safari session" in text:
+        return info(("YouTube не принял вход из Safari",
+                     "В обычном окне Safari откройте YouTube и проверьте, что виден ваш профиль. Если вход уже выполнен, повторите позже. YouTube может отклонять запросы загрузчика даже после входа."),
+                    ("YouTube did not accept Safari sign-in",
+                     "Check that your YouTube profile appears in a regular Safari window. If signed in, try again later. YouTube can reject downloader requests even when signed in."), "tools")
     if "not a bot" in text or "не робот" in text:
         if video or "youtube" in text:
             return info(
                 ("YouTube просит пройти проверку",
-                 "Если YouTube попросит войти или пройти проверку, сделайте это и повторите попытку в Flow. Если ролик играет, искать капчу не нужно.\n"
-                 "Flow не видит ваш вход в браузере. Файл cookies хранит данные входа. Никому его не отправляйте."),
+                 "Войдите на YouTube в обычном окне Safari. В настройках включите «Вход в YouTube через Safari», сохраните и повторите попытку. Файл cookies выбирать не нужно."),
                 ("YouTube wants to verify you’re human",
-                 "Open the video. If YouTube asks you to sign in or complete a check, do so, then retry in Flow.\n"
-                 "If it plays, there’s no CAPTCHA to find. Flow doesn’t share your browser session. A cookies file contains sign-in data. Never share it."),
+                 "Sign in to YouTube in a regular Safari window. Enable “Use Safari for YouTube sign-in” in settings, save and retry. No cookies file needed."),
                 "tools")
         return info(
             ("Сайт просит подтвердить вход",

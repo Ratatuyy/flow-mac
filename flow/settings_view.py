@@ -53,6 +53,7 @@ GROUPS = {
         ("check_updates", _t("Искать обновления при запуске раз в день")),
     )),
     "tools": (_t("Диагностика"), _t("Проверка программ, доступ к источникам и служебные действия."), (
+        ("youtube_safari", _t("Вход в YouTube через Safari")),
         ("cookie_file", _t("Путь к файлу cookies")),
     )),
 }
@@ -124,6 +125,8 @@ class Preferences(Vertical):
                                     yield Input(value, placeholder=HINTS.get(key, ""), id="setting-" + key)
                             if key == "destination":
                                 yield Button(_t("Выбрать папку…"), id="storage-browse", classes="text-action")
+                            if key == "youtube_safari":
+                                yield Static(_t("Войдите на YouTube в обычном окне Safari. Для роликов YouTube загрузчик прочитает общее хранилище cookies Safari, включая другие сайты. Файл выбирать не нужно. YouTube может ограничить аккаунт."), classes="muted", id="youtube-safari-note")
                         if section == "folders":
                             yield Static(_t("В имени можно использовать {title}, {id} и {playlist}."), classes="muted")
                         if section == "space":

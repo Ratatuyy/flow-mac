@@ -109,7 +109,17 @@ To start, click **Add**, choose the source, check the folder and start the trans
 
 Paste links with ⌘V. Each new link starts on its own line. Select several `.torrent` files in Finder or drag them into the panel. The × removes a file from the draft and leaves it on disk. For multiple sources, **Size and details** lets you inspect one or all of them. A draft can contain up to 100 lines and 32 KB of text.
 
-If YouTube asks for verification, click **Open video** below the message. Complete any check YouTube shows in your default browser, then retry in Flow. Flow uses a separate session, so signing in through your browser may not be enough. You can select your own Netscape cookies file for the site under **Settings → Diagnostics** and save your settings. This file contains sign-in data. Never share it or attach it to a report.
+<details>
+<summary>The video plays in Safari but Flow asks for YouTube verification</summary>
+
+1. Open YouTube in a regular Safari window and check that you can see your profile. If the video plays, there’s no CAPTCHA to look for.
+2. In Flow, open **Settings → Diagnostics**, enable **Use Safari for YouTube sign-in**, then click **Save**. Leave the file field empty.
+3. Retry the preview or download. For a failed queue item, click **Resume**.
+
+Sign-in is off by default. For individual HTTPS YouTube video links, Flow can use [yt-dlp’s built-in Safari support](https://github.com/yt-dlp/yt-dlp#filesystem-options) in place of a manual file. During preview and download yt-dlp reads the shared Safari cookie store, including other sites. Flow does not export it to a file. Turn the option off and save to revoke access for future launches. Pause any running download separately.
+
+macOS may block access. Avoid granting Full Disk Access just for a download. YouTube can reject requests or [restrict an account](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies). A manual cookies file contains sign-in data. Never share it.
+</details>
 
 Select a queue item to manage it or view details. Completed transfers are in History. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.
 

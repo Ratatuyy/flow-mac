@@ -2617,7 +2617,7 @@ class FlowApp(App):
         if any(x in lowered for x in ("clip was deleted", "video has been removed", "video is unavailable")):
             error = _t("Источник сообщает, что видео удалено или недоступно. Проверьте ссылку на сайте.")
         elif any(x in lowered for x in ("login required", "sign in to confirm", "private video", "members-only")):
-            error = _t("Для этого видео требуется вход или разрешение на сайте. Проверьте доступ в браузере; для поддерживаемых источников можно указать ваш файл cookies в настройках.")
+            error = _t("Для YouTube можно включить вход через Safari в настройках диагностики. Для других сайтов проверьте доступ в браузере.")
         elif any(x in lowered for x in ("invalid_grant", "token has been expired", "invalid credentials")):
             error = _t("Нужно повторно подключить Google Drive. Откройте диагностику в настройках. Загрузка не началась.")
         self.query_one("#analysis-status", Static).update(Text(_t("Не удалось подготовить загрузку: ") + error))

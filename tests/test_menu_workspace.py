@@ -854,6 +854,23 @@ async def test_menu_draft_limits_and_youtube_advice(app, tmp_path, monkeypatch):
         assert not app.view()["problem"]
 
 
+async def test_safari_access_requires_explicit_save_and_can_be_revoked(app):
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert app.apply(dict(op="tab", value="settings", id="tools"))
+        await pilot.pause(.2)
+        key = "setting-youtube_safari"
+        assert not find(app.view(), key)["on"]
+        assert "Safari" in find(app.view(), "youtube-safari-note")["text"]
+        await act(app, pilot, key, "check", True)
+        assert config()["youtube_safari"] is False
+        await act(app, pilot, "save-settings")
+        assert config()["youtube_safari"] is True
+        await act(app, pilot, key, "check", False)
+        await act(app, pilot, "save-settings")
+        assert config()["youtube_safari"] is False
+
+
 async def test_menu_retries_once_on_interrupted_metadata(app, monkeypatch):
     from flow.safety import FlowError
     attempts = []

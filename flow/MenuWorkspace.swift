@@ -1147,7 +1147,7 @@ private struct ProblemNote: View {
                     }.frame(maxHeight: 112).textSelection(.enabled)
                     if info["action"] == "tools" {
                         Button(info["youtubeID"] == nil ? (en ? "Open Diagnostics…" : "Открыть диагностику…")
-                               : (en ? "Cookies settings…" : "Настройки cookies…"), action: diagnostics)
+                               : (en ? "YouTube sign-in settings…" : "Настроить вход в YouTube…"), action: diagnostics)
                             .buttonStyle(Press()).foregroundStyle(tint)
                     }
                 }.padding(.bottom, 5)
@@ -1681,14 +1681,14 @@ private struct FormBody: View {
             }
         } else if f.key == "setting-cookie_file" {
             HStack {
-                Text(tr("Файл cookies", "Cookies file")).foregroundStyle(secondaryInk)
+                Text(tr("Файл cookies · необязательно", "Cookies file · optional")).foregroundStyle(secondaryInk)
                 Spacer()
                 Button(tr("Выбрать…", "Choose…")) { hub.send("cookies-picker", id: f.id, from: page) }
                     .buttonStyle(Press()).foregroundStyle(tint)
             }
             control(f)
-            Text(tr("Flow не входит в браузер. Если сайт требует входа, здесь можно выбрать заранее сохранённый файл cookies этого сайта в формате Netscape. Нажмите «Сохранить». Файл даёт доступ к аккаунту. Никому его не отправляйте.",
-                    "Flow runs separately from your browser. If sign-in is required, choose an exported Netscape cookies file for this site and click Save. It grants account access. Never share it."))
+            Text(tr("Для ручного входа используйте только свой файл Netscape. Не отправляйте его другим людям.",
+                    "For manual sign-in, use your own Netscape file. Never share it."))
                 .font(.system(size: 11.5)).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
         } else if f.key == "source-kind" {
             FlowSegments(labels: [tr("Ссылка", "Link"), tr("Торрент", "Torrent"), tr("Файл", "File"), tr("Диск", "Drive")],

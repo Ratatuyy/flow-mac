@@ -204,7 +204,14 @@ def _download_video(source, stage, options, guard, progress):
             except (ValueError, TypeError):
                 return
 
-    with cookie_options(options.get("cookie_file", "")) as cookie_args:
+    with cookie_options(options.get("cookie_file", ""), source=source) as cookie_args:
+        if "--cookies-from-browser" in cookie_args and "--write-info-json" in args:
+            args.remove("--write-info-json")
+        if "--cookies-from-browser" in cookie_args:
+            # Omit info_dict (including per-format headers) from subprocess output.
+            args[args.index("--progress-template") + 1] = (
+                "download:FLOW:%(progress.{filename,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta,status})j"
+            )
         args[-2:-2] = cookie_args
         monitored(args, guard, on_line)
     candidates = [

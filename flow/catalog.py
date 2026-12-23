@@ -181,7 +181,7 @@ def planned_destinations(items, base, options, *, cancel=None):
 def analyze(source: str, *, cancel=None):
     kind = classify(source)
     if kind == "video":
-        with cookie_options(config().get("cookie_file", "")) as cookie_args:
+        with cookie_options(config().get("cookie_file", ""), source=source) as cookie_args:
             data = json_run(
                 [
                     tool("yt-dlp"),
@@ -254,7 +254,7 @@ def analyze(source: str, *, cancel=None):
 def video_details(source, *, options=None, cancel=None):
     from .engines import video_format_args
 
-    with cookie_options((config() if options is None else options).get("cookie_file", "")) as cookie_args:
+    with cookie_options((config() if options is None else options).get("cookie_file", ""), source=source) as cookie_args:
         return json_run(
             [
                 tool("yt-dlp"),

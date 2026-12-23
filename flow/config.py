@@ -20,6 +20,7 @@ DEFAULTS = {
     "audio_format": "m4a",
     "audio_language": "",
     "cookie_file": "",
+    "youtube_safari": False,
     "subtitles": "",
     "metadata": True,
     "thumbnail": False,
@@ -81,6 +82,8 @@ def save_config(values: dict) -> None:
 
 
 def validate_config(c: dict) -> None:
+    if type(c.get("youtube_safari", False)) is not bool:
+        raise ValueError("youtube_safari: true / false")
     volume = c.get("header_volume")
     if not isinstance(volume, str) or (volume and (
         Path(volume).parent != Path("/Volumes") or Path(volume).name in (".", "..")

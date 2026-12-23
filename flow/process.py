@@ -46,9 +46,21 @@ def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
     return output
 
 
+def _without_session(data):
+    # yt-dlp JSON can contain per-format cookies and request headers. The
+    # catalog is saved in the local database and must not retain those fields.
+    if isinstance(data, dict):
+        return {k: _without_session(v) for k, v in data.items()
+                if k.lower() not in {"cookie", "cookies", "set-cookie", "authorization", "http_headers"}}
+    if isinstance(data, list):
+        return [_without_session(v) for v in data]
+    return data
+
+
 def json_run(args, timeout=120, cancel=None):
     try:
-        return json.loads(run(args, timeout, cancel=cancel))
+        data = json.loads(run(args, timeout, cancel=cancel))
+        return _without_session(data) if "--cookies-from-browser" in args else data
     except json.JSONDecodeError:
         raise FlowError(_t("Инструмент вернул неполный ответ")) from None
 
@@ -126,8 +138,27 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def cookie_options(path=""):
+def cookie_options(path="", *, source=""):
     """yt-dlp may update its cookie jar; never hand it the user's original file."""
+    from .config import config
+    from .source_issues import youtube_video_id
+
+    # Read consent at each launch, including retries of previously queued jobs.
+    # A job snapshot can neither opt in nor keep access after revocation.
+    if source.startswith("https://") and youtube_video_id(source) and config().get("youtube_safari") is True:
+        try:
+            # Do not combine browser login with --cookies (would export the jar).
+            yield ["--no-plugin-dirs", "--use-extractors", "youtube.*", "--cookies-from-browser", "safari",
+                   "--no-write-info-json", "--no-embed-info-json"]
+        except FlowError as exc:
+            text = str(exc).lower()
+            if "cookies.binarycookies" in text or ("safari" in text and "cookie" in text and
+                    any(s in text for s in ("permission denied", "operation not permitted", "could not", "failed"))):
+                raise FlowError(_t("Нет доступа к cookies Safari. Проверьте вход в обычном окне Safari и разрешения macOS.")) from None
+            if "not a bot" in text or "sign in to confirm" in text or "login required" in text:
+                raise FlowError(_t("YouTube не принял вход из Safari. Проверьте вход в обычном окне Safari и повторите позже.")) from None
+            raise
+        return
     if not path:
         yield []
         return

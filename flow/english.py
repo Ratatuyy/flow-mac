@@ -1,6 +1,11 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Вход в YouTube через Safari': 'Use Safari for YouTube sign-in',
+    'Войдите на YouTube в обычном окне Safari. Для роликов YouTube загрузчик прочитает общее хранилище cookies Safari, включая другие сайты. Файл выбирать не нужно. YouTube может ограничить аккаунт.': 'Sign in to YouTube in a regular Safari window. For YouTube videos the downloader will read the Safari cookie store, including other sites. No file is needed. YouTube may restrict your account.',
+    'Нет доступа к cookies Safari. Проверьте вход в обычном окне Safari и разрешения macOS.': 'Cannot access Safari cookies. Check sign-in in a regular Safari window and macOS permissions.',
+    'YouTube не принял вход из Safari. Проверьте вход в обычном окне Safari и повторите позже.': 'YouTube did not accept the Safari session. Check sign-in in a regular Safari window and try again later.',
+    'Для YouTube можно включить вход через Safari в настройках диагностики. Для других сайтов проверьте доступ в браузере.': 'For YouTube you can enable Safari sign-in under Diagnostics. For other sites, check browser access.',
     'Соединение прервалось. Повторяем запрос…': 'Connection interrupted. Retrying…',
     # appearance
     'Хвоя': 'Pine',
