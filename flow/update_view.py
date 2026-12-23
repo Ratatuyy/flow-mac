@@ -116,3 +116,91 @@ class UpdatePanel(Vertical):
             self.app.notify(_t('Доступен Flow {}. Откройте «Настройки» → «Обновления».').format(tag[1:]), timeout=10)
         text = f"Flow {__version__}   ·   " + (message or (_t("Доступен ") + tag if tag else _t("Последняя версия установлена")))
         self.query_one("#release-status", Static).update(Text(text))
+
+
+class VideoUpdater(Vertical):
+    """The same version check in first run and Settings. Never install on mount."""
+
+    def __init__(self, prefix="video"):
+        super().__init__(id=prefix + "-components")
+        self.prefix = prefix
+        self.plan = []
+        self.busy = False
+
+    def compose(self):
+        yield Static("", id=self.prefix + "-versions", classes="muted")
+        yield Button(_t("Проверить компоненты"), id=self.prefix + "-inspect", classes="text-action")
+        yield Button(_t("Обновить компоненты"), id=self.prefix + "-upgrade")
+
+    def on_mount(self):
+        self.query_one("#" + self.prefix + "-upgrade").display = False
+        self.display = self.prefix == "video"
+        if self.display:
+            self.query_one(Static).update(_t("Видео с сайтов · yt-dlp, Deno и FFmpeg"))
+            if not self.app.show_welcome and config()["check_updates"] and updates.installed():
+                self.begin()
+
+    def begin(self, manual=False, install=False):
+        if self.busy:
+            return
+        if install and (self.app.preparing or self.app.cloud_adding):
+            self.app.notify(_t("Дождитесь добавления файлов в очередь."), severity="warning")
+            return
+        if self.prefix != "video" and not manual and (not config()["check_updates"] or not updates.installed()):
+            return
+        self.display = self.busy = True
+        self.query_one(Static).update(_t("Обновляем компоненты…") if install else _t("Проверяем версии программ…"))
+        for btn in self.query(Button):
+            btn.disabled = True
+        self.verify(manual, list(self.plan) if install else [])
+
+    @on(Button.Pressed)
+    def pressed(self, event):
+        event.stop()
+        self.begin(True, event.button.id == self.prefix + "-upgrade")
+
+    @work(thread=True)
+    def verify(self, manual, plan):
+        from . import video_tools
+        message = ""
+        try:
+            if plan:
+                video_tools.upgrade(plan)
+        except (InstallError, BlockingIOError):
+            message = _t("Очередь занята или версии изменились. Повторите проверку позже.")
+        except Exception:
+            message = _t("Обновление не завершено. Проверьте сеть и место на диске.")
+        try:
+            result = video_tools.inspect(refresh=manual)
+        except Exception:
+            result = []
+        if self.is_mounted:
+            self.app.call_from_thread(self.show_versions, result, message, bool(plan))
+
+    def show_versions(self, programs, message, installed):
+        if not self.is_mounted:
+            return
+        self.busy = False
+        self.plan = [p for p in programs if p.can_upgrade]
+        versions = [p.name + " " + (p.current or "—") + (" → " + p.latest if p.outdated else "") for p in programs]
+        if not programs or any(p.current and not p.latest for p in programs):
+            versions.append(_t("Не удалось сверить все версии. Проверьте подключение."))
+        if any(not p.current for p in programs):
+            versions.append(_t("Недостающие программы можно установить в быстрой настройке."))
+        if any(p.outdated and not p.can_upgrade for p in programs):
+            versions.append(_t("Обновите программы вне Homebrew через их установщик."))
+        if message:
+            versions.append(message)
+        elif self.plan:
+            versions.append(_t("Доступно обновление") + " · " + ", ".join(p.name for p in self.plan))
+        elif installed and programs and all(p.current and p.latest and not p.outdated for p in programs):
+            versions.append(_t("Компоненты обновлены"))
+        self.query_one(Static).update(Text("\n".join(versions)))
+        for btn in self.query(Button):
+            btn.disabled = False
+        self.query_one("#" + self.prefix + "-upgrade").display = bool(self.plan)
+        self.query_one("#" + self.prefix + "-inspect").display = self.prefix == "video" or not programs or any(
+            p.current and not p.latest for p in programs)
+        if self.prefix != "video" and not message and programs and not any(
+                p.current and (p.outdated or not p.latest) for p in programs):
+            self.display = False

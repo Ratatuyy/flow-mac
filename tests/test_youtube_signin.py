@@ -71,3 +71,99 @@ def test_browser_failures_keep_paths_private_and_explain_next_step(error):
     info = explain(result.value, VIDEO)
     assert info["action"] == "tools" and "Safari" in info["title"]
     assert "private" not in str(info) and error not in str(result.value)
+
+
+def test_denied_safari_only_retries_once_without_any_account():
+    save_config({"youtube_safari": True})
+    seen = []
+
+    def fetch(args):
+        seen.append(args)
+        if "safari" in args:
+            raise FlowError("Operation not permitted: Cookies.binarycookies")
+        assert "--cookies" not in args and "--cookies-from-browser" not in args
+        return "public"
+
+    assert process.video_request(VIDEO, {"cookie_file": "private"}, fetch) == "public"
+    assert len(seen) == 2
+    seen.clear()
+
+    def denied(args):
+        fetch(args)
+        raise FlowError("Sign in to confirm you're not a bot")
+
+    with pytest.raises(FlowError, match="Safari"):
+        process.video_request(VIDEO, {}, denied)
+    assert len(seen) == 2
+    seen.clear()
+
+    def challenge(args):
+        seen.append(args)
+        raise FlowError("Sign in to confirm you're not a bot")
+
+    with pytest.raises(FlowError, match="Safari"):
+        process.video_request(VIDEO, {}, challenge)
+    assert len(seen) == 1
+
+
+def test_chrome_profile_is_isolated_opt_in_and_revocable(tmp_path, monkeypatch):
+    from flow import youtube_profile as yp
+    monkeypatch.setattr(yp, "HOME", tmp_path)
+    fake = tmp_path / "youtube-browser" / "Default"
+    fake.mkdir(parents=True)
+    (fake / "Cookies").touch()
+    with process.cookie_options(source=VIDEO) as args:
+        assert not args
+    save_config({"youtube_chrome_flow": True})
+    with pytest.raises(ValueError):
+        save_config({"youtube_safari": True})
+    with process.cookie_options("unused-file", source=VIDEO) as args:
+        assert args[args.index("--cookies-from-browser") + 1] == "chrome:" + str(fake)
+        assert "--cookies" not in args and "--no-embed-info-json" in args
+    for url in ("https://youtube.com.evil.invalid/watch?v=example_123", "http://youtu.be/example_123"):
+        with process.cookie_options(source=url) as args:
+            assert not args
+    fake.rename(tmp_path / "outside")
+    fake.symlink_to(tmp_path / "outside")
+    with pytest.raises(FlowError, match="Chrome"):
+        with process.cookie_options(source=VIDEO):
+            pytest.fail("followed symlink")
+    save_config({"youtube_chrome_flow": False})
+    with process.cookie_options(source=VIDEO) as args:
+        assert not args
+
+
+def test_profile_launcher_never_opens_personal_chrome_for_login(tmp_path, monkeypatch):
+    from flow import youtube_profile as yp
+    calls = []
+    monkeypatch.setattr(yp, "HOME", tmp_path)
+    monkeypatch.setattr(yp.subprocess, "run", lambda args, **kw: calls.append(args))
+    monkeypatch.setattr(yp, "chrome", lambda: None)
+    yp.open_signin()
+    assert calls == [["/usr/bin/open", yp.INSTALL_URL]]
+    monkeypatch.setattr(yp, "chrome", lambda: "Chrome.app")
+    yp.open_signin()
+    assert f"--user-data-dir={tmp_path.resolve() / 'youtube-browser'}" in calls[-1]
+    assert "--disable-sync" in calls[-1]
+    with pytest.raises(FlowError):
+        yp.profile()
+
+
+def test_unsupported_chrome_data_falls_back_without_login_and_explains(monkeypatch, tmp_path):
+    from flow import youtube_profile
+    monkeypatch.setattr(youtube_profile, "profile", lambda: tmp_path / "Default")
+    save_config({"youtube_chrome_flow": True})
+    calls = []
+
+    def run(args):
+        calls.append(args)
+        if "--cookies-from-browser" in args:
+            raise FlowError("ERROR: cannot use a string pattern on a bytes-like object")
+        raise FlowError("Sign in to confirm you're not a bot")
+
+    with pytest.raises(FlowError) as exc:
+        process.video_request(VIDEO, {}, run)
+    assert len(calls) == 2 and "--cookies-from-browser" not in calls[1]
+    info = explain(exc.value, VIDEO)
+    assert info["action"] == "tools" and "Chrome" in info["title"]
+    assert "yt-dlp" in info["steps"]

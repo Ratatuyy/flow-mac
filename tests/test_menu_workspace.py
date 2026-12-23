@@ -948,3 +948,56 @@ async def test_menu_verification_link_matches_failed_source_in_batch(app, monkey
                 await pilot.pause(.04)
         assert find(app.view(), "analysis-status")["facts"]["youtubeID"] == "example_123"
         assert not Database().jobs()
+
+
+async def test_menu_sign_in_explicit_save_and_video_updates(app, monkeypatch):
+    from flow import video_tools as vt, youtube_profile
+    from flow.update_view import VideoUpdater
+    calls = []
+    item = vt.Program("deno", "1.0", "2.0", True)
+    monkeypatch.setattr(youtube_profile, "chrome", lambda: "Chrome.app")
+    monkeypatch.setattr(youtube_profile, "open_signin", lambda: calls.append("login"))
+    monkeypatch.setattr(vt, "inspect", lambda refresh=False: [item])
+    monkeypatch.setattr(vt, "upgrade", lambda plan: calls.append(plan))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert app.apply(dict(op="tab", value="settings", id="tools"))
+        await pilot.pause(.2)
+        await act(app, pilot, "setting-youtube_safari", "check", True)
+        await act(app, pilot, "youtube-login")
+        assert not config()["youtube_chrome_flow"]
+        assert not find(app.view(), "setting-youtube_safari")["on"]
+        await act(app, pilot, "save-settings")
+        assert config()["youtube_chrome_flow"] and not config()["youtube_safari"]
+        assert app.apply(dict(op="tab", value="settings", id="updates"))
+        await pilot.pause(.2)
+        await act(app, pilot, "video-inspect")
+        async with asyncio.timeout(4):
+            while app.query_one(VideoUpdater).busy:
+                await pilot.pause(.05)
+        assert calls == ["login"]
+        assert "2.0" in find(app.view(), "video-versions")["text"]
+        await act(app, pilot, "video-upgrade")
+        assert calls == ["login", [item]]
+
+
+async def test_size_failure_surfaces_in_menu_and_stays_out_of_media(app, tmp_path, monkeypatch):
+    from flow.safety import FlowError
+
+    def fail(*a, **kw):
+        raise FlowError("signature extraction failed")
+
+    monkeypatch.setattr("flow.ui.size_details", fail)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        item = dict(title="Clip", webpage_url="https://example.invalid/clip")
+        app.results = [dict(group=0, kind="video", state="new", selected=True, item=item)]
+        app.analysis_destination = str(tmp_path)
+        app.fill_analysis()
+        app.query_one("#selection").collapsed = False
+        app.start_sizes()
+        async with asyncio.timeout(4):
+            while "_size" not in item:
+                await pilot.pause(.05)
+        assert "problem" not in item["_size"]
+        assert find(app.view(), "analysis-status")["facts"]["action"] == "updates"

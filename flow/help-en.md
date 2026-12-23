@@ -1,4 +1,4 @@
-# Flow 1.17.0 · User guide
+# Flow 1.18.0 · User guide
 
 ## Get started
 
@@ -78,3 +78,19 @@ Finish or pause active jobs before updating. Open Settings → Updates or run `f
 ## Remove Flow
 
 Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Run `flow uninstall --dry-run` to review the plan. Run `flow uninstall` to confirm moving the installed versions and launcher to Trash. Downloads, settings, history, temporary data, rclone connections and third-party apps remain on your Mac.
+
+## If YouTube asks you to sign in
+
+Try **Size and details** without signing in. If prompted, open **Settings → Diagnostics**.
+
+1. Click **Sign in to YouTube…**. If Chrome is missing, **Download Chrome** opens the [official website](https://www.google.com/chrome/). Install it, return to Flow and click again.
+2. Sign in to YouTube in the separate Chrome window for Flow. Close that window and click **Save** in Flow. Your usual Chrome profile stays separate. Keep this window for YouTube only.
+3. Retry **Size and details**. For a failed queue item, click **Resume**.
+
+Sign-in is off by default. For individual HTTPS YouTube video links, the downloader can [use the selected browser](https://github.com/yt-dlp/yt-dlp#filesystem-options). Safari is also available. It reads the shared Safari cookie store, including other sites. If macOS denies access, Flow tries the public video without signing in. Leave Safari privacy settings and Full Disk Access unchanged.
+
+Some Chrome versions on Mac are incompatible with yt-dlp. If Flow reports this error, check component updates instead of entering your password again. If there is no compatible version, try Safari. If both are unavailable, wait for a downloader fix.
+
+YouTube can reject requests or [restrict an account](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies). Never share cookies files. Turn off the switch and save to stop using your account on future launches. To sign out, use the YouTube website in that same Chrome window.
+
+Open **Settings → Updates → Check components**. If **Update components** appears, wait for downloads to finish, click it and retry the video. Homebrew upgrades apply across your Mac. For yt-dlp installed outside Homebrew, Flow can install a verified copy in its own directory. If a site has temporarily limited requests, wait before retrying.

@@ -2211,7 +2211,7 @@ class FlowApp(App):
         options = self.size_options()
         self.size_options_key = tuple(
             str(options.get(k) or "")
-            for k in ("quality", "audio_only", "audio_format", "preferred_audio", "format_id", "cookie_file")
+            for k in ("quality", "audio_only", "audio_format", "preferred_audio", "format_id", "cookie_file", "youtube_safari", "youtube_chrome_flow")
         )
         self.size_options_key += (tuple(sorted((key, tuple(value)) for key, value in self.audio_selections.items())),)
         options["selected_audio_by_source"] = self.audio_selections.copy()
@@ -2249,8 +2249,8 @@ class FlowApp(App):
                 from .preview import http_info
 
                 return http_info(item["webpage_url"], cancel.is_set)
-            except Exception:
-                return {"bytes": 0, "approximate": True}
+            except Exception as exc:
+                return {"bytes": 0, "approximate": True, "problem": explain(exc, item["webpage_url"])}
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             # A bounded queue also lets a changed source cancel a long playlist promptly.
@@ -2275,7 +2275,14 @@ class FlowApp(App):
         # A queued size result may arrive after the form has been unmounted.
         if marker != self.size_marker or self.size_cancel.is_set() or not self.query("#analysis"):
             return
+        problem = info.pop("problem", None)
         item["_size"] = info
+        if problem and len(self.results) == 1 and self.results[0]["item"] is item:
+            self.analysis_problem = problem
+            self.query_one("#analysis-status", Static).update(Text(self.analysis_problem["title"]))
+        elif self.analysis_problem and len(self.results) == 1 and self.results[0]["item"] is item:
+            self.analysis_problem = None
+            self.query_one("#analysis-status", Static).update("")
         if info.get("bytes") and any(r["item"] is item and r["kind"] == "video" for r in self.results):
             self.size_cache[(item["webpage_url"], self.size_options_key)] = (time.monotonic(), info)
             if len(self.size_cache) > 2000:
@@ -2613,11 +2620,13 @@ class FlowApp(App):
             self.analysis_problem = explain(error, source)
             self.query_one("#analysis-status", Static).update(Text(self.analysis_problem["title"]))
             return
+        help_info = explain(error, source)
+        if help_info["action"] in ("tools", "updates"):
+            self.query_one("#analysis-status", Static).update(Text(help_info["title"] + "\n" + help_info["steps"]))
+            return
         lowered = error.lower()
         if any(x in lowered for x in ("clip was deleted", "video has been removed", "video is unavailable")):
             error = _t("Источник сообщает, что видео удалено или недоступно. Проверьте ссылку на сайте.")
-        elif any(x in lowered for x in ("login required", "sign in to confirm", "private video", "members-only")):
-            error = _t("Для YouTube можно включить вход через Safari в настройках диагностики. Для других сайтов проверьте доступ в браузере.")
         elif any(x in lowered for x in ("invalid_grant", "token has been expired", "invalid credentials")):
             error = _t("Нужно повторно подключить Google Drive. Откройте диагностику в настройках. Загрузка не началась.")
         self.query_one("#analysis-status", Static).update(Text(_t("Не удалось подготовить загрузку: ") + error))

@@ -49,11 +49,22 @@ def explain(message, source=""):
         return result
 
     video = youtube_video_id(source) if source else ""
+    if ("загрузчик не поддерживает данные входа" in text or "downloader cannot use sign-in data" in text
+            or "cannot use a string pattern on a bytes-like object" in text):
+        return info(("Загрузчик не смог использовать вход из Chrome",
+                     "Проверьте yt-dlp в «Настройки → Обновления». Если обновлений нет, в диагностике выберите Safari или отключите вход. Повторять вход в Chrome не нужно."),
+                    ("Chrome sign-in is incompatible",
+                     "Signing in again won’t fix this. Check yt-dlp in Settings → Updates. If current, select a different sign-in method in Diagnostics."), "tools")
+    if "chrome для flow" in text or "chrome window for flow" in text or "chrome profile for flow" in text:
+        return info(("Проверьте вход через Chrome",
+                     "В диагностике нажмите «Войти в YouTube…». Войдите в отдельном окне, закройте его и сохраните настройки. Если вход уже выполнен, повторите позже. YouTube может отклонить запрос даже после входа."),
+                    ("Check Chrome sign-in",
+                     "In Diagnostics click “Sign in to YouTube…”. Sign in in the separate window, close it and save settings. If already signed in, try later. YouTube can still reject a request."), "tools")
     if "нет доступа к cookies safari" in text or "cannot access safari cookies" in text:
         return info(("Не удалось прочитать cookies Safari",
-                     "Проверьте вход на YouTube в обычном окне Safari. Если macOS не разрешает доступ, отключите вход через Safari. Не выдавайте полный доступ к диску ради одной загрузки."),
+                     "macOS не дала загрузчику прочитать данные Safari. Без входа YouTube просит проверку. Если ваш Chrome совместим, в диагностике нажмите «Войти в YouTube…», войдите и сохраните настройки. Не давайте программе полный доступ к диску ради одной загрузки."),
                     ("Safari cookies unavailable",
-                     "Check YouTube sign-in in a regular Safari window. If macOS blocks access, turn off Safari sign-in. Avoid granting full disk access just for one download."), "tools")
+                     "macOS denied access to Safari. YouTube requires sign-in. In Diagnostics click “Sign in to YouTube…” to use a separate Chrome window, sign in and save. Avoid granting full disk access for one download."), "tools")
     if "youtube не принял вход из safari" in text or "youtube did not accept the safari session" in text:
         return info(("YouTube не принял вход из Safari",
                      "В обычном окне Safari откройте YouTube и проверьте, что виден ваш профиль. Если вход уже выполнен, повторите позже. YouTube может отклонять запросы загрузчика даже после входа."),
@@ -63,9 +74,9 @@ def explain(message, source=""):
         if video or "youtube" in text:
             return info(
                 ("YouTube просит пройти проверку",
-                 "Войдите на YouTube в обычном окне Safari. В настройках включите «Вход в YouTube через Safari», сохраните и повторите попытку. Файл cookies выбирать не нужно."),
+                 "Сначала проверьте доступ в браузере. В диагностике можно войти через отдельное окно Chrome или включить Safari. Сохраните настройки. Файл cookies не нужен. YouTube может ограничить аккаунт."),
                 ("YouTube wants to verify you’re human",
-                 "Sign in to YouTube in a regular Safari window. Enable “Use Safari for YouTube sign-in” in settings, save and retry. No cookies file needed."),
+                 "Check access in your browser. In Diagnostics, use a separate Chrome window or enable Safari sign-in, save and retry. No cookies file needed. YouTube may restrict your account."),
                 "tools")
         return info(
             ("Сайт просит подтвердить вход",
@@ -77,8 +88,8 @@ def explain(message, source=""):
              "If prompted again, select your own Netscape cookies file under Diagnostics, save and retry. Never share this file."),
             "tools")
     if any(p in text for p in ("private video", "members-only", "login required", "sign in to confirm", "age-restricted")):
-        return info(("Сайт ограничил доступ к видео", "Проверьте, что ваш аккаунт может открыть видео. Для входа в Flow укажите свой файл cookies в диагностике. Не передавайте его другим людям."),
-                    ("The site restricted this video", "Check that your account can play it. To sign in, select your own cookies file under Diagnostics. Never share it."), "tools")
+        return info(("Сайт ограничил доступ к видео", "Проверьте в браузере, доступно ли видео вашему аккаунту. Для YouTube выберите способ входа в «Настройки → Диагностика». Для других сайтов можно указать свой файл cookies. Никому его не отправляйте."),
+                    ("The site restricted this video", "Check that your account can play it. For YouTube choose a sign-in method in Settings → Diagnostics. For other sites you can select your own cookies file. Never share it."), "tools")
     if any(p in text for p in ("video unavailable", "video is unavailable", "video has been removed", "clip was deleted")):
         return info(("Видео недоступно", "Откройте ссылку в браузере. Проверьте адрес и доступность видео у автора."),
                     ("Video unavailable", "Open the link in your browser. Check the address and whether the creator still offers this video."))
@@ -88,6 +99,13 @@ def explain(message, source=""):
     if temporary_failure(text) or "network is unreachable" in text or "не ответили за" in text:
         return info(("Нет ответа от сервера", "Проверьте подключение и повторите попытку через минуту. Если сайт работает, проверьте доступ к папке назначения."),
                     ("No server response", "Check your connection and retry in a minute. If the site works, check the destination folder."))
+    if any(s in text for s in ("challenge solving failed", "n challenge", "signature extraction failed",
+                               "no supported javascript", "unsupported url", "unable to extract",
+                               "only images are available", "no video formats found", "no such option")):
+        return info(("Загрузчик не смог прочитать страницу",
+                     "Проверьте обновления yt-dlp и Deno. После обновления вернитесь к ссылке и повторите проверку. Если новых версий нет, сайт мог изменить правила доступа."),
+                    ("The downloader couldn’t read the page",
+                     "Check for yt-dlp and Deno updates, then retry this link. If both are current, the site may have changed its access rules."), "updates")
     if "requested format is not available" in text:
         return info(("Нет выбранного формата", "Выберите лучшее качество и автоматический выбор звука, затем обновите сведения."),
                     ("Format unavailable", "Select Best quality and automatic audio, then refresh the details."))

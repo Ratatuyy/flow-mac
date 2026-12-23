@@ -21,6 +21,7 @@ DEFAULTS = {
     "audio_language": "",
     "cookie_file": "",
     "youtube_safari": False,
+    "youtube_chrome_flow": False,
     "subtitles": "",
     "metadata": True,
     "thumbnail": False,
@@ -82,8 +83,11 @@ def save_config(values: dict) -> None:
 
 
 def validate_config(c: dict) -> None:
-    if type(c.get("youtube_safari", False)) is not bool:
-        raise ValueError("youtube_safari: true / false")
+    for key in ("youtube_safari", "youtube_chrome_flow"):
+        if type(c.get(key, False)) is not bool:
+            raise ValueError(f"{key}: true / false")
+    if c.get("youtube_chrome_flow") and c.get("youtube_safari"):
+        raise ValueError(_t("Выберите один браузер для YouTube."))
     volume = c.get("header_volume")
     if not isinstance(volume, str) or (volume and (
         Path(volume).parent != Path("/Volumes") or Path(volume).name in (".", "..")
@@ -117,6 +121,10 @@ def validate_config(c: dict) -> None:
 
 
 def tool(name: str) -> str:
+    if name == "yt-dlp":
+        managed = HOME / "tools" / name
+        if managed.is_file() and not managed.is_symlink() and os.access(managed, os.X_OK):
+            return str(managed)
     p = shutil.which(name)
     if p:
         return p

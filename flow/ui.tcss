@@ -308,3 +308,7 @@ HelpView .help-route { color: $primary; height: auto; margin: 0 0 1 0; }
 .focus-ui #new { align-horizontal: center; }
 .focus-ui #new-form, .focus-ui #primary-actions, .focus-ui #analysis-status { max-width: 94; }
 .focus-ui #primary-actions, .focus-ui #jobs > .datatable--even-row, .focus-ui #jobs > .datatable--odd-row { background: $background; }
+
+VideoUpdater { height: auto; margin-top: 1; }
+VideoUpdater Static { height: auto; color: $text-muted; }
+VideoUpdater Button { width: auto; }

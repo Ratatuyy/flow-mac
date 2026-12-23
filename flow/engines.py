@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import httpx
 from .config import tool
-from .process import monitored, run, terminate, cookie_options
+from .process import monitored, run, terminate, video_request
 from .safety import FlowError, filename, remote, url
 from .storage import stat_file
 from .i18n import translate as _t
@@ -204,16 +204,18 @@ def _download_video(source, stage, options, guard, progress):
             except (ValueError, TypeError):
                 return
 
-    with cookie_options(options.get("cookie_file", ""), source=source) as cookie_args:
-        if "--cookies-from-browser" in cookie_args and "--write-info-json" in args:
-            args.remove("--write-info-json")
+    def fetch(cookie_args):
+        command = args.copy()
         if "--cookies-from-browser" in cookie_args:
+            if "--write-info-json" in command:
+                command.remove("--write-info-json")
             # Omit info_dict (including per-format headers) from subprocess output.
-            args[args.index("--progress-template") + 1] = (
+            command[command.index("--progress-template") + 1] = (
                 "download:FLOW:%(progress.{filename,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta,status})j"
             )
-        args[-2:-2] = cookie_args
-        monitored(args, guard, on_line)
+        command[-2:-2] = cookie_args
+        monitored(command, guard, on_line)
+    video_request(source, options, fetch)
     candidates = [
         p
         for p in stage.iterdir()

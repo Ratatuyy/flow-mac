@@ -15,6 +15,25 @@ class ToolTimeout(FlowError, TimeoutError):
     """Readable to the user and retryable by the background worker."""
 
 
+class BrowserUnavailable(FlowError):
+    """Browser data was inaccessible before the downloader made its request."""
+
+
+def video_request(source, options, request):
+    try:
+        with cookie_options(options.get("cookie_file", ""), source=source) as args:
+            return request(args)
+    except BrowserUnavailable as blocked:
+        # Only fall back when the browser store was inaccessible. Never retry
+        # a YouTube challenge, a format rejection or a failed media transfer.
+        try:
+            return request(["--no-plugin-dirs", "--use-extractors", "youtube.*"])
+        except FlowError as exc:
+            if any(s in str(exc).lower() for s in ("not a bot", "sign in", "login required")):
+                raise blocked from None
+            raise
+
+
 def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
     if cancel is None:
         try:
@@ -145,16 +164,36 @@ def cookie_options(path="", *, source=""):
 
     # Read consent at each launch, including retries of previously queued jobs.
     # A job snapshot can neither opt in nor keep access after revocation.
-    if source.startswith("https://") and youtube_video_id(source) and config().get("youtube_safari") is True:
+    if source.startswith("https://") and youtube_video_id(source):
+        cfg = config()
+    else:
+        cfg = {}
+    if cfg.get("youtube_chrome_flow") is True:
+        from .youtube_profile import profile
+        user = profile()
+        try:
+            yield ["--no-plugin-dirs", "--use-extractors", "youtube.*", "--cookies-from-browser",
+                   "chrome:" + str(user), "--no-write-info-json", "--no-embed-info-json"]
+        except FlowError as exc:
+            text = str(exc).lower()
+            if "cannot use a string pattern on a bytes-like object" in text:
+                raise BrowserUnavailable(_t("Загрузчик не поддерживает данные входа этого Chrome.")) from None
+            if any(key in text for key in ("not a bot", "sign in", "login required", "cookie",
+                                           "keychain", "chrome safe storage", str(user).lower())):
+                raise FlowError(_t("Проверьте вход в YouTube в отдельном окне Chrome для Flow.")) from None
+            raise
+        return
+    if cfg.get("youtube_safari") is True:
         try:
             # Do not combine browser login with --cookies (would export the jar).
             yield ["--no-plugin-dirs", "--use-extractors", "youtube.*", "--cookies-from-browser", "safari",
                    "--no-write-info-json", "--no-embed-info-json"]
         except FlowError as exc:
             text = str(exc).lower()
-            if "cookies.binarycookies" in text or ("safari" in text and "cookie" in text and
-                    any(s in text for s in ("permission denied", "operation not permitted", "could not", "failed"))):
-                raise FlowError(_t("Нет доступа к cookies Safari. Проверьте вход в обычном окне Safari и разрешения macOS.")) from None
+            if ("cookies.binarycookies" in text or ("safari" in text and "cookie" in text)) and any(
+                    s in text for s in ("permission denied", "operation not permitted", "could not find",
+                                        "could not copy", "no such file", "failed to load cookies")):
+                raise BrowserUnavailable(_t("Нет доступа к cookies Safari. Проверьте вход в обычном окне Safari и разрешения macOS.")) from None
             if "not a bot" in text or "sign in to confirm" in text or "login required" in text:
                 raise FlowError(_t("YouTube не принял вход из Safari. Проверьте вход в обычном окне Safari и повторите позже.")) from None
             raise

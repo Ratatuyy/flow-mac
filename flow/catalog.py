@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from .config import tool, config
 from .db import Database
-from .process import json_run, cookie_options
+from .process import json_run, video_request
 from .safety import FlowError, filename, join, url, remote
 from .storage import listing
 from .i18n import translate as _t
@@ -181,15 +181,14 @@ def planned_destinations(items, base, options, *, cancel=None):
 def analyze(source: str, *, cancel=None):
     kind = classify(source)
     if kind == "video":
-        with cookie_options(config().get("cookie_file", ""), source=source) as cookie_args:
-            data = json_run(
+        def fetch(cookie_args):
+            return json_run(
                 [
                     tool("yt-dlp"),
                     "--ignore-config",
                     "--flat-playlist",
                     "--dump-single-json",
                     "--skip-download",
-                    "--no-warnings",
                     "--socket-timeout",
                     "20",
                     "--retries",
@@ -201,6 +200,7 @@ def analyze(source: str, *, cancel=None):
                 timeout=90,
                 cancel=cancel,
             )
+        data = video_request(source, config(), fetch)
         entries = data.get("entries") if "entries" in data else [data]
         items = []
         for i, e in enumerate(entries or [], 1):
@@ -254,7 +254,7 @@ def analyze(source: str, *, cancel=None):
 def video_details(source, *, options=None, cancel=None):
     from .engines import video_format_args
 
-    with cookie_options((config() if options is None else options).get("cookie_file", ""), source=source) as cookie_args:
+    def fetch(cookie_args):
         return json_run(
             [
                 tool("yt-dlp"),
@@ -272,6 +272,7 @@ def video_details(source, *, options=None, cancel=None):
             timeout=120,
             cancel=cancel,
         )
+    return video_request(source, config() if options is None else options, fetch)
 
 
 def size_details(item, options, *, cancel=None):

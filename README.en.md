@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.17.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.18.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 You need macOS, Git and access to the repository. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
 
 ```sh
-git clone --depth 1 --branch v1.17.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.18.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 **Next launch** · Run `~/.local/bin/flow`, or simply `flow` if `~/.local/bin` is in your PATH. To change languages, use the button on the welcome screen or in Settings. The command `~/.local/bin/flow language en` also selects English for the next launch.
@@ -99,7 +99,6 @@ The optional installer flag `--with-tools` adds missing command-line tools inclu
 
 ## Flow in the macOS menu bar
 
-> The installer above installs version 1.17.0 with the compact panel. The full set of views below and automatic recovery are currently available on `main`.
 
 After wake, Flow refreshes the icon once the panel is closed. If the panel exits unexpectedly, the background service usually brings it back within 15 seconds. An icon you hid stays hidden. If the icon is visible but unresponsive, run `flow menubar off`, wait for it to disappear, then run `flow menubar on`. The queue keeps running.
 
@@ -112,13 +111,23 @@ Paste links with ⌘V. Each new link starts on its own line. Select several `.to
 <details>
 <summary>The video plays in Safari but Flow asks for YouTube verification</summary>
 
-1. Open YouTube in a regular Safari window and check that you can see your profile. If the video plays, there’s no CAPTCHA to look for.
-2. In Flow, open **Settings → Diagnostics**, enable **Use Safari for YouTube sign-in**, then click **Save**. Leave the file field empty.
-3. Retry the preview or download. For a failed queue item, click **Resume**.
+Try **Size and details** without signing in. If prompted, open **Settings → Diagnostics**.
 
-Sign-in is off by default. For individual HTTPS YouTube video links, Flow can use [yt-dlp’s built-in Safari support](https://github.com/yt-dlp/yt-dlp#filesystem-options) in place of a manual file. During preview and download yt-dlp reads the shared Safari cookie store, including other sites. Flow does not export it to a file. Turn the option off and save to revoke access for future launches. Pause any running download separately.
+1. Click **Sign in to YouTube…**. If Chrome is missing, **Download Chrome** opens the [official website](https://www.google.com/chrome/). Install it, return to Flow and click again.
+2. Sign in to YouTube in the separate Chrome window for Flow. Close that window and click **Save** in Flow. Your usual Chrome profile stays separate. Keep this window for YouTube only.
+3. Retry **Size and details**. For a failed queue item, click **Resume**.
 
-macOS may block access. Avoid granting Full Disk Access just for a download. YouTube can reject requests or [restrict an account](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies). A manual cookies file contains sign-in data. Never share it.
+Sign-in is off by default. For individual HTTPS YouTube video links, the downloader can [use the selected browser](https://github.com/yt-dlp/yt-dlp#filesystem-options). Safari is also available. It reads the shared Safari cookie store, including other sites. If macOS denies access, Flow tries the public video without signing in. Leave Safari privacy settings and Full Disk Access unchanged.
+
+Some Chrome versions on Mac are incompatible with yt-dlp. If Flow reports this error, check component updates instead of entering your password again. If there is no compatible version, try Safari. If both are unavailable, wait for a downloader fix.
+
+YouTube can reject requests or [restrict an account](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies). Never share cookies files. Turn off the switch and save to stop using your account on future launches. To sign out, use the YouTube website in that same Chrome window.
+</details>
+
+<details>
+<summary>Previously available video formats have disappeared</summary>
+
+Open **Settings → Updates → Check components**. If **Update components** appears, wait for downloads to finish, click it and retry the video. Homebrew upgrades apply across your Mac. For yt-dlp installed outside Homebrew, Flow can install a verified copy in its own directory. If a site has temporarily limited requests, wait before retrying.
 </details>
 
 Select a queue item to manage it or view details. Completed transfers are in History. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.

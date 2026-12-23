@@ -350,3 +350,29 @@ def test_trial_does_not_inherit_cloud_connections(monkeypatch, tmp_path):
     assert root.stat().st_mode & 0o077 == 0
     assert Path(first["RCLONE_CONFIG"]) == root / "rclone.conf"
     assert "RCLONE_CONFIG_EXISTING_TYPE" not in first and not list(root.iterdir())
+
+
+async def test_first_run_shows_upgradable_tools_without_install_or_browser(monkeypatch):
+    from flow import updates, video_tools
+    with Database().connect() as conn:
+        conn.execute("DELETE FROM settings")
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(FlowApp, "start_worker", lambda self: None)
+    monkeypatch.setattr(setup_view, "mounted_volumes", lambda: [])
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    monkeypatch.setattr(updates, "installed", lambda: True)
+    monkeypatch.setattr(updates, "should_check", lambda: False)
+    item = video_tools.Program("yt-dlp", "2026.01.01", "2026.02.01", False)
+    calls = []
+    monkeypatch.setattr(video_tools, "inspect", lambda refresh: calls.append(refresh) or [item])
+    monkeypatch.setattr(video_tools, "upgrade", lambda *a: pytest.fail("unexpected install"))
+    app = FlowApp()
+    async with app.run_test(size=(90, 32)) as pilot:
+        wizard = await ready_setup(app, pilot)
+        async with asyncio.timeout(4):
+            while not wizard.query_one("#setup-video-upgrade").display:
+                await pilot.pause(.05)
+        assert calls == [False]
+        assert "2026.02.01" in str(wizard.query_one("#setup-video-versions", Static).render())
+        assert not config()["youtube_safari"] and not config()["youtube_chrome_flow"]
+        assert await pilot.click("#setup-next")

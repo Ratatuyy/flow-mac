@@ -1145,7 +1145,10 @@ private struct ProblemNote: View {
                         Text(steps).fixedSize(horizontal: false, vertical: true)
                         ScrollView { Text(steps).fixedSize(horizontal: false, vertical: true) }.frame(height: 112)
                     }.frame(maxHeight: 112).textSelection(.enabled)
-                    if info["action"] == "tools" {
+                    if info["action"] == "updates" {
+                        Button(en ? "Check components…" : "Проверить компоненты…", action: diagnostics)
+                            .buttonStyle(Press()).foregroundStyle(tint)
+                    } else if info["action"] == "tools" {
                         Button(info["youtubeID"] == nil ? (en ? "Open Diagnostics…" : "Открыть диагностику…")
                                : (en ? "YouTube sign-in settings…" : "Настроить вход в YouTube…"), action: diagnostics)
                             .buttonStyle(Press()).foregroundStyle(tint)
@@ -1362,10 +1365,8 @@ private struct FormBody: View {
                     reveal(page.field("viewing-options")?.id)
                 }.onChange(of: expanded) { [before = expanded] ids in
                     reveal(ids.subtracting(before).first)
-                }.onChange(of: page.loading) { [loading = page.loading] next in
-                    if loading == "analysis", next != "analysis", let f = page.field("selection"), hub.checked(f) {
-                        reveal(f.id)
-                    }
+                }.onChange(of: page.field("selection")?.on) { shown in
+                    if shown == true { reveal(page.field("selection")?.id) }
                 }.onDisappear { scrollTarget.stop() }
             }.frame(maxHeight: pinList ? documentHeight : nil)
             AnyView(bottomBar).fixedSize(horizontal: false, vertical: true).measured(for: page, part: ".foot")
@@ -1394,15 +1395,16 @@ private struct FormBody: View {
     private var bottomBar: some View {
         let footer = self.footer
         return VStack(spacing: 0) {
-            if let state = page.loading, ["folder", "audio", "info"].contains(state) {
+            if let state = page.loading, ["folder", "audio", "info", "size"].contains(state) {
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.small)
-                    Text(state == "audio" ? tr("Получаем аудиодорожки…", "Loading tracks…") :
+                    Text(state == "size" ? tr("Уточняем размер…", "Checking size…") :
+                         state == "audio" ? tr("Получаем аудиодорожки…", "Loading tracks…") :
                          state == "folder" ? tr("Открываем папку…", "Opening folder…") : tr("Получаем сведения…", "Loading…"))
                 }.font(.system(size: 12)).foregroundStyle(secondaryInk).padding(.vertical, 5)
             } else if let problem = page.problem {
                 HStack(alignment: .top, spacing: 8) {
-                    ProblemNote(info: problem, en: model.data.en, tint: tint) { hub.show("settings", section: "tools") }
+                    ProblemNote(info: problem, en: model.data.en, tint: tint) { hub.show("settings", section: problem["action"] == "updates" ? "updates" : "tools") }
                         .id(problem["steps"])
                     Button { hub.send("dismiss-error") } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(secondaryInk).frame(width: 23, height: 26)
@@ -1419,7 +1421,7 @@ private struct FormBody: View {
                 librarySummary(facts).help(status.label)
             }
             if let info = page.field("analysis-status")?.facts, info["steps"] != nil {
-                ProblemNote(info: info, en: model.data.en, tint: tint) { hub.show("settings", section: "tools") }
+                ProblemNote(info: info, en: model.data.en, tint: tint) { hub.show("settings", section: info["action"] == "updates" ? "updates" : "tools") }
                     .id(info["title"])
             } else if let status = page.field("analysis-status") {
                 HStack(spacing: 6) {
@@ -1921,7 +1923,7 @@ private struct FormBody: View {
                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
             }.buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
             if let info = reading?.problem {
-                ProblemNote(info: info, en: model.data.en, tint: tint) { hub.show("settings", section: "tools") }
+                ProblemNote(info: info, en: model.data.en, tint: tint) { hub.show("settings", section: info["action"] == "updates" ? "updates" : "tools") }
             }
             if active {
                 queuePlot(field, row).transition(reduced ? .identity : .flowReveal)

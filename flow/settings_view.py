@@ -9,7 +9,9 @@ from textual.widgets import Button, Input, Select, Static, Switch
 
 from .appearance import LAYOUTS, PALETTES
 from .config import GIB, config
-from .update_view import UpdatePanel
+from . import youtube_profile
+from .safety import FlowError
+from .update_view import UpdatePanel, VideoUpdater
 from .i18n import translate as _t, SWITCH
 
 
@@ -53,6 +55,7 @@ GROUPS = {
         ("check_updates", _t("Искать обновления при запуске раз в день")),
     )),
     "tools": (_t("Диагностика"), _t("Проверка программ, доступ к источникам и служебные действия."), (
+        ("youtube_chrome_flow", _t("YouTube через отдельный Chrome для Flow")),
         ("youtube_safari", _t("Вход в YouTube через Safari")),
         ("cookie_file", _t("Путь к файлу cookies")),
     )),
@@ -125,6 +128,10 @@ class Preferences(Vertical):
                                     yield Input(value, placeholder=HINTS.get(key, ""), id="setting-" + key)
                             if key == "destination":
                                 yield Button(_t("Выбрать папку…"), id="storage-browse", classes="text-action")
+                            if key == "youtube_chrome_flow":
+                                yield Button(_t("Войти в YouTube…") if youtube_profile.chrome() else _t("Скачать Chrome ↗"),
+                                             id="youtube-login", classes="text-action")
+                                yield Static(_t("Вход нужен только по запросу YouTube. Откройте отдельное окно, войдите, закройте его и сохраните настройку. Flow использует cookies только этого профиля. Не открывайте в нём другие сайты. YouTube может ограничить аккаунт."), classes="muted", id="youtube-chrome-note")
                             if key == "youtube_safari":
                                 yield Static(_t("Войдите на YouTube в обычном окне Safari. Для роликов YouTube загрузчик прочитает общее хранилище cookies Safari, включая другие сайты. Файл выбирать не нужно. YouTube может ограничить аккаунт."), classes="muted", id="youtube-safari-note")
                         if section == "folders":
@@ -136,6 +143,7 @@ class Preferences(Vertical):
                             yield Button(_t("Проверить уведомления"), id="notify-test")
                         if section == "updates":
                             yield UpdatePanel()
+                            yield VideoUpdater()
                         if section == "tools":
                             with Horizontal(classes="buttons"):
                                 yield Button(_t("Диагностика"), id="doctor")
@@ -205,12 +213,31 @@ class Preferences(Vertical):
         self.query_one("#prefs-state", Static).update(_t("Есть изменения") if changed else _t("Сохранено"))
         self.query_one("#prefs-undo").disabled = not changed
 
+    @on(Button.Pressed, "#youtube-login")
+    def open_login(self, event):
+        event.stop()
+        try:
+            installed = youtube_profile.chrome() is not None
+            youtube_profile.open_signin()
+            if installed:
+                self.query_one("#setting-youtube_chrome_flow", Switch).value = True
+                self.error(_t("После входа вернитесь в Flow и нажмите «Сохранить»."))
+            else:
+                self.error(_t("Установите Chrome и нажмите здесь ещё раз."))
+            event.button.label = _t("Войти в YouTube…")
+        except (OSError, FlowError):
+            self.error(_t("Не удалось открыть отдельный профиль Chrome для Flow."))
+
     @on(Switch.Changed)
     @on(Input.Changed)
     @on(Select.Changed)
     def setting_changed(self, event):
         if not self.ready or not event.control.id or not self.is_mounted:
             return
+        browsers = {"setting-youtube_chrome_flow": "setting-youtube_safari",
+                    "setting-youtube_safari": "setting-youtube_chrome_flow"}
+        if event.control.id in browsers and event.control.value:
+            self.query_one("#" + browsers[event.control.id], Switch).value = False
         if event.control.id == "prefs-layout" and self.layout_name in LAYOUTS:
             self.apply_preview()
         elif event.control.id.startswith("setting-"):

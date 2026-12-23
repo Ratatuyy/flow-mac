@@ -19,6 +19,7 @@ from .appearance import DOWNLOAD_ICON, PALETTES, wordmark
 from .components import BREW_RELEASE, IINA_SITE, PACKAGES, brew_page, check_tools, install_tools
 from .config import config, save_config, tool
 from .db import Database
+from .update_view import VideoUpdater
 from .dialogs import choose_folder
 from .safety import FlowError, remote, volume_identity
 from .i18n import translate as _t, SWITCH, OTHER_LANGUAGE, set_language
@@ -139,6 +140,7 @@ class QuickSetup(ModalScreen):
                         yield Button(_t("Установить"), id="setup-install", variant="primary",
                                      tooltip=_t("Скачать и установить отмеченные программы через Homebrew"))
                         yield Button(_t("Открыть Homebrew ↗"), id="setup-brew", variant="primary")
+                    yield VideoUpdater("setup-video")
                     with Vertical(id="setup-help"):
                         with Collapsible(title=_t("Зачем нужен Homebrew и что проверяет Flow?"), id="setup-brew-help"):
                             yield Static(_t("Homebrew помогает установить недостающие программы. Галочка "
@@ -392,6 +394,7 @@ class QuickSetup(ModalScreen):
             needed.display = not ok and not brew
             needed.update(Text(" ·  ") + label)
         self.tools = tools
+        self.query_one(VideoUpdater).begin()
         self.selection_changed()
         note = self.query_one("#setup-tools-note", Static)
         note.display = bool(missing and not brew)

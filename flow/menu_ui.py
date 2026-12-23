@@ -652,6 +652,8 @@ class Workspace(FlowApp):
                 return "analysis"
             if "load_audio_tracks" in workers:
                 return "audio"
+            if self.results and "load_sizes" in workers:
+                return "size"
             if "native_cloud_source" in workers:
                 return "info"
         return ""
@@ -758,8 +760,8 @@ class Workspace(FlowApp):
             if page != "new":
                 self.workers.cancel_group(self, "audio-tracks")
             self.query_one("#tabs", TabbedContent).active = page
-            if page == "settings" and request.get("id") == "tools":
-                self.query_one(Preferences).go("tools")
+            if page == "settings" and request.get("id") in ("tools", "updates"):
+                self.query_one(Preferences).go(request["id"])
             self.banner = ""
             return True
         uid = request.get("id")
