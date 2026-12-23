@@ -822,7 +822,7 @@ async def test_menu_draft_limits_and_youtube_advice(app, tmp_path, monkeypatch):
     monkeypatch.setattr("flow.ui.analyze", denied)
     async with app.run_test(size=(140, 45)) as pilot:
         await pilot.pause()
-        link = "https://example.invalid/video"
+        link = "https://youtu.be/example_123?si=private"
         await act(app, pilot, "sources", "edit", link)
         for too_much in ("я" * 17000, "\n".join([link] * 101)):
             view = await act(app, pilot, "sources", "edit", too_much)
@@ -833,6 +833,7 @@ async def test_menu_draft_limits_and_youtube_advice(app, tmp_path, monkeypatch):
                 await pilot.pause(.04)
         facts = find(app.view(), "analysis-status")["facts"]
         assert facts["action"] == "tools" and "YouTube" in facts["title"]
+        assert facts["youtubeID"] == "example_123" and "private" not in str(facts)
         assert "cookies" in facts["steps"] and "secret" not in str(facts)
         assert attempts == [link]
         assert app.apply(dict(op="tab", value="settings", id="tools"))
@@ -889,9 +890,44 @@ def test_menu_source_advice_redacts_secrets_and_classifies_retries(monkeypatch):
 
 async def test_menu_failed_job_has_recovery_advice(app, tmp_path):
     db = Database()
-    job = db.add("video", "https://example.invalid/source", "Sample", str(tmp_path), {})
+    job = db.add("video", "https://www.youtube.com/watch?v=example_123&list=private", "Sample", str(tmp_path), {})
     db.update(job, state="error", error="[youtube] Sign in to confirm you're not a bot")
     async with app.run_test(size=(140, 45)) as pilot:
         await tab(app, pilot, "queue")
         app.refresh_queue()
-        assert find(app.view(), "jobs")["transfers"][0]["problem"]["action"] == "tools"
+        problem = find(app.view(), "jobs")["transfers"][0]["problem"]
+        assert problem["action"] == "tools" and problem["youtubeID"] == "example_123"
+        assert "private" not in str(problem)
+
+
+def test_menu_verification_link_ignores_error_urls_and_foreign_hosts():
+    from flow.source_issues import explain
+
+    failure = "[youtube] Sign in to confirm you’re not a bot https://youtu.be/untrusted01"
+    for url in ("https://youtu.be.invalid/example_123", "https://youtube.com@evil.invalid/watch?v=example_123",
+                "https://[bad", "https://youtu.be/invalid", "https://youtube.com/watch?v=example%26bad", ""):
+        assert "youtubeID" not in explain(failure, url)
+    source = "https://m.youtube.com/shorts/example_123?si=private"
+    assert explain(failure, source)["youtubeID"] == "example_123"
+    assert "youtubeID" not in explain("Connection reset", source)
+
+
+async def test_menu_verification_link_matches_failed_source_in_batch(app, monkeypatch):
+    from flow.safety import FlowError
+
+    def analyze(url, **kwargs):
+        if url.endswith("example_123"):
+            raise FlowError("[youtube] Sign in to confirm you’re not a bot")
+        return {"kind": "video", "items": [{"webpage_url": url, "title": "First"}]}
+
+    monkeypatch.setattr("flow.ui.analyze", analyze)
+    monkeypatch.setattr("flow.ui.compare_or_wait", lambda *a, **kw: [])
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        await act(app, pilot, "sources", "edit", "https://youtu.be/first_12345\nhttps://youtu.be/example_123")
+        await act(app, pilot, "analyze")
+        async with asyncio.timeout(5):
+            while app.preparing:
+                await pilot.pause(.04)
+        assert find(app.view(), "analysis-status")["facts"]["youtubeID"] == "example_123"
+        assert not Database().jobs()

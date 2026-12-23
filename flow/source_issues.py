@@ -1,4 +1,7 @@
 """Short, localised recovery advice for the menu. Do not persist source responses."""
+import re
+from urllib.parse import parse_qs, urlsplit
+
 from . import i18n
 from .safety import redacted
 
@@ -11,21 +14,57 @@ def temporary_failure(message):
                                    "connection aborted", "http error 502", "http error 503", "http error 504"))
 
 
-def explain(message):
+def youtube_video_id(source):
+    """Only relay the video ID from the failed input, never a URL from stderr."""
+    try:
+        url = urlsplit(source)
+    except ValueError:
+        return ""
+    if url.scheme not in ("https", "http"):
+        return ""
+    host = url.netloc.lower()
+    if host == "youtu.be":
+        video = url.path.removeprefix("/")
+    elif host in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"):
+        if url.path == "/watch":
+            video = parse_qs(url.query).get("v", [""])[0]
+        elif url.path.startswith(("/shorts/", "/live/", "/embed/")):
+            video = url.path.split("/", 2)[2]
+        else:
+            return ""
+    else:
+        return ""
+    return video if re.fullmatch(r"[a-zA-Z0-9_-]{11}", video) else ""
+
+
+def explain(message, source=""):
     raw = redacted(str(message)).strip()
     text = raw.lower()
 
     def info(ru, en, action=""):
         title, steps = en if i18n.LANGUAGE == "en" else ru
-        return dict(title=title, steps=steps, action=action)
+        result = dict(title=title, steps=steps, action=action)
+        if action == "tools" and video:
+            result["youtubeID"] = video
+        return result
 
+    video = youtube_video_id(source) if source else ""
     if "not a bot" in text or "не робот" in text:
+        if video or "youtube" in text:
+            return info(
+                ("YouTube просит пройти проверку",
+                 "Если YouTube попросит войти или пройти проверку, сделайте это и повторите попытку в Flow. Если ролик играет, искать капчу не нужно.\n"
+                 "Flow не видит ваш вход в браузере. Файл cookies хранит данные входа. Никому его не отправляйте."),
+                ("YouTube wants to verify you’re human",
+                 "Open the video. If YouTube asks you to sign in or complete a check, do so, then retry in Flow.\n"
+                 "If it plays, there’s no CAPTCHA to find. Flow doesn’t share your browser session. A cookies file contains sign-in data. Never share it."),
+                "tools")
         return info(
-            ("YouTube просит подтвердить вход" if "youtube" in text else "Сайт просит подтвердить вход",
+            ("Сайт просит подтвердить вход",
              "Откройте ролик в браузере и пройдите проверку. Flow работает отдельно от браузера. "
              "Если запрос повторяется, в диагностике укажите свой файл cookies в формате Netscape, сохраните настройки и повторите попытку. "
              "Не передавайте этот файл другим людям."),
-            ("YouTube needs verification" if "youtube" in text else "The site needs verification",
+            ("The site needs verification",
              "Open the video in your browser and complete the check. Flow uses a separate session. "
              "If prompted again, select your own Netscape cookies file under Diagnostics, save and retry. Never share this file."),
             "tools")

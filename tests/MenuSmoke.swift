@@ -263,6 +263,17 @@ import SwiftUI
         precondition(wrapped.height(for: 231) > wrapped.height(for: 300))
         precondition(wrapped.height(for: 231) <= 72)
         precondition(!SourceDraft.accepts(String(repeating: "link\n", count: 101)))
+        precondition(YouTubeVideo.url("example_123")?.host == "www.youtube.com")
+        precondition(YouTubeVideo.url("example&123") == nil)
+        // Resize the document first, as AppKit does before the binding updates.
+        let clip = SourceClipView(frame: NSRect(x: 0, y: 0, width: 230, height: 18))
+        clip.documentView = editor
+        for count in [2, 4, 7, 3, 1] {
+            editor.frame.size.height = CGFloat(16 * count)
+            let proposed = clip.bounds.offsetBy(dx: 0, dy: 14)
+            let offset = clip.constrainBoundsRect(proposed).minY
+            precondition(count > 4 ? offset > 0 : offset == 0, "Unexpected scroll before field resize")
+        }
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
             precondition(app.panel.contentView is NSGlassEffectView)

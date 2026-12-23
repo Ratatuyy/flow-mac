@@ -109,7 +109,7 @@ To start, click **Add**, choose the source, check the folder and start the trans
 
 Paste links with ⌘V. Each new link starts on its own line. Select several `.torrent` files in Finder or drag them into the panel. The × removes a file from the draft and leaves it on disk. For multiple sources, **Size and details** lets you inspect one or all of them. A draft can contain up to 100 lines and 32 KB of text.
 
-If YouTube asks for verification, expand the error message. Check that you can play the video in your browser. Flow uses a separate session. If the site still needs sign-in, you can select your own local Netscape cookies file under **Settings → Diagnostics** and save your settings. This file grants access to your account. Never share it or attach it to a report.
+If YouTube asks for verification, click **Open video** below the message. Complete any check YouTube shows in your default browser, then retry in Flow. Flow uses a separate session, so signing in through your browser may not be enough. You can select your own Netscape cookies file for the site under **Settings → Diagnostics** and save your settings. This file contains sign-in data. Never share it or attach it to a report.
 
 Select a queue item to manage it or view details. Completed transfers are in History. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.
 

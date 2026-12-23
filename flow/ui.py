@@ -1483,7 +1483,7 @@ class FlowApp(App):
                             table.menu_progress[j["id"]] = dict(id=j["id"], state=j["state"],
                                                                fraction=fraction, at=j["progress_at"] or 0)
                             if j["state"] == "error" and j["error"]:
-                                table.menu_progress[j["id"]]["problem"] = explain(j["error"])
+                                table.menu_progress[j["id"]]["problem"] = explain(j["error"], j["source"])
                         percent = int(fraction * 100)
                         percent_text = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
                         filled = min(5, max(0, round(fraction * 5)))
@@ -2467,6 +2467,7 @@ class FlowApp(App):
 
     @work(thread=True, exclusive=True, group="analysis")
     def _analyze_sources(self, marker, raw, raw_dest, options, autostart, cancel):
+        source = ""
         try:
             sources = [s.strip() for s in raw.splitlines() if s.strip()]
             dest = destination(raw_dest)
@@ -2519,7 +2520,7 @@ class FlowApp(App):
             self.app.call_from_thread(self.analysis_complete, marker, results, autostart and not review, autostart)
         except Exception as e:
             if not cancel.is_set():
-                self.app.call_from_thread(self.analysis_failed, marker, str(e))
+                self.app.call_from_thread(self.analysis_failed, marker, str(e), source)
 
     def analysis_complete(self, marker, results, autostart, requested_start=False):
         if marker != self.analysis_marker:
@@ -2596,7 +2597,7 @@ class FlowApp(App):
             selected,
         )
 
-    def analysis_failed(self, marker, error):
+    def analysis_failed(self, marker, error, source=""):
         if marker != self.analysis_marker:
             return
         self.finish_preparation()
@@ -2609,7 +2610,7 @@ class FlowApp(App):
 
         error = redacted(error)
         if self.companion:
-            self.analysis_problem = explain(error)
+            self.analysis_problem = explain(error, source)
             self.query_one("#analysis-status", Static).update(Text(self.analysis_problem["title"]))
             return
         lowered = error.lower()

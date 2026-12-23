@@ -518,6 +518,20 @@ struct SourceDraft {
     }
 }
 
+// AppKit tries to reveal the caret in the old one-line viewport before
+// SwiftUI receives the new height. Keep short drafts anchored during that edit.
+final class SourceClipView: NSClipView {
+    private static let expandedHeight = SourceDraft("a\nb\nc\nd", kind: 0).height
+
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposedBounds)
+        if let documentView, documentView.frame.height <= Self.expandedHeight {
+            rect.origin.y = 0
+        }
+        return rect
+    }
+}
+
 private struct SourceEditor: NSViewRepresentable {
     @Binding var text: String
     let prompt: String
@@ -530,6 +544,7 @@ private struct SourceEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
+        scroll.contentView = SourceClipView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = false
         let editor = SourceTextView(frame: NSRect(x: 0, y: 0, width: 246, height: 18))
@@ -1084,12 +1099,21 @@ private struct RowHighlight: ViewModifier {
     }
 }
 
+struct YouTubeVideo {
+    static func url(_ id: String?) -> URL? {
+        guard let id, id.utf8.count == 11,
+              id.range(of: "^[a-zA-Z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
+        return URL(string: "https://www.youtube.com/watch?v=" + id)
+    }
+}
+
 private struct ProblemNote: View {
     let info: [String: String]
     let en: Bool
     let tint: Color
     let diagnostics: () -> Void
     @State private var expanded = false
+    @State private var browser = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -1103,6 +1127,18 @@ private struct ProblemNote: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }.contentShape(Rectangle()).padding(.vertical, 6)
             }.buttonStyle(Press()).help(en ? "Show or hide advice" : "Как исправить")
+            if let url = YouTubeVideo.url(info["youtubeID"]) {
+                Button { NSWorkspace.shared.open(url) } label: {
+                    HStack(spacing: 4) {
+                        Text(browser.isEmpty ? (en ? "Open video" : "Открыть ролик")
+                             : (en ? "Open video in " : "Открыть ролик в ") + browser).lineLimit(1)
+                        Image(systemName: "arrow.up.right").font(.system(size: 10))
+                    }.padding(.bottom, 6)
+                }.buttonStyle(Press()).foregroundStyle(tint)
+                    .onAppear {
+                        browser = NSWorkspace.shared.urlForApplication(toOpen: url)?.deletingPathExtension().lastPathComponent ?? ""
+                    }
+            }
             FlowFold(value: expanded ? info["steps"] : nil) { steps in
                 VStack(alignment: .leading, spacing: 7) {
                     ViewThatFits(in: .vertical) {
@@ -1110,7 +1146,8 @@ private struct ProblemNote: View {
                         ScrollView { Text(steps).fixedSize(horizontal: false, vertical: true) }.frame(height: 112)
                     }.frame(maxHeight: 112).textSelection(.enabled)
                     if info["action"] == "tools" {
-                        Button(en ? "Open Diagnostics…" : "Открыть диагностику…", action: diagnostics)
+                        Button(info["youtubeID"] == nil ? (en ? "Open Diagnostics…" : "Открыть диагностику…")
+                               : (en ? "Cookies settings…" : "Настройки cookies…"), action: diagnostics)
                             .buttonStyle(Press()).foregroundStyle(tint)
                     }
                 }.padding(.bottom, 5)
@@ -1488,10 +1525,11 @@ private struct FormBody: View {
         let valid: (String) -> Bool = { SourceDraft.accepts(SourceDraft.combined($0, draft.files)) }
         let reject = { hub.send("draft-limit") }
         return VStack(spacing: 7) {
-            HStack(spacing: 6) {
-                ZStack(alignment: .leading) {
+            HStack(alignment: .top, spacing: 6) {
+                ZStack(alignment: .topLeading) {
                     if draft.text.isEmpty {
                         Text(prompt).lineLimit(1).font(.system(size: 12.5))
+                            .frame(height: 18)
                             .foregroundStyle(Color.primary.opacity(scheme == .dark ? 0.48 : 0.54))
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
@@ -1511,11 +1549,11 @@ private struct FormBody: View {
                     let next = draft.text + SourceDraft.paste(raw, into: draft.text, range: end)
                     if valid(next) { text.wrappedValue = next } else { reject() }
                 } label: {
-                    Image(systemName: "doc.on.clipboard").frame(width: 22, height: 20).contentShape(Rectangle())
+                    Image(systemName: "doc.on.clipboard").frame(width: 22, height: 18).contentShape(Rectangle())
                 }.buttonStyle(Press()).help(tr("Вставить", "Paste"))
-            }.padding(.horizontal, 12).padding(.vertical, 7).frame(minHeight: WorkspaceControls.height)
+            }.padding(.horizontal, 12).padding(.vertical, (WorkspaceControls.height - 18) / 2)
                 .background(WorkspaceControls.fill, in: RoundedRectangle(cornerRadius: WorkspaceControls.height / 2, style: .circular))
-                .animation(reduced ? nil : .easeInOut(duration: 0.2), value: height)
+                .transaction { $0.animation = nil }
             ForEach(Array(draft.files.enumerated()), id: \.offset) { index, path in
                 SourceFileRow(path: path, removeLabel: tr("Убрать из списка", "Remove from list")) {
                     var files = draft.files
@@ -1649,8 +1687,8 @@ private struct FormBody: View {
                     .buttonStyle(Press()).foregroundStyle(tint)
             }
             control(f)
-            Text(tr("Только свой файл в формате Netscape. Он даёт доступ к аккаунту. Не передавайте его другим людям.",
-                    "Use only your own Netscape file. It grants access to your account. Never share it."))
+            Text(tr("Flow не входит в браузер. Если сайт требует входа, здесь можно выбрать заранее сохранённый файл cookies этого сайта в формате Netscape. Нажмите «Сохранить». Файл даёт доступ к аккаунту. Никому его не отправляйте.",
+                    "Flow runs separately from your browser. If sign-in is required, choose an exported Netscape cookies file for this site and click Save. It grants account access. Never share it."))
                 .font(.system(size: 11.5)).foregroundStyle(secondaryInk).fixedSize(horizontal: false, vertical: true)
         } else if f.key == "source-kind" {
             FlowSegments(labels: [tr("Ссылка", "Link"), tr("Торрент", "Torrent"), tr("Файл", "File"), tr("Диск", "Drive")],
