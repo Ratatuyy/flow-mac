@@ -142,6 +142,15 @@ import SwiftUI
     let moved = [GraphPoint(age: 5, value: 6, at: 16), GraphPoint(age: 4, value: 4, at: 17),
                  GraphPoint(age: 3, value: 12, at: 18)]
     let curve = GraphFrame(line: old, top: 8)
+    let short = GraphFrame(line: [.init(age: 60, value: 4, at: 1), .init(age: 0, value: 8, at: 2)], top: 8)
+    let longer = GraphFrame(line: [short.line[0], .init(age: 30, value: 8, at: 2),
+                                   .init(age: 0, value: 3, at: 3)], top: 8)
+    let origin = GraphFrame(line: GraphPoint.origins(from: short.line, to: longer.line), top: 8)
+    for step in 0...60 {
+        let frame = longer.moving(from: origin, fraction: Double(step) / 60)
+        precondition(frame.reading(45, allowedGap: frame.queueGap) != nil)
+        precondition(frame.line.last!.age == 0 && abs(frame.line[1].age - Double(step)/2) < 0.001)
+    }
     let middle = curve.reading(4)!
     precondition(abs(middle.value - 6) < 0.001 && middle.age == 4 && middle.at == 16)
     precondition(curve.reading(4.3)!.age == 4.3 && curve.reading(4.3)!.value > 6)
@@ -467,6 +476,37 @@ import SwiftUI
         totals()
         try? await Task.sleep(nanoseconds: 550_000_000)
         precondition(panel.frame.height == folded && panel.frame.maxY == top)
+        // Pausing a waiting job and starting it immediately are both valid.
+        // Verify the actual viewport, since the outer panel stays 334 pt even
+        // when an oversized footer pushes the entire workspace off both edges.
+        for resume in ["Продолжить", "Запустить сейчас"] {
+            let raw = """
+            {"seq":1,"page":"queue","modal":"","screen":"Wide","revision":"1",
+             "choices":"1","notice":"","warning":false,"fields":[
+              {"id":"notice","key":"queue-warning","kind":"text","depth":0,"disabled":false,
+               "text":"Очередь ждёт задания «Путешествие к северным островам». Нажмите «Продолжить» после исправления."},
+              {"id":"1","key":"jobs","kind":"table","depth":0,"disabled":false,"index":0,
+               "transfers":[{"id":"demo","state":"error","at":100,"problem":{"title":"Не удалось прочитать cookies Safari","recovery":"privacy"}}],
+               "rows":[["Путешествие к северным островам и ледникам Арктики · 4K.mp4","Ошибка","0%","Размер не сообщён","—","—","—"]]},
+              {"id":"bytes","key":"order","kind":"fold","depth":0,"disabled":false,"on":false,"text":"Порядок очереди и сон Mac"},
+              {"id":"2","key":"queue-totals","kind":"total","depth":0,"disabled":false,
+               "summary":{"ready":0,"count":1,"target":"Mac","amount":"0 Б / —","rate":"—","elapsed":"—","scope":"","eta":"—"}},
+              {"id":"3","key":"details","kind":"button","text":"Подробности","depth":0,"disabled":false},
+              {"id":"4","key":"pause","kind":"button","text":"Пауза","depth":0,"disabled":false},
+              {"id":"5","key":"remove","kind":"button","text":"Удалить","depth":0,"disabled":false},
+              {"id":"6","key":"queue-later","kind":"button","text":"В очередь","depth":0,"disabled":false},
+              {"id":"7","key":"resume","kind":"button","text":"\(resume)","depth":0,"disabled":false}]}
+            """
+            model.hub.route = "queue"
+            model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+            try? await Task.sleep(nanoseconds: 580_000_000)
+            let list = anchor(host.view)!.enclosingScrollView!
+            let rect = list.convert(list.bounds, to: host.view)
+            capture(host, resume == "Продолжить" ? "queue-error" : "queue-start")
+            precondition(rect.minX >= 16 && rect.maxX <= host.view.bounds.width - 2, "Queue extends past its insets: \(rect)")
+        }
+        model.hub.page = closedQueue!
+        try? await Task.sleep(nanoseconds: 520_000_000)
         model.hub.back()
         await verifyTransition(growing: folded < monitorHeight)
 

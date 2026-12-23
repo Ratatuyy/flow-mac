@@ -342,7 +342,7 @@ def test_menu_partial_sizes_and_current_stage_eta(monkeypatch):
     assert info["scope"] == "Encoding" and info["eta"] == "≈ 1 h 5 min"
 
 
-async def test_queue_plot_is_lazy_and_bound_to_selected_job(app, tmp_path, monkeypatch):
+async def test_queue_plot_follows_active_job_until_manual_selection(app, tmp_path, monkeypatch):
     db = Database()
     one, two = [db.add("http", "https://example.invalid/" + name, name, str(tmp_path), {})
                 for name in ("one", "two")]
@@ -359,13 +359,14 @@ async def test_queue_plot_is_lazy_and_bound_to_selected_job(app, tmp_path, monke
     monkeypatch.setattr("flow.menu_ui.queue_chart", read)
     async with app.run_test(size=(140, 45)) as pilot:
         view = await tab(app, pilot, "queue")
-        assert not reads and "samples" not in find(view, "jobs")
+        table = find(view, "jobs")
+        assert reads[-1] == (one, None) and table["automatic"] and table["period"] == 60
         assert find(view, "jobs")["transfers"][0]["id"] == one
         for period, peak in [(60, 100), (600, 200), (3600, 300), (0, 800)]:
             view = await act(app, pilot, "jobs", "queue-plot", period)
             table = find(view, "jobs")
             assert reads[-1] == (one, period)
-            assert table["period"] == period
+            assert table["period"] == period and not table["automatic"]
             assert table["span"] == pytest.approx(3795)
             assert max(s["value"] for s in table["samples"]) == peak
             assert table["style"] == "downloading"
@@ -380,7 +381,30 @@ async def test_queue_plot_is_lazy_and_bound_to_selected_job(app, tmp_path, monke
         assert find(view, "jobs")["samples"] == []
         view = await act(app, pilot, "jobs", "queue-plot", -1)
         assert "period" not in find(view, "jobs")
+        folded_reads = len(reads)
+        assert "samples" not in find(app.view(), "jobs") and len(reads) == folded_reads
         assert db.get(two)["state"] == "queued"
+        view = await act(app, pilot, "jobs", "queue-plot", -2)
+        assert find(view, "jobs")["automatic"] and find(view, "jobs")["period"] == 0
+
+
+def test_queue_auto_minute_uses_measured_phase_time(tmp_path):
+    db = Database()
+    jid = db.add("http", "https://example.invalid/test", "test", str(tmp_path), {})
+    db.update(jid, state="downloading")
+    start = time.time() - 61
+    for offset in (0, 57, 59):
+        db.update(jid, speed=100 + offset, progress_at=start + offset)
+    short = queue_chart(jid, None)
+    assert short["period"] == 0
+    assert short["samples"][-1]["age"] == 0
+    assert short["samples"] == queue_chart(jid, 0)["samples"]
+    db.update(jid, speed=160, progress_at=start + 60)
+    minute = queue_chart(jid, None)
+    assert minute["period"] == 60 and minute["samples"][0]["at"] > start
+    assert queue_chart(jid, 0)["samples"][0]["at"] == start
+    db.update(jid, state="uploading")
+    assert queue_chart(jid, None)["period"] == 0
 
 
 def test_long_chart_smooths_only_drawing_without_losing_peak_or_pause(tmp_path):

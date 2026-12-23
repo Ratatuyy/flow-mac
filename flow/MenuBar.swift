@@ -256,6 +256,13 @@ struct GraphFrame: Equatable {
         return prefix.isEmpty ? self : Self(line: prefix.reversed() + line, top: top)
     }
 
+    // Early all-time plots stretch a few real seconds across 60 drawing units.
+    // Keep adjacent measurements connected even between animation frames.
+    var queueGap: Double {
+        guard let a = line.first, let b = line.last, b.at > a.at else { return 6 }
+        return max(6, min(60, 6 * (a.age - b.age) / (b.at - a.at)))
+    }
+
     // The drawn cubic has both control points at the midpoint in X. Invert
     // its X coordinate before evaluating Y, so the marker sits on that path.
     func reading(_ age: Double?, allowedGap: Double = 6) -> GraphPoint? {
@@ -387,9 +394,10 @@ struct SpeedGraph: View {
     var average: String? = nil
     var allowedGap: Double = 6
     var history: HistoryViewport? = nil
+    var queueTrace = false
     @State private var viewport: HistoryViewport?
     @State private var slide: Double = 0
-    private var duration: Double { history == nil ? 0.6 : 0.24 }
+    private var duration: Double { queueTrace ? 0.9 : history == nil ? 0.6 : 0.24 }
     private struct TraceKey: Equatable {
         let frame: GraphFrame
         let viewport: HistoryViewport?
@@ -437,7 +445,8 @@ struct SpeedGraph: View {
             let phase = started.map { min(1, max(0, tick.date.timeIntervalSince($0) / duration)) } ?? 1
             let t = reduced ? 1 : phase * phase * (3 - 2 * phase)
             let plot = draw(target ?? frame, t)
-            let selected = plot.reading(hover ?? model.chartAge, allowedGap: allowedGap)
+            let gap = queueTrace ? plot.queueGap : allowedGap
+            let selected = plot.reading(hover ?? model.chartAge, allowedGap: gap)
             let time = selected.map { Self.clock.string(from: Date(timeIntervalSince1970: $0.at + wallOffset)) }
             let estimate = selected.map { p in
                 let measured = trend == nil && samples.contains { $0.at == p.at && $0.value == p.value }
@@ -452,7 +461,7 @@ struct SpeedGraph: View {
                         .foregroundStyle(selected == nil ? Color.secondary : tint)
                 }.font(.system(size: 11.5)).monospacedDigit()
                 GeometryReader { geo in
-                    GraphTrace(plot: plot, allowedGap: allowedGap, tint: tint)
+                    GraphTrace(plot: plot, allowedGap: gap, tint: tint)
                     .equatable()
                     .overlay {
                         Canvas { ctx, size in

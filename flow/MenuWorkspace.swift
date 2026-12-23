@@ -61,6 +61,7 @@ struct Field: Decodable, Equatable, Identifiable {
     let transfers: [TransferReading]?
     let average: String?
     let period: Int?
+    let automatic: Bool?
     let samples: [Sample]?
     let span: Double?
     let trend: [GraphPoint]?
@@ -1477,6 +1478,9 @@ private struct FormBody: View {
 
     private var bottomBar: some View {
         let footer = self.footer
+        // Waiting jobs can offer both actions. Two full-width pills would
+        // widen the entire workspace, including its header and scroll view.
+        let dual = footer.contains { $0.key == "pause" } && footer.contains { $0.key == "resume" }
         return VStack(spacing: 0) {
             if let state = page.loading, ["folder", "audio", "info", "size"].contains(state) {
                 HStack(spacing: 7) {
@@ -1530,7 +1534,8 @@ private struct FormBody: View {
                                 .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
                         } else {
                             action(f, main: ["pause", "resume"].contains(f.key) ||
-                               (f.style == "primary" && f.key != "details"), compact: true)
+                               (f.style == "primary" && f.key != "details"), compact: true,
+                               symbolOnly: dual && (f.key == "pause" || f.key == "details"))
                             .transition(reduced ? .identity : .opacity.combined(with: .scale(scale: 0.96)))
                             .layoutPriority(f.key == "enqueue" ? 1 : 0)
                             .frame(maxWidth: footer.count == 1 ? .infinity : nil)
@@ -1896,11 +1901,11 @@ private struct FormBody: View {
             .fixedSize(horizontal: field.key.hasPrefix("variant-"), vertical: true)
     }
 
-    func action(_ field: Field, main: Bool = false, compact: Bool = false) -> some View {
+    func action(_ field: Field, main: Bool = false, compact: Bool = false, symbolOnly: Bool = false) -> some View {
         let destructive = field.style == "error" || ["remove", "forget"].contains(field.key)
         let icon = ["remove":"trash", "forget":"trash", "queue-later":"clock.arrow.circlepath", "watch-tools":"ellipsis", "watch-refresh":"arrow.clockwise",
                     "watch-home":"house", "watch-up":"chevron.backward", "prefs-undo":"arrow.uturn.backward"][field.key]
-        let playback = ["pause", "resume"].contains(field.key)
+        let playback = !symbolOnly && ["pause", "resume"].contains(field.key)
         let controlHeight: CGFloat = 32
         let diameter: CGFloat = field.key == "remove" ? controlHeight : 26
         let label = ["pause": tr("Приостановить", "Pause"),
@@ -1910,7 +1915,11 @@ private struct FormBody: View {
                      "watch-tools": tr("Ещё", "More")][field.key] ?? field.label
         return Button { hub.send("press", id: field.id, from: page) } label: {
             Group {
-                if playback {
+                if symbolOnly {
+                    Image(systemName: field.key == "pause" ? "pause.fill" : "info.circle")
+                        .font(.system(size: field.key == "pause" ? 10 : 15))
+                        .frame(width: controlHeight, height: controlHeight)
+                } else if playback {
                     HStack(spacing: 6) {
                         Image(systemName: field.key == "pause" ? "pause.fill" : "play.fill")
                             .font(.system(size: 10))
@@ -1924,7 +1933,7 @@ private struct FormBody: View {
                         .lineLimit(field.key == "enqueue" ? 1 : 2).minimumScaleFactor(0.84)
                 }
             }.foregroundStyle(destructive ? Color.red : main ? ink : tint)
-                .padding(.horizontal, playback ? 15 : main ? 11 : 0).frame(minHeight: playback ? controlHeight : main ? 30 : 23).contentShape(Rectangle())
+                .padding(.horizontal, symbolOnly ? 0 : playback ? 15 : main ? 11 : 0).frame(minHeight: playback ? controlHeight : main ? 30 : 23).contentShape(Rectangle())
                 .background { if main { Color.clear.glass() } }
         }.buttonStyle(Press()).help(label).accessibilityLabel(label)
             .disabled(field.disabled).opacity(field.disabled ? 0.45 : 1)
@@ -2027,7 +2036,7 @@ private struct FormBody: View {
         return VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Button {
-                    hub.send("queue-plot", id: field.id, value: expanded ? -1 : 0, from: page)
+                    hub.send("queue-plot", id: field.id, value: expanded ? -1 : -2, from: page)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chart.xyaxis.line")
@@ -2049,7 +2058,9 @@ private struct FormBody: View {
                 VStack(spacing: 8) {
                     ZStack {
                         plot(field, title: phaseName(field.style), height: 86)
-                            .id(String(period) + (field.style ?? "")).transition(.opacity)
+                            // Keep the same live trace through the automatic minute switch.
+                            .id((field.automatic == true ? "auto" : String(period)) + (field.style ?? ""))
+                            .transition(.opacity)
                     }.animation(unfold, value: period)
                     let periods = WorkspaceControls.periods(for: field.span)
                     FlowSegments(labels: periods.map(periodLabel), selected: periods.firstIndex(of: period) ?? periods.count - 1) { i in
@@ -2368,7 +2379,8 @@ private extension FormBody {
         // Reserve the chart's own height so the selector stays under the pointer
         // when switching to a range with no measurements, or awaiting the first one.
         SpeedGraph(model: model, job: item, tint: tint, range: title, height: height, trend: f.trend,
-                   average: f.average, allowedGap: f.viewport?.allowedGap ?? 6, history: f.viewport)
+                   average: f.average, allowedGap: f.viewport?.allowedGap ?? 6, history: f.viewport,
+                   queueTrace: f.key == "jobs")
             .lineLimit(1).minimumScaleFactor(0.85)
             .opacity(empty ? 0 : 1).accessibilityHidden(empty).allowsHitTesting(!empty)
             .overlay {

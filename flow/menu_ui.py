@@ -252,6 +252,9 @@ def download_facts(app):
                 if cloud and read("movie-folders") else "")
 
 
+PLOT_PHASES = {"downloading", "uploading", "processing", "encoding"}
+
+
 def queue_chart(jid, period):
     """Read only the selected job's current phase. Freeze the axis when paused."""
     db = Database()
@@ -259,14 +262,19 @@ def queue_chart(jid, period):
     if not job:
         return {}
     phase = "encoding" if encoding_status.is_encoding(job) else job["state"]
-    live = phase in {"downloading", "uploading", "processing", "encoding"}
+    live = phase in PLOT_PHASES
     with db.connect() as conn:
         if not live:
             # An encoder tick can also record a generic processing sample.
             last = conn.execute("SELECT phase FROM transfer_samples WHERE job_id=? "
                                 "ORDER BY at DESC, phase='encoding' DESC LIMIT 1", (jid,)).fetchone()
             phase = last[0] if last else ""
-        window = history_window(conn, jid, phase, period or None, 145 if period == 60 else 78, live=live) if phase else None
+        # All-time ends at the last sample. A refresh between measurements
+        # must not compress the trace and then stretch it back on arrival.
+        window = history_window(conn, jid, phase, period or None, 145 if period in (None, 60) else 78,
+                                live=live and period != 0, auto_minute=period is None) if phase else None
+    if period is None:
+        period = (window["seconds"] if window else None) or 0
     if not window or not window["count"]:
         return dict(period=period, style=phase, samples=[], span=window["last"] - window["first"] if window else 0)
     data = recorded_chart(window, phase)
@@ -423,6 +431,22 @@ class Workspace(FlowApp):
         draft.load_text(value)
         return True
 
+    def selected_chart(self, jid, state):
+        # None follows the active phase, 0 is an explicit all-time choice,
+        # and -1 keeps the chart folded even while new samples arrive.
+        if self.queue_plot is None:
+            if state not in PLOT_PHASES:
+                return {}
+            self.queue_plot = (jid, None)
+        _, period = self.queue_plot
+        if period == -1:
+            return {}
+        key = (jid, state, period, int(time.monotonic()))
+        if self.plot_key != key:
+            self.plot_data = queue_chart(jid, period)
+            self.plot_key = key
+        return self.plot_data | {"automatic": period is None}
+
     def controls(self, widget, depth=0):
         name = widget.id or ""
         if (name in SKIP or (not widget.display and name != "prefs-picker")
@@ -514,18 +538,11 @@ class Workspace(FlowApp):
             data = dict(kind="table", rows=[cells for _, cells in content], index=active)
             if name == "jobs":
                 data["transfers"] = [widget.menu_progress[jid] for jid in opts]
-            if name == "jobs" and self.queue_plot:
-                jid, period = self.queue_plot
-                if not (0 <= active < len(opts)) or opts[active] != jid:
+                selected = opts[active] if 0 <= active < len(opts) else None
+                if self.queue_plot and self.queue_plot[0] != selected:
                     self.queue_plot = None
-                else:
-                    # A view is also built on every input event. Read history
-                    # at most once per refresh, never on hover or while folded.
-                    key = (jid, period, int(time.monotonic()))
-                    if self.plot_key != key:
-                        self.plot_data = queue_chart(jid, period)
-                        self.plot_key = key
-                    data.update(self.plot_data)
+                if selected is not None:
+                    data.update(self.selected_chart(selected, widget.menu_progress[selected]["state"]))
         elif isinstance(widget, (HistoryGraph, PlaybackGraph)):
             data = chart(widget)
             if isinstance(widget, HistoryGraph) and widget.window:
@@ -791,9 +808,9 @@ class Workspace(FlowApp):
         elif op == "queue-plot":
             if (widget.id != "jobs" or request.get("revision") != current["revision"]
                     or not options or not 0 <= widget.cursor_row < len(options)
-                    or type(value) is not int or value not in (-1, 60, 600, 3600, 0)):
+                    or type(value) is not int or value not in (-2, -1, 60, 600, 3600, 0)):
                 return False
-            self.queue_plot = None if value == -1 else (options[widget.cursor_row], value)
+            self.queue_plot = (options[widget.cursor_row], None if value == -2 else value)
             self.plot_key = None
         elif op == "history-graph":
             if (current["page"] != "history" or current["modal"] != "Details"

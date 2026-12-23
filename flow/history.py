@@ -39,7 +39,7 @@ def install_history(c):
     """)
 
 
-def history_window(c, jid, phase, seconds, columns, *, now=None, live=False, minute=0, zoom=None):
+def history_window(c, jid, phase, seconds, columns, *, now=None, live=False, minute=0, zoom=None, auto_minute=False):
     columns = max(2, min(400, int(columns)))
     # Independent index lookups. Counting the entire phase for every minute
     # would make browsing a long transfer as expensive as reading it all.
@@ -49,6 +49,11 @@ def history_window(c, jid, phase, seconds, columns, *, now=None, live=False, min
     """, (jid, phase)).fetchone()
     if first is None:
         return None
+    if auto_minute:
+        # Choose from the same indexed bounds as the query, without scanning
+        # the entire transfer before every one-minute refresh.
+        seconds = 60 if last - first >= 60 else None
+        live = live and seconds is not None
     now = time.time() if now is None else now
     end = max(last, now) if live else last
     start = max(first, end - seconds) if seconds else first
