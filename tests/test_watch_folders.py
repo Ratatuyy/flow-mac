@@ -408,30 +408,38 @@ async def test_preparation_dialog_tracks_real_status_and_keeps_quality_choice(mo
     monkeypatch.setattr(WatchBrowser, 'open_video', lambda self, rel, **kw: opened.append(rel))
     app = FlowApp()
     async with app.run_test(size=size) as pilot:
+        async def wait_until(predicate):
+            for _ in range(60):
+                await pilot.pause(.05)
+                if predicate():
+                    return
+            pytest.fail("Timed out waiting for the preparation dialog to process the action")
+
         app.query_one('#tabs', TabbedContent).active = 'library'
         await pilot.pause(.2)
         view = app.query_one(WatchBrowser)
-        app.push_screen(WatchActions(view, entry))
-        await pilot.pause(.1)
+        await app.push_screen(WatchActions(view, entry))
+        await wait_for_dialog(pilot, app, WatchActions, '#prepare-video')
         app.screen.query_one('#prepare-video', Button).press()
-        await pilot.pause(.3)
+        await wait_for_dialog(pilot, app, WatchPreparation, '#prepare-progress')
         assert isinstance(app.screen, WatchPreparation)
         modal = app.screen
+        await wait_until(lambda: modal.query_one('#prepare-progress', ProgressBar).progress == 50)
         assert commands == [{'path': entry['rel'], 'cancel': False}]
         assert modal.query_one('#prepare-progress', ProgressBar).progress == 50
         assert modal.query_one('#prepared-open', Button).disabled
         assert 'осталось' in str(modal.query_one('#prepare-status', Static).content)
         modal.query_one('#prepare-toggle', Button).press()
-        await pilot.pause(.2)
+        await wait_until(lambda: len(commands) >= 2)
         assert commands[-1]['cancel'] is True
         status.update(state='ready', received=100)
         modal.refresh_status()
-        await pilot.pause(.2)
+        await wait_until(lambda: not modal.query_one('#prepared-open', Button).disabled)
         assert not modal.query_one('#prepared-open', Button).disabled
         assert 'проверка пройдена' in str(modal.query_one('#prepare-status', Static).content)
         assert modal.query_one('#prepare-hide', Button).region.bottom <= modal.query_one('#dialog').region.bottom
         modal.query_one('#prepared-open', Button).press()
-        await pilot.pause(.1)
+        await wait_until(lambda: opened)
         assert opened == [entry['rel']]
 
 

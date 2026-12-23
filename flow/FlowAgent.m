@@ -18,6 +18,13 @@ static int runFlow(const char *entry) {
     unsetenv("FLOW_HOME");
     unsetenv("__PYVENV_LAUNCHER__");
 
+    // launchd can start us in the C locale. Set this before decoding
+    // paths, loading translated resources or spawning child processes.
+    PyPreConfig preconfig;
+    PyPreConfig_InitIsolatedConfig(&preconfig);
+    preconfig.utf8_mode = 1;
+    check(Py_PreInitialize(&preconfig));
+
     PyConfig config;
     PyConfig_InitIsolatedConfig(&config);
     config.site_import = 0;
@@ -50,13 +57,15 @@ int main(int argc, const char *argv[]) {
         return runFlow("import flow, sys\n"
                        "import flow.worker, flow.menubar, flow.menu_ui\n"
                        "assert sys.flags.isolated and sys.flags.no_site\n"
+                       "from flow.help_view import topics\n"
+                       "assert sys.flags.utf8_mode and list(topics())\n"
                        "print(flow.__version__)\n");
     }
+    @autoreleasepool {
+        NSString *launcher = [NSHomeDirectory() stringByAppendingPathComponent:@".local/bin/flow"];
+        if (![[launcher stringByResolvingSymlinksInPath] isEqualToString:@FLOW_ENV "/bin/flow"]) return 78;
+    }
     if (argc == 2) {
-        @autoreleasepool {
-            NSString *launcher = [NSHomeDirectory() stringByAppendingPathComponent:@".local/bin/flow"];
-            if (![[launcher stringByResolvingSymlinksInPath] isEqualToString:@FLOW_ENV "/bin/flow"]) return 78;
-        }
         if (strcmp(argv[1], "--worker") == 0)
             return runFlow("from flow.worker import worker\nworker()\n");
         if (strcmp(argv[1], "--menu") == 0)
@@ -72,6 +81,7 @@ int main(int argc, const char *argv[]) {
         }
     }
     if (argc != 1) return 64;
+    if (runFlow("from flow.mac_agent import open_interface\nopen_interface()\n") == 0) return 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -80,8 +90,8 @@ int main(int argc, const char *argv[]) {
         BOOL ru = [[NSLocale.preferredLanguages firstObject] hasPrefix:@"ru"];
         alert.messageText = @"Flow";
         alert.informativeText = ru
-            ? @"Эта программа обслуживает очередь. Откройте Flow в строке меню или введите flow в Терминале."
-            : @"This app runs the queue. Open Flow in the menu bar or type flow in Terminal.";
+            ? @"Не удалось открыть Flow. Введите flow в Терминале для диагностики."
+            : @"Could not open Flow. Type flow in Terminal for diagnostics.";
         [alert runModal];
     }
     return 0;

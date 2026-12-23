@@ -55,7 +55,7 @@ def drive_page():
     from .i18n import LANGUAGE
     from .web_language import mark_uri
 
-    page = Path(__file__).with_name("drive-auth.html").read_text()
+    page = Path(__file__).with_name("drive-auth.html").read_text(encoding="utf-8")
     for key, value in {
         "LANG": LANGUAGE, "MARK": mark_uri().decode("ascii"),
         "OK": _t("Вход подтверждён"),

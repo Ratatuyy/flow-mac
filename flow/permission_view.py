@@ -18,10 +18,9 @@ class SafariAccess(Collapsible):
         self.bundle = mac_agent.installed_bundle()
         if self.bundle:
             content.extend([
-                Static(_t("Если macOS блокирует Safari, откройте настройки конфиденциальности. Добавьте показанную в Finder программу Flow.app кнопкой «+» или перетащите её в список. Не добавляйте Python.")),
+                Static(_t("Finder → Flow.app → «Полный доступ к диску». Перетащите выделенную программу в список и включите переключатель Flow. Python добавлять не нужно.")),
                 Static(_t("Полный доступ к диску шире доступа к Safari. Он распространяется на личные данные других программ и процессы, которые запускает Flow. Включайте его только если доверяете сборке.")),
-                Button(_t("Показать Flow.app в Finder"), id=self.prefix + "-finder", classes="text-action"),
-                Button(_t("Открыть «Полный доступ к диску»"), id=self.prefix + "-privacy", classes="text-action"),
+                Button(_t("Открыть Finder и настройки доступа"), id=self.prefix + "-privacy", classes="text-action"),
                 Static(_t("После изменения разрешений перезапустите Flow, когда очередь свободна. Проверьте ссылку в строке меню через «Размер и сведения». После обновления macOS может запросить разрешение снова.")),
             ])
         else:
@@ -32,12 +31,12 @@ class SafariAccess(Collapsible):
     @on(Button.Pressed)
     def open_settings(self, event):
         event.stop()
-        self.open_target(event.button.id)
+        self.open_target()
 
     @work(thread=True, exclusive=True)
-    def open_target(self, action):
+    def open_target(self):
         try:
-            mac_agent.reveal(self.bundle, privacy=action == self.prefix + "-privacy")
+            mac_agent.reveal(self.bundle)
             message = ""
         except (OSError, ValueError, subprocess.SubprocessError):
             message = _t("Не удалось проверить Flow.app или открыть окно. Перезапустите Flow. Не добавляйте в разрешения другие программы.")

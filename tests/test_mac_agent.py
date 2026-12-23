@@ -33,14 +33,13 @@ def test_reveal_uses_verified_current_build_only(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "verify", lambda path: calls.append(path))
     monkeypatch.setattr(agent, "_run", lambda *args: calls.append(args))
     assert menubar.menu_command() == [str(exe), "--menu"]
-    agent.reveal(bundle, privacy=False)
-    agent.reveal(bundle, privacy=True)
-    assert calls == [bundle, ("/usr/bin/open", "-R", str(bundle)), bundle,
+    agent.reveal(bundle)
+    assert calls == [bundle, ("/usr/bin/open", "-R", str(bundle)),
                      ("/usr/bin/open", agent.SETTINGS_URL)]
     launcher.unlink()
     with pytest.raises(ValueError):
-        agent.reveal(bundle, privacy=True)
-    assert len(calls) == 4
+        agent.reveal(bundle)
+    assert len(calls) == 3
 
 
 def test_redirected_app_never_shown_or_used(tmp_path, monkeypatch):
@@ -96,3 +95,44 @@ def test_no_build_in_unrelated_python_or_without_developer_tools(monkeypatch, tm
     monkeypatch.setattr(agent, "_run", missing)
     agent.prepare(launcher.resolve())
     assert not bundle.exists()
+
+
+def test_app_shortcut_follows_updates_and_preserves_foreign_files(tmp_path, monkeypatch):
+    bundle, launcher = environment(monkeypatch, tmp_path)
+    bundle.mkdir()
+    link = tmp_path / "Applications/Flow.app"
+    monkeypatch.setattr(agent, "shortcut", lambda: link)
+    target = launcher.resolve()
+    agent.link_application(target, None)
+    assert link.readlink() == bundle
+    old = tmp_path / "versions/old/bin/flow"
+    link.unlink()
+    link.symlink_to(old.parent.parent / "Flow.app")
+    agent.link_application(target, old)
+    assert link.readlink() == bundle
+    link.unlink()
+    link.write_text("another app")
+    agent.link_application(target, old)
+    assert link.read_text() == "another app"
+
+
+def test_finder_opens_existing_menu_or_terminal_without_changing_preferences(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agent, "installed_bundle", lambda **kw: Path("Flow.app"))
+    monkeypatch.setattr(menubar, "enabled", lambda: True)
+    monkeypatch.setattr(menubar, "request_panel", lambda: calls.append("show"))
+    monkeypatch.setattr(menubar, "open_terminal", lambda queue: calls.append(("terminal", queue)))
+    agent.open_interface()
+    monkeypatch.setattr(menubar, "enabled", lambda: False)
+    agent.open_interface()
+    assert calls == ["show", ("terminal", False)]
+
+
+def test_menu_request_only_signals_presentation(tmp_path, monkeypatch):
+    monkeypatch.setattr(menubar, "HOME", tmp_path)
+    def consume():
+        request = tmp_path / "menu-actions/present"
+        assert request.read_bytes() == b""
+        request.unlink()
+    monkeypatch.setattr(menubar, "start_if_enabled", consume)
+    menubar.request_panel()

@@ -50,14 +50,18 @@ def plan(base, launcher):
 
 
 def uninstall(*, preview=False, confirmed=False):
+    from .mac_agent import shortcut
     base, launcher = location()
     folders, agents = plan(base, launcher)
+    link = shortcut()
+    links = [link] if (not link.parent.is_symlink() and link.is_symlink()
+                       and link.readlink() in {folder / "Flow.app" for folder in folders}) else []
     print(_t("В Корзину попадут команда flow, установки Flow и файлы его фоновых служб."))
     print(_t("Установок:"), len(folders), _t(" ·  служб:"), len(agents))
     print(_t("Загрузки, история, настройки и незавершённые файлы останутся на Mac."))
     print(_t("Homebrew, внешние программы и подключения rclone сохранятся."))
     if preview:
-        for path in [launcher, *agents.values(), *folders]:
+        for path in [launcher, *links, *agents.values(), *folders]:
             print("  ", path)
         return
     if not confirmed and (not sys.stdin.isatty() or input(_t("Переместить Flow в Корзину? [y/N] ")).lower().strip()
@@ -80,7 +84,10 @@ def uninstall(*, preview=False, confirmed=False):
                 if services.service_info(name):
                     services.stop_service(name)
                     restart.append(name)
-            for path in [*folders, *agents.values(), launcher]:
+            for path in [*links, *folders, *agents.values(), launcher]:
+                if path == link and (link.parent.is_symlink() or not link.is_symlink()
+                                     or link.readlink() not in {folder / "Flow.app" for folder in folders}):
+                    raise FlowError(_t("Состав установки изменился. Повторите проверку."))
                 dest = target / path.name
                 if os.path.lexists(dest):
                     raise FlowError(_t("Конфликт имён при удалении Flow."))

@@ -90,3 +90,13 @@ def test_uninstall_rolls_back_failed_move(managed, monkeypatch):
     with pytest.raises(OSError):
         uninstall.uninstall(confirmed=True)
     assert launcher.exists() and root.exists()
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_uninstall_preserves_other_shortcuts(managed, tmp_path, owned):
+    _, _, folder = managed
+    link = tmp_path / "Applications/Flow.app"
+    link.parent.mkdir()
+    link.symlink_to((folder if owned else tmp_path) / "Flow.app")
+    uninstall.uninstall(confirmed=True)
+    assert link.is_symlink() != owned

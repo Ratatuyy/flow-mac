@@ -91,8 +91,8 @@ Sign-in is off by default. For individual HTTPS YouTube video links, the downloa
 
 If macOS denies access after you enable Safari sign-in, open **Settings → Diagnostics → How do I allow Safari access on Mac?**. The same guide is available during the first setup step.
 
-1. Click **Show Flow.app in Finder**. This is the current background app. You do not need to launch it manually.
-2. If you trust this build, click **Open Full Disk Access** and drag the selected Flow.app into the list. There is no need to grant access to Python or Terminal for Flow.
+1. Click **Open Finder and privacy settings**. Finder will select the current Flow.app.
+2. If you trust this build, drag Flow.app into the Full Disk Access list and turn on Flow. You do not need to add Python or Terminal.
 3. When the queue is idle, restart the service with `flow service stop` followed by `flow service start`. Check **Size and details** from the Mac menu bar. Terminal can have different permissions.
 
 [Full Disk Access](https://support.apple.com/guide/mac-help/mchl211c911f/mac) covers other apps’ personal data and can extend to processes started by Flow. You can skip this step or revoke access in macOS settings. Ordinary downloads without Safari sign-in do not require it. Flow.app is built and signed locally during installation with Command Line Tools. After updates you may need to select the new app again.

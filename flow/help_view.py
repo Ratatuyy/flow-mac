@@ -16,7 +16,7 @@ def words(value):
 
 
 def topics():
-    source = help_path("help-basic").read_text()
+    source = help_path("help-basic").read_text(encoding="utf-8")
     for block in source.split("\n## ")[1:]:
         title, path, answer = block.strip().split("\n", 2)
         yield title, path, answer
@@ -63,7 +63,7 @@ class HelpView(Vertical):
             self.filter_topics()
         else:
             source = "help-brief" if page == "brief" else "help"
-            content.update(help_path(source).read_text())
+            content.update(help_path(source).read_text(encoding="utf-8"))
         self.query_one("#help-scroll", VerticalScroll).scroll_home(animate=False)
 
     @on(Input.Changed, "#help-search")

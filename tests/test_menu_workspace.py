@@ -1009,7 +1009,7 @@ async def test_safari_permissions_menu_only_opens_explicit_actions(app, monkeypa
     calls = []
     bundle = tmp_path / "Flow.app"
     monkeypatch.setattr(mac_agent, "installed_bundle", lambda **kw: bundle)
-    monkeypatch.setattr(mac_agent, "reveal", lambda path, *, privacy: calls.append((path, privacy)))
+    monkeypatch.setattr(mac_agent, "reveal", calls.append)
     async with app.run_test(size=(140, 45)) as pilot:
         await pilot.pause()
         assert app.apply(dict(op="tab", value="settings", id="tools"))
@@ -1017,7 +1017,6 @@ async def test_safari_permissions_menu_only_opens_explicit_actions(app, monkeypa
         assert not find(app.view(), "prefs-access")["on"]
         await act(app, pilot, "prefs-access", "check", True)
         assert calls == []
-        for key in ("finder", "privacy"):
-            await act(app, pilot, "prefs-access-" + key)
-        assert calls == [(bundle, False), (bundle, True)]
+        await act(app, pilot, "prefs-access-privacy")
+        assert calls == [bundle]
         assert not config()["youtube_safari"]

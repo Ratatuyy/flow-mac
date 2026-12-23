@@ -1286,6 +1286,30 @@ private struct Dashboard: View {
     private var changes: AnyCancellable?
     lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     lazy var mark = FlowMark.template()
+    private var presentationRequests: DispatchSourceFileSystemObject?
+
+    // Finder only requests "show". No links, paths or actions come from other apps.
+    private func listenForLaunches() {
+        let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("menu-actions", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let fd = Darwin.open(directory.path, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        let request = directory.appendingPathComponent("present")
+        let present = { [weak self] in
+            guard let self, let stamp = try? request.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  Darwin.unlink(request.path) == 0, abs(stamp.timeIntervalSinceNow) < 45,
+                  !self.panel.presented else { return }
+            self.show(settings: false)
+        }
+        source.setEventHandler(handler: present)
+        source.setCancelHandler { Darwin.close(fd) }
+        presentationRequests = source
+        source.resume()
+        present()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -1342,6 +1366,7 @@ private struct Dashboard: View {
         #if FLOW_SMOKE
         smoke(self)
         #else
+        listenForLaunches()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             while let line = readLine() {
                 guard let value = try? JSONDecoder().decode(Snapshot.self, from: Data(line.utf8)) else { continue }

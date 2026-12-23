@@ -41,14 +41,52 @@ def installed_bundle(*, strict=False):
     return bundle
 
 
-def reveal(bundle, *, privacy):
+def reveal(bundle):
     if bundle is None or installed_bundle(strict=True) != bundle:
         raise ValueError("Not the active installation")
     verify(bundle)
-    if privacy:
-        _run("/usr/bin/open", SETTINGS_URL)
-    else:
-        _run("/usr/bin/open", "-R", str(bundle))
+    _run("/usr/bin/open", "-R", str(bundle))
+    _run("/usr/bin/open", SETTINGS_URL)
+
+
+def open_interface():
+    """Finder requests presentation only. It never changes the menu preference."""
+    from . import menubar
+    from .safety import FlowError
+    if installed_bundle(strict=True) is None:
+        raise ValueError("Inactive Flow")
+    if menubar.enabled():
+        try:
+            menubar.request_panel()
+            return
+        except (FlowError, OSError, subprocess.SubprocessError):
+            pass
+    menubar.open_terminal(False)
+
+
+def shortcut():
+    return Path.home() / "Applications/Flow.app"
+
+
+def link_application(target, previous):
+    """Only update a link we own. Never replace an existing application."""
+    if sys.platform != "darwin" or target != Path(sys.prefix) / "bin/flow":
+        return
+    bundle = target.parent.parent / "Flow.app"
+    link = shortcut()
+    if not bundle.is_dir() or link.parent.is_symlink():
+        return
+    try:
+        link.parent.mkdir(exist_ok=True)
+        if not os.path.lexists(link):
+            link.symlink_to(bundle)
+        elif previous and link.is_symlink() and link.readlink() == previous.parent.parent / "Flow.app":
+            if link.readlink() != bundle:
+                from .installation import switch_link
+                switch_link(link, bundle)
+    except OSError:
+        # The optional shortcut must never prevent activation or roll back a working queue.
+        return
 
 
 def _run(*args, timeout=15):

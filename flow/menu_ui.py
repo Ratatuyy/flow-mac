@@ -538,7 +538,7 @@ class Workspace(FlowApp):
             data = dict(kind="total", summary=queue_summary(widget.totals))
         elif isinstance(widget, Markdown):
             page = self.query_one(HelpView).page
-            data = dict(kind="manual", text=i18n.help_path("help-brief" if page == "brief" else "help").read_text())
+            data = dict(kind="manual", text=i18n.help_path("help-brief" if page == "brief" else "help").read_text(encoding="utf-8"))
         elif isinstance(widget, Static):
             if "prefs-title" in widget.classes and widget.parent.id == "page-space":
                 yield base | dict(key="capacity", kind="capacity", rows=free_space(self.capacity_info))

@@ -99,6 +99,25 @@ class MenuSupervisor:
         self.delay = 15
 
 
+def request_panel():
+    """A one-shot request in the private profile needs no server or polling in the menu."""
+    folder = HOME / "menu-actions"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink():
+        raise OSError("Invalid menu directory")
+    request = folder / "present"
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        signal = Path(temp) / "present"
+        signal.touch(mode=0o600)
+        signal.replace(request)
+    start_if_enabled()
+    for _ in range(450):
+        if not request.exists():
+            return
+        time.sleep(.1)
+    raise FlowError(_t("Строка меню выключена."))
+
+
 def command(args):
     if args not in ([], ["status"], ["on"], ["off"]):
         raise FlowError("flow menubar status | on | off")

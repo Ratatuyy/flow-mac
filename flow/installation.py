@@ -68,7 +68,7 @@ def activate(target):
     from . import services
     base, launcher = location()
     previous = current_target(base, launcher)
-    from .mac_agent import prepare
+    from .mac_agent import prepare, link_application
     prepare(target)
     worker = services.running("worker") or bool(services.service_info("worker"))
     stopped = False
@@ -95,6 +95,7 @@ def activate(target):
                 else:
                     raise InstallError(_t("Служба ещё работает. Повторите позже."))
             services.install_service("worker")
+        link_application(target, previous)
     except BaseException:
         if switched and previous:
             switch_link(launcher, previous)
