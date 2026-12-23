@@ -604,6 +604,19 @@ import SwiftUI
         fresh.performClick(nil)
         try? await Task.sleep(nanoseconds: 230_000_000)
         precondition(!panel.isVisible)
+        // Simulate a window left logically ordered but physically missing.
+        // Keep the existing hosted view and the settings page across repair.
+        app.show(settings: true)
+        try? await Task.sleep(nanoseconds: 235_000_000)
+        precondition(panel.presented)
+        panel.alphaValue = 0
+        try? await Task.sleep(nanoseconds: 540_000_000)
+        let recovered = app.panel
+        precondition(recovered !== panel && recovered.onScreen && !panel.isVisible)
+        precondition(model.settings && model.hub.panel === recovered && host.view.window === recovered)
+        app.show(settings: false)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        precondition(!recovered.isVisible && app.panel === recovered)
         NSApp.terminate(nil)
     }
 }

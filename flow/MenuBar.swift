@@ -1134,6 +1134,17 @@ private struct Dashboard: View {
     var onDismiss: () -> Void = {}
     private var closing: UUID?
     var presented: Bool { isVisible && closing == nil }
+    // AppKit can keep isVisible set after WindowServer has parked the
+    // window on another Space. Inspect only our own window, after its fade.
+    var onScreen: Bool {
+        guard presented, alphaValue > 0, isOnActiveSpace,
+              NSScreen.screens.contains(where: { $0.frame.intersects(frame) }) else { return false }
+        guard windowNumber > 0, let records = CGWindowListCopyWindowInfo(
+            .optionIncludingWindow, CGWindowID(windowNumber)) as? [[String: Any]],
+              let record = records.first else { return occlusionState.contains(.visible) }
+        return record[kCGWindowIsOnscreen as String] as? Bool == true
+    }
+
     var growthRoom: CGFloat { max(0, min(588, (screen?.visibleFrame.height ?? 720) - 32) - frame.height) }
     private let resize = MenuMotion()
     private var startHeight: CGFloat = 0
@@ -1250,12 +1261,18 @@ private struct Dashboard: View {
         // The menu bar host can temporarily park its button offscreen in
         // a fullscreen Space. A click must still open on the current display.
         let pointer = NSEvent.mouseLocation
-        guard size.height > 0, let screen = button.window?.screen
+        let clicked = NSScreen.screens.first {
+            $0.frame.contains(pointer) && $0.frame.maxY - pointer.y <= NSStatusBar.system.thickness + $0.safeAreaInsets.top + 2
+        }
+        guard size.height > 0, let screen = clicked ?? button.window?.screen
             ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else { return }
-        var anchor = NSRect(x: pointer.x, y: screen.visibleFrame.maxY, width: 0, height: 0)
+        var anchor = NSRect(x: pointer.x, y: min(screen.visibleFrame.maxY, screen.frame.maxY - NSStatusBar.system.thickness),
+                            width: 0, height: 0)
         if let window = button.window {
             let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
-            if rect.intersects(screen.frame) { anchor = rect }
+            if screen.frame.contains(NSPoint(x: rect.midX, y: rect.midY)),
+               abs(rect.maxY - screen.frame.maxY) < 10,
+               clicked == nil || rect.insetBy(dx: -6, dy: -6).contains(pointer) { anchor = rect }
         }
         let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
         let x = min(max(visible.minX, (anchor.midX - size.width/2).rounded()), visible.maxX - size.width)
@@ -1322,8 +1339,9 @@ private struct Dashboard: View {
 
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model(file: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("menu.json"))
-    let panel = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 180),
-                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private(set) var panel = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 180),
+                                       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private var visibilityCheck: Task<Void, Never>?
     private(set) lazy var host: NSViewController = {
         let controller = NSHostingController(rootView: Dashboard(hub: model.hub, model: model))
         controller.sizingOptions = [.intrinsicContentSize]
@@ -1348,8 +1366,11 @@ private struct Dashboard: View {
         let request = directory.appendingPathComponent("present")
         let present = { [weak self] in
             guard let self, let stamp = try? request.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  Darwin.unlink(request.path) == 0, abs(stamp.timeIntervalSinceNow) < 45,
-                  !self.panel.presented else { return }
+                  Darwin.unlink(request.path) == 0, abs(stamp.timeIntervalSinceNow) < 45 else { return }
+            if self.panel.presented {
+                self.restoreIfMissing()
+                return
+            }
             if Darwin.unlink(directory.appendingPathComponent("setup").path) == 0 {
                 self.model.hub.show("new")
             }
@@ -1362,8 +1383,7 @@ private struct Dashboard: View {
         present()
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+    private func configurePanel() {
         panel.isReleasedWhenClosed = false
         panel.isMovable = false
         panel.isOpaque = false
@@ -1371,10 +1391,43 @@ private struct Dashboard: View {
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.level = .popUpMenu
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .canJoinAllApplications]
         model.hub.panel = panel
         panel.install(host.view)
         panel.onDismiss = { [weak self] in self?.didClose() }
+    }
+
+    // One delayed check per opening. Keep the hosting controller, draft,
+    // pending selections and outside-click monitor when replacing a lost panel.
+    private func checkPresentation() {
+        visibilityCheck?.cancel()
+        visibilityCheck = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 320_000_000) } catch { return }
+            self?.visibilityCheck = nil
+            self?.restoreIfMissing()
+        }
+    }
+
+    @discardableResult private func restoreIfMissing() -> Bool {
+        guard visibilityCheck == nil, panel.presented, !panel.choosing, panel.attachedSheet == nil,
+              !panel.onScreen, let button = status.button, !NSApp.isHidden,
+              CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return false }
+        let old = panel
+        let size = measuredSize()
+        old.onDismiss = {}
+        old.orderOut(nil)
+        host.view.removeFromSuperview()
+        panel = MenuPanel(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        configurePanel()
+        panel.present(size, below: button)
+        if !panel.presented { didClose(); scheduleRecovery() }
+        return true
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        configurePanel()
         // Hovering the chart never needs a window resize. Coalesce structural changes
         // and read the new height after SwiftUI has laid out the content.
         changes = Publishers.MergeMany([
@@ -1466,6 +1519,7 @@ private struct Dashboard: View {
     }
 
     private func renewStatus() {
+        if panel.presented { restoreIfMissing() }
         guard !panel.presented, !panel.choosing, panel.attachedSheet == nil else {
             pendingRecovery = true
             return
@@ -1593,6 +1647,10 @@ private struct Dashboard: View {
         guard let button = status.button else { return }
         guard !panel.choosing, panel.attachedSheet == nil else { return }
         if panel.presented {
+            if restoreIfMissing() {
+                if settings { model.settings = true }
+                return
+            }
             if settings && !model.settings {
                 model.settings = true
             } else { panel.dismiss() }
@@ -1607,6 +1665,7 @@ private struct Dashboard: View {
         #endif
         panel.present(measuredSize(), below: button)
         guard panel.presented else { scheduleRecovery(); return }
+        checkPresentation()
         #if !FLOW_SMOKE
         if !settings && model.hub.route.isEmpty { model.hub.prepare() }
         outside = NSEvent.addGlobalMonitorForEvents(matching: [
@@ -1659,6 +1718,8 @@ private struct Dashboard: View {
     }
 
     private func didClose() {
+        visibilityCheck?.cancel()
+        visibilityCheck = nil
         #if compiler(>=6.4)
         if #available(macOS 27, *) { status.expandedInterfaceSession?.cancel() }
         #endif

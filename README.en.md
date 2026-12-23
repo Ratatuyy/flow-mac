@@ -10,7 +10,10 @@
   <a href="#install">Install</a>　·　<a href="#your-first-download">First download</a>　·　<a href="flow/help-en.md">User guide</a>　·　<a href="https://github.com/Ratatuyy/flow-mac/releases">Releases</a>
 </p>
 
-[![Flow queue with a Google Drive download, a live speed graph and the estimated time left](docs/demo/queue-en.png)](docs/demo/queue-en.png)
+<p align="center">
+  <a href="docs/demo/menu-en.png"><img src="docs/demo/menu-en.png" width="36%" align="middle" alt="Flow in the macOS menu bar with a live speed graph and time remaining"></a>
+  <a href="docs/demo/queue-en.png"><img src="docs/demo/queue-en.png" width="61%" align="middle" alt="Terminal queue during a transfer from Google Drive to an SSD"></a>
+</p>
 
 ## Install
 
@@ -115,6 +118,9 @@ The optional installer flag `--with-tools` adds missing command-line tools inclu
 
 ## Flow in the macOS menu bar
 
+| Speed at the cursor | Customize the menu |
+| :--- | :--- |
+| [![Inspecting a sample transfer on the graph](docs/demo/menu-graph-en.png)](docs/demo/menu-graph-en.png) | [![Choose and reorder indicators](docs/demo/menu-settings-en.png)](docs/demo/menu-settings-en.png) |
 
 After wake, Flow refreshes the icon once the panel is closed. If the panel exits unexpectedly, the background service usually brings it back within 15 seconds. An icon you hid stays hidden. If the icon is visible but unresponsive, run `flow menubar off`, wait for it to disappear, then run `flow menubar on`. The queue keeps running.
 
@@ -160,16 +166,7 @@ In **History → Details**, use the arrows or swipe horizontally on the trackpad
 
 Right-click the icon or use the gear in the summary to choose indicators. Select **Flow settings…** for general preferences. Drag rows or use the arrows to reorder them. Choose **Hide icon** to hide the panel while downloads continue. Restore it in **Settings → Background** or run `flow menubar on`.
 
-Flow builds the menu helper locally on first launch. It requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
-
-<details>
-<summary><strong>Preview the menu and settings with sample downloads</strong></summary>
-
-| Current file | Customize the menu |
-| :--- | :--- |
-| ![Download speed and progress](docs/demo/menu-en.png) | ![Choose and reorder indicators](docs/demo/menu-settings-en.png) |
-
-</details>
+The DMG includes the menu helper. When installed from source, Flow builds the helper locally on first launch. The build requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 
 ## Common tasks
 
