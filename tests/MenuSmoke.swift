@@ -335,6 +335,41 @@ import SwiftUI
         model.hub.page = fixture("")
         await verifyTransition(growing: true)
         precondition(app.panel.frame.height == fullHeight)
+        // The disclosure is already open when the background size lookup finishes.
+        // Keep the result above the bottom mask without pinning it to the top.
+        func analysis(_ pending: Bool) -> WorkspacePage {
+            let padding = (0..<22).map { i in
+                #"{"id":"p\#(i)","key":"p","kind":"text","text":"Option","depth":0,"disabled":false}"#
+            }.joined(separator: ",")
+            let raw = """
+            {"seq":2,"page":"new","modal":"","screen":"A","revision":"2",
+             "choices":"1","notice":"","warning":false,"loading":"\(pending ? "size" : "")","fields":[
+              \(padding),
+              {"id":"sel","key":"selection","kind":"fold","text":"Details","depth":0,"on":true,"disabled":false},
+              {"id":"bytes","key":"size-summary","kind":"text","text":"\(pending ? "Checking" : "Size · 42 MB")","depth":1,"disabled":false},
+              {"id":"more","key":"row-summary","kind":"text","text":"More information","depth":1,"disabled":false}]}
+            """
+            return try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+        }
+        @MainActor func anchor(_ view: NSView) -> NSView? {
+            if view.identifier?.rawValue == "anchor-bytes" { return view }
+            for child in view.subviews { if let match = anchor(child) { return match } }
+            return nil
+        }
+        model.hub.page = analysis(true)
+        try? await Task.sleep(nanoseconds: 580_000_000)
+        let summary = anchor(host.view)!
+        let resultClip = summary.enclosingScrollView!.contentView
+        precondition(summary.convert(summary.bounds, to: resultClip).maxY > resultClip.bounds.maxY)
+        model.hub.page = analysis(false)
+        try? await Task.sleep(nanoseconds: 540_000_000)
+        let result = anchor(host.view)!
+        let gap = resultClip.bounds.maxY - result.convert(result.bounds, to: resultClip).maxY
+        precondition(gap >= 16 && gap <= 20, "Size outside the viewport or too much scrolling: \(gap)")
+        let position = resultClip.bounds.origin
+        model.hub.page = analysis(false)
+        try? await Task.sleep(nanoseconds: 320_000_000)
+        precondition(resultClip.bounds.origin == position)
         // Send only to the fixture panel. Do not move the pointer or click the desktop.
         let panel = app.panel
         @MainActor func mouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {

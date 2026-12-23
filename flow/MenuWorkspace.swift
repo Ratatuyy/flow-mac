@@ -85,6 +85,13 @@ struct WorkspacePage: Decodable {
     let picker: Picker?
     func field(_ key: String) -> Field? { fields.first { $0.key == key } }
 
+    var sizeResult: String? {
+        guard page == "new", modal.isEmpty, loading != "analysis", loading != "size",
+              field("selection")?.on == true, let summary = field("size-summary"),
+              !summary.label.isEmpty else { return nil }
+        return summary.id
+    }
+
     // Stable size classes keep a live progress update from moving the buttons.
     // Long names, notices and small displays still use the scrollable body.
     var preferredHeight: CGFloat {
@@ -636,7 +643,7 @@ private struct MenuTab: Identifiable {
         motion.cancel()
     }
 
-    func reveal(_ id: String, inset: CGFloat, reduced: Bool) {
+    func reveal(_ id: String, inset: CGFloat, reduced: Bool, minimal: Bool = false) {
         stop()
         // Scroll against the growing document, not the old, clamped range
         // SwiftUI has when it receives the disclosure action.
@@ -644,8 +651,9 @@ private struct MenuTab: Identifiable {
             guard let self else { return }
             // During dismissal a short-lived picker and the restored form
             // can coexist. Resolve the actual header's own scroll view.
-            for _ in 0..<6 {
-                if anchors.object(forKey: id as NSString)?.enclosingScrollView?.window != nil { break }
+            for _ in 0..<(minimal ? 36 : 6) {
+                if let anchor = anchors.object(forKey: id as NSString),
+                   anchor.enclosingScrollView?.window != nil, !minimal || anchor.bounds.height > 0 { break }
                 if Task.isCancelled { return }
                 try? await Task.sleep(nanoseconds: 8_000_000)
             }
@@ -660,12 +668,23 @@ private struct MenuTab: Identifiable {
             // Scroll only the overflow that will still exist after the
             // panel has grown. A short queue never needs to move its bar.
             let spare = max(0, (scroll.window as? MenuPanel)?.growthRoom ?? 0)
-            guard end > origin.y else { return }
+            guard minimal || end > origin.y else { return }
             let advance: (CGFloat) -> Void = { [weak scroll] progress in
                 guard let scroll, scroll.window != nil, scroll.documentView === doc else { return }
                 var bounds = clip.bounds
-                let growth = max(0, spare - (bounds.height - originalHeight))
-                let goal = min(origin.y + (end - origin.y) * progress, doc.bounds.height - bounds.height - growth)
+                let goal: CGFloat
+                if minimal {
+                    // The result and its footer resize together. Move just enough
+                    // to clear the bottom fade, keeping the heading above it.
+                    guard header.enclosingScrollView === scroll else { return }
+                    let frame = header.convert(header.bounds, to: doc)
+                    let bottom = min(frame.maxY + 18 - bounds.height, frame.minY - inset)
+                    let y = doc.isFlipped ? bottom : max(frame.minY - 18, frame.maxY + inset - bounds.height)
+                    goal = origin.y + (y - origin.y) * progress
+                } else {
+                    let growth = max(0, spare - (bounds.height - originalHeight))
+                    goal = min(origin.y + (end - origin.y) * progress, doc.bounds.height - bounds.height - growth)
+                }
                 guard goal > origin.y else { return }
                 bounds.origin.y = goal
                 let target = clip.constrainBoundsRect(bounds).origin
@@ -686,6 +705,9 @@ private struct FoldAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         target.anchors.setObject(view, forKey: id as NSString)
+        #if FLOW_SMOKE
+        view.identifier = NSUserInterfaceItemIdentifier("anchor-" + id)
+        #endif
     }
 }
 
@@ -1311,7 +1333,7 @@ private struct FormBody: View {
                         .padding(.leading, field.depth > 0 ? 7 : 0).padding(.bottom, 9)
                         .fixedSize(horizontal: false, vertical: true)
                         .background {
-                            if field.kind == "fold" || field.key == "detail-file" {
+                            if field.kind == "fold" || field.key == "detail-file" || field.key == "size-summary" {
                                 FoldAnchor(id: field.id, target: scrollTarget).allowsHitTesting(false)
                             }
                         }
@@ -1370,9 +1392,14 @@ private struct FormBody: View {
                 }.onChange(of: jumpToVersions) { _ in
                     reveal(page.field("viewing-options")?.id)
                 }.onChange(of: expanded) { [before = expanded] ids in
-                    reveal(ids.subtracting(before).first)
-                }.onChange(of: page.field("selection")?.on) { shown in
-                    if shown == true { reveal(page.field("selection")?.id) }
+                    let added = ids.subtracting(before)
+                    if let selection = page.field("selection"), added.contains(selection.id),
+                       page.field("size-summary") != nil { return }
+                    reveal(added.first)
+                }.onChange(of: page.sizeResult) { id in
+                    if let id {
+                        scrollTarget.reveal(id, inset: WorkspaceControls.height + 14, reduced: reduced, minimal: true)
+                    }
                 }.onDisappear { scrollTarget.stop() }
             }.frame(maxHeight: pinList ? documentHeight : nil)
             AnyView(bottomBar).fixedSize(horizontal: false, vertical: true).measured(for: page, part: ".foot")
