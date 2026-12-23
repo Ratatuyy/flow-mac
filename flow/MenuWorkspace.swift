@@ -225,9 +225,15 @@ struct WorkspacePage: Decodable {
     private func start(preparing: Bool = false) {
         failed = false
         let process = Process(), requests = Pipe(), updates = Pipe()
-        let binary = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("python")
-        process.executableURL = binary
-        process.arguments = ["-I", "-m", "flow.menu_ui"] + (preparing ? ["--prepare"] : [])
+        let bin = Bundle.main.executableURL!.deletingLastPathComponent()
+        let app = bin.deletingLastPathComponent().appendingPathComponent("Flow.app/Contents/MacOS/Flow")
+        if FileManager.default.isExecutableFile(atPath: app.path) {
+            process.executableURL = app
+            process.arguments = [preparing ? "--prepare" : "--workspace"]
+        } else {
+            process.executableURL = bin.appendingPathComponent("python")
+            process.arguments = ["-I", "-m", "flow.menu_ui"] + (preparing ? ["--prepare"] : [])
+        }
         process.standardInput = requests.fileHandleForReading
         process.standardOutput = updates.fileHandleForWriting
         process.standardError = FileHandle.nullDevice

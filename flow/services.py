@@ -84,7 +84,17 @@ def install_service(name, enabled=None):
 
         start_daemon(args, HOME / "logs" / "torrent.log")
         return
-    args = [sys.executable, "-m", "flow", "worker" if name == "worker" else "watch-server"]
+    from . import mac_agent
+    try:
+        bundle = mac_agent.installed_bundle(strict=True) if name == "worker" else None
+        if bundle:
+            mac_agent.verify(bundle)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise FlowError(_t("Не удалось проверить Flow.app. Повторите установку Flow.")) from None
+    if bundle:
+        args = [str(bundle / mac_agent.MAIN), "--worker"]
+    else:
+        args = [sys.executable, "-m", "flow", "worker" if name == "worker" else "watch-server"]
     p = service_file(name)
     p.parent.mkdir(exist_ok=True)
     data = {
@@ -100,6 +110,8 @@ def install_service(name, enabled=None):
         # Transfers are requested by the user; Background throttles their I/O.
         "ProcessType": "Interactive",
     }
+    if bundle:
+        data["AssociatedBundleIdentifiers"] = [mac_agent.IDENTIFIER]
     # Own Flow service files only; no existing third-party service is edited.
     p.write_bytes(plistlib.dumps(data))
     p.chmod(0o600)

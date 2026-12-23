@@ -1,6 +1,16 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Как разрешить доступ к Safari на Mac?': 'How do I allow Safari access on Mac?',
+    'Для обычных загрузок этот шаг можно пропустить. Если YouTube требует вход, включите «Вход в YouTube через Safari» в диагностике и сохраните настройки.': 'Skip this step for ordinary downloads. If YouTube requires sign-in, enable “Use Safari for YouTube sign-in” in Diagnostics and save.',
+    'Если macOS блокирует Safari, откройте настройки конфиденциальности. Добавьте показанную в Finder программу Flow.app кнопкой «+» или перетащите её в список. Не добавляйте Python.': 'If macOS blocks Safari access, open Privacy & Security. Use + to add the Flow.app shown in Finder or drag it into the list. Do not add Python.',
+    'Полный доступ к диску шире доступа к Safari. Он распространяется на личные данные других программ и процессы, которые запускает Flow. Включайте его только если доверяете сборке.': 'Full Disk Access goes beyond Safari. It covers personal data in other apps and can extend to processes started by Flow. Enable it only if you trust this build.',
+    'Показать Flow.app в Finder': 'Show Flow.app in Finder',
+    'Открыть «Полный доступ к диску»': 'Open Full Disk Access',
+    'После изменения разрешений перезапустите Flow, когда очередь свободна. Проверьте ссылку в строке меню через «Размер и сведения». После обновления macOS может запросить разрешение снова.': 'After changing permissions, restart Flow when the queue is idle. Use Size and details in the menu bar to check your link. macOS may require permission again after an update.',
+    'Отдельная Flow.app в этой установке недоступна. Не выдавайте доступ Python. Для сборки на Mac установите Command Line Tools и повторите установку Flow.': 'This installation has no separate Flow.app. Do not grant access to Python. Install Command Line Tools on your Mac and reinstall Flow.',
+    'Не удалось проверить Flow.app или открыть окно. Перезапустите Flow. Не добавляйте в разрешения другие программы.': 'Could not verify Flow.app or open this window. Restart Flow. Do not add other programs to the permission list.',
+    'Не удалось проверить Flow.app. Повторите установку Flow.': 'Could not verify Flow.app. Reinstall Flow.',
     'Загрузчик не поддерживает данные входа этого Chrome.': 'The downloader cannot use sign-in data from this Chrome version.',
     'Проверить компоненты': 'Check components',
     'Обновить компоненты': 'Update components',

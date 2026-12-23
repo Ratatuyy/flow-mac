@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.18.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.19.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 You need macOS, Git and access to the repository. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
 
 ```sh
-git clone --depth 1 --branch v1.18.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.19.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 **Next launch** · Run `~/.local/bin/flow`, or simply `flow` if `~/.local/bin` is in your PATH. To change languages, use the button on the welcome screen or in Settings. The command `~/.local/bin/flow language en` also selects English for the next launch.
@@ -117,7 +117,15 @@ Try **Size and details** without signing in. If prompted, open **Settings → Di
 2. Sign in to YouTube in the separate Chrome window for Flow. Close that window and click **Save** in Flow. Your usual Chrome profile stays separate. Keep this window for YouTube only.
 3. Retry **Size and details**. For a failed queue item, click **Resume**.
 
-Sign-in is off by default. For individual HTTPS YouTube video links, the downloader can [use the selected browser](https://github.com/yt-dlp/yt-dlp#filesystem-options). Safari is also available. It reads the shared Safari cookie store, including other sites. If macOS denies access, Flow tries the public video without signing in. Leave Safari privacy settings and Full Disk Access unchanged.
+Sign-in is off by default. For individual HTTPS YouTube video links, the downloader can [use the selected browser](https://github.com/yt-dlp/yt-dlp#filesystem-options). Safari is also available. It reads the shared Safari cookie store, including other sites. If macOS denies access, Flow tries the public video without signing in. Leave Safari privacy settings unchanged.
+
+If macOS denies access after you enable Safari sign-in, open **Settings → Diagnostics → How do I allow Safari access on Mac?**. The same guide is available during the first setup step.
+
+1. Click **Show Flow.app in Finder**. This is the current background app. You do not need to launch it manually.
+2. If you trust this build, click **Open Full Disk Access** and drag the selected Flow.app into the list. There is no need to grant access to Python or Terminal for Flow.
+3. When the queue is idle, restart the service with `flow service stop` followed by `flow service start`. Check **Size and details** from the Mac menu bar. Terminal can have different permissions.
+
+[Full Disk Access](https://support.apple.com/guide/mac-help/mchl211c911f/mac) covers other apps’ personal data and can extend to processes started by Flow. You can skip this step or revoke access in macOS settings. Ordinary downloads without Safari sign-in do not require it. Flow.app is built and signed locally during installation with Command Line Tools. After updates you may need to select the new app again.
 
 Some Chrome versions on Mac are incompatible with yt-dlp. If Flow reports this error, check component updates instead of entering your password again. If there is no compatible version, try Safari. If both are unavailable, wait for a downloader fix.
 

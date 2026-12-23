@@ -57,11 +57,20 @@ def running(*, include_starting=False):
     return False
 
 
+def menu_command():
+    from .mac_agent import installed_bundle, MAIN
+
+    bundle = installed_bundle()
+    if bundle:
+        return [str(bundle / MAIN), "--menu"]
+    return [sys.executable, "-I", "-m", "flow.menubar"]
+
+
 def start_if_enabled():
     # Never block the queue on the optional UI, including the initial Swift build.
     try:
         if enabled() and not running(include_starting=True):
-            return subprocess.Popen([sys.executable, "-I", "-m", "flow.menubar"], cwd=HOME,
+            return subprocess.Popen(menu_command(), cwd=HOME,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
     except (OSError, sqlite3.Error, ValueError):
@@ -336,7 +345,8 @@ def main():
                 except subprocess.TimeoutExpired:
                     helper.terminate()
     if restart:
-        os.execv(sys.executable, [sys.executable, "-I", "-m", "flow.menubar"])
+        command = menu_command()
+        os.execv(command[0], command)
 
 
 if __name__ == "__main__":

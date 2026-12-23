@@ -62,9 +62,9 @@ def explain(message, source=""):
                      "In Diagnostics click “Sign in to YouTube…”. Sign in in the separate window, close it and save settings. If already signed in, try later. YouTube can still reject a request."), "tools")
     if "нет доступа к cookies safari" in text or "cannot access safari cookies" in text:
         return info(("Не удалось прочитать cookies Safari",
-                     "macOS не дала загрузчику прочитать данные Safari. Без входа YouTube просит проверку. Если ваш Chrome совместим, в диагностике нажмите «Войти в YouTube…», войдите и сохраните настройки. Не давайте программе полный доступ к диску ради одной загрузки."),
+                     "macOS не дала Flow прочитать данные Safari. В диагностике откройте «Как разрешить доступ к Safari на Mac?». Не выдавайте полный доступ к диску Python."),
                     ("Safari cookies unavailable",
-                     "macOS denied access to Safari. YouTube requires sign-in. In Diagnostics click “Sign in to YouTube…” to use a separate Chrome window, sign in and save. Avoid granting full disk access for one download."), "tools")
+                     "macOS denied Flow access to Safari. In Diagnostics open “How do I allow Safari access on Mac?”. Do not give Python Full Disk Access."), "tools")
     if "youtube не принял вход из safari" in text or "youtube did not accept the safari session" in text:
         return info(("YouTube не принял вход из Safari",
                      "В обычном окне Safari откройте YouTube и проверьте, что виден ваш профиль. Если вход уже выполнен, повторите позже. YouTube может отклонять запросы загрузчика даже после входа."),

@@ -10,6 +10,7 @@ from textual.widgets import Button, Input, Select, Static, Switch
 from .appearance import LAYOUTS, PALETTES
 from .config import GIB, config
 from . import youtube_profile
+from .permission_view import SafariAccess
 from .safety import FlowError
 from .update_view import UpdatePanel, VideoUpdater
 from .i18n import translate as _t, SWITCH
@@ -134,6 +135,7 @@ class Preferences(Vertical):
                                 yield Static(_t("Вход нужен только по запросу YouTube. Откройте отдельное окно, войдите, закройте его и сохраните настройку. Flow использует cookies только этого профиля. Не открывайте в нём другие сайты. YouTube может ограничить аккаунт."), classes="muted", id="youtube-chrome-note")
                             if key == "youtube_safari":
                                 yield Static(_t("Войдите на YouTube в обычном окне Safari. Для роликов YouTube загрузчик прочитает общее хранилище cookies Safari, включая другие сайты. Файл выбирать не нужно. YouTube может ограничить аккаунт."), classes="muted", id="youtube-safari-note")
+                                yield SafariAccess()
                         if section == "folders":
                             yield Static(_t("В имени можно использовать {title}, {id} и {playlist}."), classes="muted")
                         if section == "space":

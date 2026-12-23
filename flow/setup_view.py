@@ -20,6 +20,7 @@ from .components import BREW_RELEASE, IINA_SITE, PACKAGES, brew_page, check_tool
 from .config import config, save_config, tool
 from .db import Database
 from .update_view import VideoUpdater
+from .permission_view import SafariAccess
 from .dialogs import choose_folder
 from .safety import FlowError, remote, volume_identity
 from .i18n import translate as _t, SWITCH, OTHER_LANGUAGE, set_language
@@ -154,6 +155,7 @@ class QuickSetup(ModalScreen):
                             yield Static(_t("Для видео с сайтов выберите yt-dlp, Deno и FFmpeg. Для Google Диска "
                                          "нужен rclone, для просмотра — IINA. Для торрентов нужен Transmission "
                                          "и сеть, где разрешён P2P. «Далее» пропускает установку."))
+                        yield SafariAccess("setup")
                         with Collapsible(title=_t("Как установить вручную?"), id="setup-manual-help"):
                             yield Static(_t("Если macOS запросит инструменты "
                                          "разработчика, подтвердите установку. Затем нажмите «Проверить снова»."))

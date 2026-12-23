@@ -376,3 +376,21 @@ async def test_first_run_shows_upgradable_tools_without_install_or_browser(monke
         assert "2026.02.01" in str(wizard.query_one("#setup-video-versions", Static).render())
         assert not config()["youtube_safari"] and not config()["youtube_chrome_flow"]
         assert await pilot.click("#setup-next")
+
+
+async def test_safari_access_is_optional_in_first_setup(monkeypatch, tmp_path):
+    from flow import mac_agent
+    with Database().connect() as conn:
+        conn.execute("DELETE FROM settings")
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(FlowApp, "start_worker", lambda self: None)
+    monkeypatch.setattr(setup_view, "mounted_volumes", lambda: [])
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    monkeypatch.setattr(mac_agent, "installed_bundle", lambda **kw: tmp_path / "Flow.app")
+    app = FlowApp()
+    async with app.run_test(size=(80, 28)) as pilot:
+        setup = await ready_setup(app, pilot)
+        assert setup.query_one("#setup-access").collapsed
+        assert setup.query_one("#setup-access-privacy")
+        assert not config()["youtube_safari"]
+        assert await pilot.click("#setup-next")

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flow-mac"
-version = "1.18.0"
+version = "1.19.0"
 description = "Надёжные загрузки и облачная медиатека для macOS"
 requires-python = ">=3.11"
 dependencies = ["textual>=6,<7", "httpx[http2]>=0.28,<0.29"]
@@ -19,7 +19,7 @@ flow = "flow.cli:main"
 packages = ["flow"]
 
 [tool.setuptools.package-data]
-flow = ["*.tcss", "*.html", "*.md", "*.js", "*.LICENSE", "*.VERSION", "*.swift", "*.svg"]
+flow = ["*.tcss", "*.html", "*.md", "*.js", "*.LICENSE", "*.VERSION", "*.swift", "*.m", "*.icns", "*.svg"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

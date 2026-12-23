@@ -68,6 +68,8 @@ def activate(target):
     from . import services
     base, launcher = location()
     previous = current_target(base, launcher)
+    from .mac_agent import prepare
+    prepare(target)
     worker = services.running("worker") or bool(services.service_info("worker"))
     stopped = False
     switched = False
