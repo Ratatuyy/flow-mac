@@ -61,7 +61,7 @@ def request(view, key, op="press", value=None):
 
 async def act(app, pilot, key, op="press", value=None):
     assert app.apply(request(app.view(), key, op, value)), key
-    if key == "history-details":
+    if key in ("details", "history-details"):
         # Match serve(): Details joins the screen stack before its fields
         # are mounted. Read the same complete screen the native panel gets.
         from flow.ui import Details
