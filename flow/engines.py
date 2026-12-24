@@ -139,6 +139,12 @@ def _video(source, stage, options, guard, progress):
             inputs.append(path)
             transferred += path.stat().st_size
         tracks = [(f"{i}:a:0", track) for i, track in enumerate(selected, 1)]
+    if options.get("before_mux"):
+        # An embedded audio donor may include another full video we won't map.
+        needed = media.stat().st_size
+        if not embedded and not donor:
+            needed += sum(path.stat().st_size for path in inputs)
+        options["before_mux"](needed)
     result = mux(stage, media, inputs, tracks, container, guard, progress)
     ready.write_text(json.dumps({"name": result.name}))
     return result
@@ -146,10 +152,12 @@ def _video(source, stage, options, guard, progress):
 
 def _download_media_part(source, stage, options, guard, progress):
     stage.mkdir(exist_ok=True)
-    return _download_video(source, stage, options, guard, progress)
+    # FFmpeg maps these inputs into the requested container at the very end.
+    # Remuxing each first wastes an entire copy of the picture on disk.
+    return _download_video(source, stage, options, guard, progress, intermediate=True)
 
 
-def _download_video(source, stage, options, guard, progress):
+def _download_video(source, stage, options, guard, progress, *, intermediate=False):
     ready = stage / "output.json"
     if ready.exists():
         p = stage / json.loads(ready.read_text())["name"]
@@ -184,7 +192,7 @@ def _download_video(source, stage, options, guard, progress):
     ]
     if options.get("audio_only"):
         args += ["--extract-audio", "--audio-format", options.get("audio_format", "m4a")]
-    else:
+    elif not intermediate:
         args += [
             "--merge-output-format",
             options.get("container", "mkv"),
@@ -239,11 +247,17 @@ def _download_video(source, stage, options, guard, progress):
         p
         for p in stage.iterdir()
         if p.is_file()
-        and p.suffix.lower() in (".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".ogg", ".mov")
+        and p.suffix.lower() in (".mp4", ".mkv", ".webm", ".m4a", ".mp3", ".opus", ".flac", ".ogg", ".mov", ".m4v", ".mka", ".oga", ".ts")
     ]
     if not candidates:
         raise FlowError(_t("Загрузчик не создал готовый медиафайл"))
-    media = max(candidates, key=lambda p: p.stat().st_size)
+    # A failed postprocessor can leave partial containers beside the actual
+    # output. Prefer yt-dlp's after_move path, never a larger stale sibling.
+    result = stage / "result.txt"
+    lines = result.read_text().splitlines() if result.is_file() else []
+    media = Path(lines[-1]) if lines else max(candidates, key=lambda p: p.stat().st_size)
+    if media not in candidates or media.is_symlink():
+        raise FlowError(_t("Загрузчик не создал готовый медиафайл"))
     probe = subprocess.run(
         [tool("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "json", str(media)],
         capture_output=True,

@@ -28,6 +28,7 @@ from .safety import (
     safe_relative,
     safe_staging,
     space_guard,
+    space_message,
     synced,
     transfer_file,
 )
@@ -81,8 +82,10 @@ class Executor:
             p = Path(self.job["dest"])
             while not p.exists():
                 p = p.parent
-            if shutil.disk_usage(p).free < float(self.cfg["min_free_gib"]) * GIB:
-                raise WaitSpace(_t("На накопителе назначения достигнут резерв свободного места"))
+            free = shutil.disk_usage(p).free
+            reserve = float(self.cfg["min_free_gib"]) * GIB
+            if free < reserve:
+                raise WaitSpace(space_message(free, reserve))
 
     def recent_eta(self, now):
         return self.last_estimate if now - self.estimate_at < 12 else 0
@@ -397,7 +400,11 @@ class Executor:
                     self.db.update(
                         self.job["id"], error=_t("Источник требует объединения потоков: используется надёжный режим")
                     )
-                path = engines.video(self.job["source"], self.stage, self.options, self.guard, self.progress)
+                def before_mux(expected):
+                    self.guard()
+                    space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
+                path = engines.video(self.job["source"], self.stage, dict(self.options, before_mux=before_mux),
+                                     self.guard, self.progress)
                 self.state("verifying", progress=1)
                 name = self.options.get("name") or output_name(meta, self.options)
                 name = (

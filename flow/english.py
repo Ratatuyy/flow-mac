@@ -1355,4 +1355,7 @@ EN = {
     'Включая временные': 'Includes staged',
     'YouTube вернул другой ролик или подборку. Проверьте ссылку на одно видео.': 'YouTube returned a different video or a collection. Check the individual video link.',
     'Останавливается': 'Stopping',
+    'Освободите ещё {}. Свободно {}, резерв {}.': 'Free up another {}. {} available, {} reserved.',
+    'Полученные части сохранены. Для сборки видео и звука нужно место под итоговый файл. После освобождения места нажмите «Продолжить».': 'Downloaded parts are safe. Combining video and audio requires space for the final file. Free up space and click Resume.',
+    'Освободите место и нажмите «Продолжить».': 'Free up space and click Resume.',
 }

@@ -1499,6 +1499,12 @@ class FlowApp(App):
                                                                fraction=fraction, at=j["progress_at"] or 0)
                             if j["state"] == "error" and j["error"]:
                                 table.menu_progress[j["id"]]["problem"] = explain(j["error"], j["source"])
+                            elif j["state"] == "waiting_space" and j["error"]:
+                                table.menu_progress[j["id"]]["problem"] = {
+                                    "title": j["error"],
+                                    "steps": _t("Полученные части сохранены. Для сборки видео и звука нужно место под итоговый файл. После освобождения места нажмите «Продолжить».")
+                                    if j["kind"] == "video" else _t("Освободите место и нажмите «Продолжить».")
+                                }
                         percent = int(fraction * 100)
                         percent_text = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
                         filled = min(5, max(0, round(fraction * 5)))

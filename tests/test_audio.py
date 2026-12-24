@@ -137,3 +137,29 @@ def test_bad_audio_cannot_be_published(tmp_path, monkeypatch):
         audio.mux(tmp_path, "video", ["ru"], [("1:a:0", None)], "mkv", lambda: None, lambda *a: None)
     assert "1:a:0" in commands[0] and "0:a" in commands[1]
     assert not (tmp_path / "media-audio.mkv").exists()
+
+
+def test_intermediate_does_not_remux_or_pick_an_aborted_copy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from flow import engines
+
+    picture = tmp_path / "picture"
+    picture.mkdir()
+    source = picture / "media.mp4"
+    source.write_bytes(b"source")
+    (picture / "media.mkv").write_bytes(b"aborted copy")
+    (picture / "result.txt").write_text(str(source) + "\n")
+    commands = []
+    monkeypatch.setattr(engines, "video_request", lambda _, options, fetch: fetch([]))
+    monkeypatch.setattr(engines, "monitored", lambda cmd, *args: commands.append(cmd))
+    monkeypatch.setattr(engines, "tool", lambda name: name)
+    monkeypatch.setattr(engines.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0))
+    assert engines._download_media_part("https://example.org/clip", picture, {}, lambda: None, print) == source
+    assert "--remux-video" not in commands[0]
+
+
+def test_space_error_accounts_for_output_and_reserve():
+    from flow.safety import space_message
+
+    reason = space_message(10_900_000_000, 8_000_000_000, 4_805_551_736)
+    assert "2.0" in reason and "10.9" in reason and "8.0" in reason

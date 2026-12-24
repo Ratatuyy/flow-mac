@@ -131,6 +131,16 @@ def tree_size(path: Path, *, cancel=None, include=None) -> int:
     return size
 
 
+def space_message(free, reserve, expected=0):
+    from .config import pretty_bytes
+
+    missing = max(1, int(reserve + expected - free))
+    # Round up so following the advice doesn't immediately hit the same guard.
+    amount = pretty_bytes(((missing + 99999999) // 100000000) * 100000000)
+    return _t("Освободите ещё {}. Свободно {}, резерв {}.").format(
+        amount, pretty_bytes(free), pretty_bytes(reserve))
+
+
 def space_guard(stage: Path, reserve: float, limit: float, expected=0) -> None:
     from .config import GIB
 
@@ -138,7 +148,7 @@ def space_guard(stage: Path, reserve: float, limit: float, expected=0) -> None:
     stage.mkdir(parents=True, exist_ok=True, mode=0o700)
     free = shutil.disk_usage(stage).free
     if free < reserve * GIB + expected:
-        raise WaitSpace(_t("Недостаточно свободного места с учётом защитного резерва"))
+        raise WaitSpace(space_message(free, reserve * GIB, expected))
     if tree_size(stage) + expected > limit * GIB:
         raise WaitSpace(_t("Достигнут лимит временной рабочей области Flow"))
 
