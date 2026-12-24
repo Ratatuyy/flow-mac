@@ -60,7 +60,7 @@ def reveal(bundle):
     _run("/usr/bin/open", SETTINGS_URL)
 
 
-def open_interface():
+def open_interface(*, after_update=False):
     """Finder requests presentation only. It never changes the menu preference."""
     from . import menubar
     from .safety import FlowError
@@ -68,7 +68,10 @@ def open_interface():
         raise ValueError("Inactive Flow")
     if menubar.enabled():
         try:
-            menubar.request_panel()
+            if after_update:
+                menubar.reopen_after_update()
+            else:
+                menubar.request_panel()
             return
         except (FlowError, OSError, subprocess.SubprocessError):
             pass

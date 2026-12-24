@@ -71,6 +71,9 @@ def activate(target):
     previous = current_target(base, launcher)
     from .mac_agent import prepare, link_application
     prepare(target)
+    from . import menubar
+    reopen = (previous and previous != target and sys.platform == "darwin"
+              and target == Path(sys.prefix) / "bin/flow" and menubar.running(include_starting=True))
     worker = services.running("worker") or bool(services.service_info("worker"))
     stopped = False
     switched = False
@@ -106,6 +109,14 @@ def activate(target):
             if not services.running("worker"):
                 subprocess.run([str(previous), "service", "start"], cwd=base, capture_output=True, timeout=45, check=True)
         raise
+
+    if reopen:
+        # Switching the launcher retires the original UI, including the
+        # process that requested this update. Hand off to the new Python.
+        with contextlib.suppress(OSError):
+            subprocess.Popen([sys.executable, "-I", "-m", "flow.menubar", "--after-update"],
+                             cwd=base, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def source_version(source):
@@ -153,6 +164,12 @@ def install(source, *, expected=None, report=lambda message: None):
             run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "install",
                  "--no-input", "--constraint", str(source / "requirements.lock"), str(source)], 360,
                 _t("Не удалось установить зависимости. Проверьте доступ к PyPI и место на Mac."))
+            if expected and sys.platform == "darwin":
+                from . import menubar
+                if menubar.running(include_starting=True):
+                    report(_t("Готовим панель Flow…"))
+                    run([python, "-I", "-c", "from flow.menubar import compile_menu; compile_menu()"],
+                        380, _t("Не удалось собрать панель Flow. Проверьте Command Line Tools."))
             report(_t("Проверяем сборку и состояние очереди…"))
             run([python, "-I", "-m", "pip", "check"], 30, _t("Не все зависимости установлены."))
             run([python, "-I", "-c", "import flow.ui,flow.worker,flow.cli,sys; "

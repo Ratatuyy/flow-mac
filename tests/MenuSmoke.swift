@@ -7,7 +7,7 @@ import SwiftUI
     view.layoutSubtreeIfNeeded()
     let b = view.bounds
     precondition(abs(b.height - view.intrinsicContentSize.height) < 1, "Panel clipped its contents")
-    precondition(b.width >= 300 && b.height > 100, "Empty popover")
+    precondition(b.width >= 300 && b.height >= 100, "Empty popover")
     let bitmap = view.bitmapImageRepForCachingDisplay(in: b)!
     view.cacheDisplay(in: b, to: bitmap)
     // The window server composites the desktop material outside NSHostingView.
@@ -467,6 +467,24 @@ import SwiftUI
             if period == "null" { closedQueue = model.hub.page }
             precondition(app.panel.frame.height <= fullHeight)
         }
+        // A running install uses one compact layout from preparation to the last byte.
+        let previousQueue = model.hub.page!
+        for step in [-1.0, 0.42, 1.0] {
+            let raw = """
+            {"seq":7,"page":"settings","modal":"InstallDialog","screen":"I","revision":"3",
+             "choices":"1","notice":"","warning":false,"fields":[
+              {"id":"1","key":"install-heading","kind":"heading","text":"Устанавливаем обновление Flow 1.2.3","depth":0,"disabled":false},
+              {"id":"2","key":"install-progress","kind":"text","text":"Проверяем сборку и состояние очереди…","depth":0,"disabled":false,"progress":\(step)}]}
+            """
+            model.hub.route = "settings"
+            model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+            await verifyTransition(growing: false)
+            precondition(app.panel.frame.height == 100)
+            if step == 0.42 { capture(host, "install") }
+        }
+        model.hub.route = "queue"
+        model.hub.page = previousQueue
+        await verifyTransition(growing: true)
         // Reverse a collapse before its delayed cleanup can discard the chart.
         let openQueue = model.hub.page!
         let before = app.panel.frame.height

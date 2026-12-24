@@ -1,8 +1,8 @@
-# Flow 1.21.1 · User guide
+# Flow 1.21.2 · User guide
 
 ## Get started
 
-After installing from a DMG, open Flow from Applications and use the menu bar icon. Flow checks GitHub about once a minute while the menu or terminal interface is running. When an update appears, finish or pause transfers and click the arrow beside Settings to install and restart. If macOS prevents automatic replacement, drag the new Flow.app into Applications and choose Replace. You can disable checks or check manually in Settings → Updates. Allow Safari access only if using Safari sign-in.
+After installing from a DMG, open Flow from Applications and use the menu bar icon. Flow checks GitHub about once a minute while the menu or terminal interface is running. When an update appears, finish or pause transfers and click the arrow beside Settings to install and restart. If macOS prevents automatic replacement, drag the new Flow.app into Applications and choose Replace. The ↻ icon means there is no recent check. Both arrows disappear when Flow has confirmed you are up to date. You can disable checks or check manually in Settings → Updates. Allow Safari access only if using Safari sign-in.
 
 Open **Quick setup** from Help or Settings. A check mark means a tool is ready. Select a missing tool to include it in the installation. A solid dot marks your choices. Install uses Homebrew and shows the current tool. After a manual installation, check again.
 

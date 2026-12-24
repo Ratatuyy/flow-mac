@@ -73,6 +73,11 @@ struct Field: Decodable, Equatable, Identifiable {
     let trend: [GraphPoint]?
     let viewport: HistoryViewport?
     var label: String { text ?? "" }
+    func jobID(at row: Int? = nil) -> String? {
+        guard key == "jobs", let position = row ?? index, let transfers,
+              transfers.indices.contains(position) else { return nil }
+        return transfers[position].id
+    }
     var selectedTitle: String {
         if let index, let options, options.indices.contains(index) { return options[index] }
         return label
@@ -92,6 +97,11 @@ struct WorkspacePage: Decodable {
     let picker: Picker?
     func field(_ key: String) -> Field? { fields.first { $0.key == key } }
 
+    var installation: Field? {
+        guard modal == "InstallDialog", let step = field("install-progress"), step.progress != nil else { return nil }
+        return step
+    }
+
     var sizeResult: String? {
         guard page == "new", modal.isEmpty, loading != "analysis", loading != "size",
               field("selection")?.on == true, let summary = field("size-summary"),
@@ -103,6 +113,7 @@ struct WorkspacePage: Decodable {
     // Long names, notices and small displays still use the scrollable body.
     var preferredHeight: CGFloat {
         switch modal {
+        case "InstallDialog" where installation != nil: return 70
         case "Confirm", "InstallDialog": return 262
         case "WatchActions":
             let item = field("watch-item")?.media?.first
@@ -381,13 +392,18 @@ struct WorkspacePage: Decodable {
         if !id.isEmpty, op != "picked", op != "tab", origin?.page != route { return }
         if op == "press", busy > 0 { return }
         seq += 1
-        let event: [String: Any] = ["op": op, "seq": seq, "id": id, "value": value,
+        var event: [String: Any] = ["op": op, "seq": seq, "id": id, "value": value,
                                     "screen": origin?.screen ?? "", "revision": origin?.revision ?? "",
                                     "choices": origin?.choices ?? ""]
+        let jobs = origin?.field("jobs")
+        let selectingJob = op == "choose" && jobs?.id == id
+        if selectingJob || op == "press" {
+            event["job"] = jobs?.jobID(at: selectingJob ? value as? Int : nil)
+        }
         guard var line = try? JSONSerialization.data(withJSONObject: event) else { seq -= 1; return }
         if op == "edit", let text = value as? String { drafts[id] = (seq, text) }
         if op == "check", let state = value as? Bool { checks[id] = (seq, state) }
-        if op == "press" { busy = seq }
+        if op == "press" || selectingJob { busy = seq }
         line.append(10)
         let bytes = line
         writes.async { try? input.write(contentsOf: bytes) }
@@ -1019,6 +1035,7 @@ struct WorkspaceView: View {
 
     private var contentHeight: CGFloat {
         guard let page = hub.page else { return loadingHeight }
+        if page.installation != nil && !hub.failed { return page.preferredHeight }
         if page.fitsContent {
             if let doc = sizes[page.screen + ".doc"], let footer = sizes[page.screen + ".foot"] {
                 return height(document: doc, footer: footer)
@@ -1072,7 +1089,7 @@ struct WorkspaceView: View {
         default: return "Flow"
         }
     }
-    var body: some View {
+    private var workspace: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 Button { hub.goBack() } label: {
@@ -1109,6 +1126,27 @@ struct WorkspaceView: View {
                 }
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let page = hub.page, !hub.failed, let step = page.installation, let progress = step.progress {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(page.field("install-heading")?.label ?? "Flow")
+                        .font(.system(size: 14, weight: .medium)).lineLimit(1).minimumScaleFactor(0.83)
+                    if progress < 0 { ActivityLine(tint: tint) }
+                    else { TransferBar(fraction: progress, tint: tint).frame(height: 3) }
+                    let label = progress < 0 ? step.label :
+                        tr("Загружаем с GitHub", "Downloading from GitHub") + " · " + String(Int((progress * 100).rounded())) + "%"
+                    RollingRate(value: label).font(.system(size: 12))
+                        .foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .animation(transition, value: progress < 0)
+            } else {
+                workspace
             }
         }
         .animation(transition, value: hub.page?.screen)
@@ -1434,8 +1472,13 @@ private struct FormBody: View {
                 .onChange(of: showFile) { opened in
                     reveal(opened ? page.field("detail-file")?.id : nil)
                 }
-                .onChange(of: page.field("jobs")?.period != nil) { shown in
-                    if shown && (page.field("jobs")?.index ?? 0) > 0 {
+                .onChange(of: page.field("jobs")?.jobID()) { id in
+                    if let id {
+                        withAnimation(unfold) { reader.scrollTo(id, anchor: .center) }
+                    }
+                }
+                .onChange(of: page.field("jobs")?.period != nil) { [previous = page.field("jobs")?.jobID()] shown in
+                    if shown && previous == page.field("jobs")?.jobID() && (page.field("jobs")?.index ?? 0) > 0 {
                         withAnimation(unfold) { reader.scrollTo("queue-chart", anchor: .bottom) }
                     }
                 }.onChange(of: jumpToVersions) { _ in
@@ -1795,12 +1838,6 @@ private struct FormBody: View {
             }.padding(12).background(tint.opacity(0.095), in: RoundedRectangle(cornerRadius: 15))
         } else if f.key == "setup-live" {
             PackageRows(rows: f.rows ?? [], tint: tint, ink: ink, fraction: f.progress)
-        } else if f.key == "install-progress", let progress = f.progress {
-            VStack(alignment: .leading, spacing: 9) {
-                RollingRate(value: f.label)
-                if progress < 0 { ActivityLine(tint: tint) }
-                else { TransferBar(fraction: progress, tint: tint).frame(height: 4) }
-            }
         } else if f.key == "setup-brew", let check = page.field("setup-recheck") {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { action(f, main: true).fixedSize(); action(check, main: true).fixedSize() }
@@ -2053,7 +2090,14 @@ private struct FormBody: View {
         let select = { if !active { hub.send("choose", id: field.id, value: index, from: page) } }
         return VStack(alignment: .leading, spacing: 7) {
             if index > 0 { Divider().padding(.vertical, 3) }
-            FileTitle(text: row[0], select: select).id(reading?.id ?? row[0]).foregroundStyle(active ? ink : secondaryInk)
+            HStack(spacing: 6) {
+                if active && (field.transfers?.count ?? 0) > 1 {
+                    Capsule().fill(tint).frame(width: 3, height: 14)
+                        .accessibilityHidden(true).transition(.opacity)
+                }
+                FileTitle(text: row[0], select: active ? nil : select)
+                    .id("title." + (reading?.id ?? row[0])).foregroundStyle(active ? ink : secondaryInk)
+            }
             Button(action: select) {
                 VStack(spacing: 7) {
                     TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58)).frame(height: 5)
@@ -2077,8 +2121,13 @@ private struct FormBody: View {
                     if row[5] != "—" { RollingRate(value: tr("Осталось ", "Left ") + row[5]) }
                 }.font(.system(size: 11.5)).monospacedDigit().onTapGesture(perform: select)
             }
-        }.animation(unfold, value: active)
-            .animation(unfold, value: row[1])
+        }
+        .contentShape(Rectangle())
+        .background {
+            if !active { Color.clear.contentShape(Rectangle()).onTapGesture(perform: select) }
+        }
+        .animation(unfold, value: active)
+        .animation(unfold, value: row[1])
     }
 
     func queuePlot(_ field: Field, _ row: [String]) -> some View {
@@ -2773,6 +2822,10 @@ struct HeaderActions: View {
                 button("arrow.down.circle.fill", model.tr("Установить и перезапустить Flow ", "Install and relaunch Flow ") + tag, true) {
                     hub.show("settings", section: "release")
                 }.transition(.scale.combined(with: .opacity))
+            } else if model.data.releaseUnknown == true {
+                button("arrow.clockwise", model.tr("Версия не проверена. Открыть обновления", "Version not verified. Open Updates"), false) {
+                    hub.show("settings", section: "updates")
+                }.foregroundStyle(.secondary)
             }
             button("gearshape", model.tr("Настройки", "Settings"), hub.route == "settings") {
                 withAnimation(reduced ? nil : .easeInOut(duration: 0.18)) { model.settings = true }

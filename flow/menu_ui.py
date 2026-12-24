@@ -862,7 +862,11 @@ class Workspace(FlowApp):
             elif isinstance(widget, DataTable):
                 if widget.id == "watch-files" and current["loading"] == "folder":
                     return False
+                if widget.id == "jobs" and request.get("job", options[value]) != options[value]:
+                    return False
                 widget.move_cursor(row=value)
+                if widget.id == "jobs":
+                    self.refresh_job_summary()
                 if widget.id in ("analysis", "tp-files", "watch-files"):
                     widget.action_select_cursor()
             elif isinstance(widget, ListView):
@@ -879,6 +883,24 @@ class Workspace(FlowApp):
                     return False
                 widget.value = value
         elif op == "press" and isinstance(widget, Button) and request.get("revision") == current["revision"]:
+            if (current["page"] == "queue" and not current["modal"] and widget.id in
+                    {"pause", "resume", "queue-later", "remove", "cancel", "up", "details"}):
+                # Button.press posts an asynchronous event. Capture and dispatch
+                # now so a subsequent click cannot redirect it to another row.
+                jobs = self.query_one("#jobs", DataTable)
+                if not jobs.row_count:
+                    return False
+                try:
+                    job = self.selected_job()
+                    if not job or request.get("job", job["id"]) != job["id"]:
+                        return False
+                    if jobs.menu_progress.get(job["id"], {}).get("state") != job["state"]:
+                        self.refresh_queue()
+                        return False
+                    self.job_action(widget.id, job)
+                except Exception as exc:
+                    self.notify(str(exc), severity="error", timeout=8)
+                return True
             if widget.id == "native-file" and self.query_one("#source-kind", Select).value == "torrent":
                 self.picker = dict(id=str(next(self.serial)), kind="torrent", path="", batch=True)
                 return True

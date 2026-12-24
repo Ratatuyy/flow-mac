@@ -48,6 +48,7 @@ def profile_install():
     with (base / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         marker = base / "desktop-version"
+        replacing = marker.is_file() and marker.read_text().strip() != __version__
         if (current_target(base, launcher) != target or not marker.is_file()
                 or marker.read_text().strip() != __version__):
             mac_agent.verify(app)
@@ -56,7 +57,7 @@ def profile_install():
                 marker.write_text(__version__ + "\n")
     if config()["background"]:
         services.ensure_worker()
-    mac_agent.open_interface()
+    mac_agent.open_interface(after_update=replacing)
 
 
 def parent_is(binary):

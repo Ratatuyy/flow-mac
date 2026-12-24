@@ -75,6 +75,7 @@ struct PackageActivity: Decodable {
 struct Snapshot: Decodable {
     var packages: PackageActivity? = nil
     var release: String? = nil
+    var releaseUnknown: Bool? = nil
     var en = false
     var items: [Item] = []
     var count = 0
@@ -605,14 +606,14 @@ struct RollingRate: View {
 
 struct FileTitle: View {
     let text: String
-    var select: () -> Void = {}
+    var select: (() -> Void)? = nil
     var onResize: () -> Void = {}
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         Button {
-            select()
+            if let select { select(); return }
             withAnimation(reduced ? nil : .easeInOut(duration: 0.23)) { expanded.toggle() }
             onResize()
         } label: {
@@ -634,6 +635,7 @@ struct FileTitle: View {
                 .contentShape(Rectangle())
         }.buttonStyle(Press()).help(text).accessibilityLabel(text)
             .onChange(of: text) { _ in expanded = false }
+            .onChange(of: select != nil) { choosing in if choosing { expanded = false } }
             .onDisappear { expanded = false }
     }
 }

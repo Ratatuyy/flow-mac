@@ -1072,7 +1072,59 @@ async def test_menu_update_action_downloads_once_and_exposes_progress(app, monke
         try:
             assert not app.apply(request)
             assert calls == [("v9.0.0", True)]
-            assert find(app.view(), "install-progress")["progress"] == .42
+            view = app.view()
+            assert find(view, "install-heading")["text"] == "Устанавливаем обновление Flow 9.0.0"
+            assert find(view, "install-progress")["progress"] == .42
+            assert not {"install-no", "install-yes"}.intersection(f["key"] for f in view["fields"])
         finally:
             finish.set()
         await pilot.pause(.2)
+
+
+async def test_menu_queue_clicks_stay_with_the_selected_job(app, tmp_path, monkeypatch):
+    db = Database()
+    monkeypatch.setattr(app, "start_worker", lambda: None)
+    first, second, third = [db.add("video", "https://example.invalid/" + name, name, str(tmp_path), {})
+                            for name in ("one", "two", "three")]
+    db.update(first, state="downloading")
+    db.update(second, state="paused")
+    async with app.run_test(size=(140, 45)) as pilot:
+        view = await tab(app, pilot, "queue")
+
+        def choose(jid):
+            view = app.view()
+            rows = find(view, "jobs")["transfers"]
+            index = next(i for i, row in enumerate(rows) if row["id"] == jid)
+            assert app.apply(dict(request(view, "jobs", "choose", index), job=jid))
+            assert app.selected_job()["id"] == jid
+
+        stale = request(view, "pause")
+        choose(second)
+        assert not app.apply(stale)
+        assert not app.apply(dict(request(app.view(), "resume"), job=first))
+        assert app.apply(dict(request(app.view(), "resume"), job=second))
+        choose(third)  # Same event loop tick, before a queued Button.Pressed could fire.
+        await pilot.pause()
+        assert db.get(second)["run_requested"] and not db.get(third)["run_requested"]
+        assert db.get(first)["state"] == "downloading" and not db.job_control(first)
+        choose(second)
+        assert app.apply(dict(request(app.view(), "pause"), job=second))
+        choose(first)
+        assert db.get(second)["state"] == "paused" and not db.job_control(first)
+        db.update(first, state="done", finished=time.time())
+        db.update(third, state="downloading")
+        app.refresh_queue()
+        assert app.selected_job()["id"] == third
+        choose(second)
+        db.update(third, progress=.3)
+        app.refresh_queue()
+        assert app.selected_job()["id"] == second
+        assert app.apply(dict(request(app.view(), "remove"), job=second))
+        async with asyncio.timeout(4):
+            while len(app.screen_stack) < 2 or not app.screen.is_mounted:
+                await pilot.pause(.02)
+        assert "two" in str(app.view()["fields"])
+        await act(app, pilot, "yes")
+        assert db.get(second)["state"] == "cancelled"
+        assert db.get(first)["state"] == "done" and db.get(third)["state"] == "downloading"
+        assert not db.job_control(third)

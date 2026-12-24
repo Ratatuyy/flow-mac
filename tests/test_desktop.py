@@ -50,6 +50,10 @@ def test_desktop_update_opens_confirmed_tag_without_installing_source(tmp_path, 
     assert not seen
     assert updates.apply_release("v2.0.0") is None
     assert seen == [["/usr/bin/open", "https://github.com/" + updates.REPO + "/releases/tag/v2.0.0"]]
+    for outcome in ("installed", True):
+        monkeypatch.setattr(updates, "download_image", lambda tag, report, result=outcome: result)
+        assert updates.apply_release("v2.0.0", image=True) == outcome
+    assert len(seen) == 1
 
 
 @pytest.mark.parametrize(("message", "action"), [

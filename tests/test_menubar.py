@@ -169,3 +169,20 @@ def test_shortcuts_only_open_fixed_scripts(monkeypatch, tmp_path):
         assert args[3] == str(script) and script.stat().st_mode & 0o777 == 0o700
         assert "not-a-command" not in script.read_text()
         assert ("FLOW_OPEN_QUEUE" in script.read_text()) == bool(queue)
+
+
+def test_update_shows_new_menu_once_after_previous_releases_lock(monkeypatch):
+    from types import SimpleNamespace
+    calls = []
+    ready = iter([False, False, False, True])
+    monkeypatch.setattr(menubar, "running", lambda **kw: next(ready))
+    monkeypatch.setattr(menubar, "enabled", lambda: True)
+    monkeypatch.setattr(menubar, "time", SimpleNamespace(sleep=lambda _: None))
+    starts = iter([None, SimpleNamespace(poll=lambda: None)])
+    monkeypatch.setattr(menubar, "start_if_enabled", lambda: calls.append("try") or next(starts))
+    monkeypatch.setattr(menubar, "request_panel", lambda: calls.append("show"))
+    menubar.reopen_after_update()
+    assert calls == ["try", "try", "show"]
+    monkeypatch.setattr(menubar, "enabled", lambda: False)
+    menubar.reopen_after_update()
+    assert calls == ["try", "try", "show"]

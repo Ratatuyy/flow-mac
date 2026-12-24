@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 
+import time
+
 from rich.text import Text
 from textual import on, work
 from textual.containers import Horizontal, Vertical
@@ -26,7 +28,7 @@ class InstallDialog(ModalScreen):
 
     def compose(self):
         with Vertical(id="dialog"):
-            yield Static((_t("Скачать обновление Flow ") if updates.frozen() else _t("Установить Flow ")) + self.tag[1:] + "?", classes="section")
+            yield Static((_t("Скачать обновление Flow ") if updates.frozen() else _t("Установить Flow ")) + self.tag[1:] + "?", id="install-heading", classes="section")
             yield Static(_t("Flow проверит подпись и перезапустится. Если macOS потребует заменить приложение вручную, откроется установщик.") if updates.frozen() else _t("Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. "
                          "Сохраните изменения в настройках и форме добавления. История и файлы останутся на месте. "
                          "Текущий просмотр не прервётся."), id="install-progress")
@@ -41,6 +43,9 @@ class InstallDialog(ModalScreen):
     def begin_update(self):
         if not self.installing:
             self.installing = True
+            self.query_one("#install-heading", Static).update(
+                _t("Устанавливаем обновление Flow {}").format(self.tag[1:]))
+            self.query_one("#install-progress", Static).update(_t("Проверяем выпуск на GitHub…"))
             self.query_one(".buttons").display = False
             self.execute()
 
@@ -80,6 +85,7 @@ class InstallDialog(ModalScreen):
 
     def failed(self, message):
         self.installing = False
+        self.query_one("#install-heading", Static).update("Flow " + self.tag[1:])
         self.query_one("#install-progress", Static).update(Text(message))
         self.query_one(".buttons").display = True
         self.query_one("#install-yes").display = False
@@ -97,10 +103,9 @@ class UpdatePanel(Vertical):
             yield Button(_t("Установить…"), id="release-install", variant="primary")
 
     def on_mount(self):
-        self.tag = updates.cached_tag(Database())
-        self.query_one("#release-install").display = bool(self.tag)
-        if self.tag:
-            self.show_result(self.tag, "")
+        db = Database()
+        self.verified = updates.recently_verified(db, time.time())
+        self.show_result(updates.cached_tag(db), "")
         if updates.installed():
             self.set_interval(updates.POLL_SECONDS, self.refresh_release)
             self.refresh_release()
@@ -127,26 +132,33 @@ class UpdatePanel(Vertical):
             db = Database()
             updates.auto_check(db)
             tag = updates.cached_tag(db)
-            if not self.manual_check and tag != self.tag:
-                self.app.call_from_thread(self.show_result, tag, "")
+            verified = updates.recently_verified(db, time.time())
+            if not self.manual_check and (tag != self.tag or verified != self.verified):
+                self.app.call_from_thread(self.show_result, tag, "", verified)
             return
         self.app.call_from_thread(self.show_result, "", _t("Проверяем GitHub…"))
         try:
             tag = updates.latest()
         except InstallError as exc:
-            self.app.call_from_thread(self.show_result, "", str(exc))
+            Database().set_setting("release_verified_at", 0)
+            self.app.call_from_thread(self.show_result, "", str(exc), False)
         else:
             updates.remember(Database(), tag)
-            self.app.call_from_thread(self.show_result, tag, "")
+            self.app.call_from_thread(self.show_result, tag, "", True)
         finally:
             self.manual_check = False
 
-    def show_result(self, tag, message):
-        if not self.is_mounted:
+    def show_result(self, tag, message, verified=None):
+        if not self.is_attached:
             return
+        if verified is not None:
+            self.verified = verified
+        if not tag and not message and not self.verified:
+            message = _t("Проверка не завершена")
+        announce = tag and tag != getattr(self, "tag", None)
         self.tag = tag
         self.query_one("#release-install").display = bool(tag)
-        if tag:
+        if announce:
             self.app.notify(_t('Доступен Flow {}. Откройте «Настройки» → «Обновления».').format(tag[1:]), timeout=10)
         text = f"Flow {__version__}   ·   " + (message or (_t("Доступен ") + tag if tag else _t("Последняя версия установлена")))
         self.query_one("#release-status", Static).update(Text(text))

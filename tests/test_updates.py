@@ -72,6 +72,7 @@ def test_release_probe_shared_between_menu_and_terminal(monkeypatch):
     now[0] += 30
     updates.auto_check(db)
     assert calls == ["head"] and not updates.cached_tag(db)
+    assert updates.recently_verified(db, now[0]) and not updates.recently_verified(db, now[0] + 120)
     now[0] += 30
     updates.auto_check(db)
     assert updates.cached_tag(db) == "v1.0.1"
@@ -104,6 +105,7 @@ def test_auto_check_rejects_bad_redirect_and_backs_off(monkeypatch, response):
     updates.auto_check(db)
     expected = 900 if getattr(response, "status_code", None) == 429 else 300
     assert db.setting("release_retry_after") >= start + expected
+    assert not updates.recently_verified(db, start)
     db.set_setting("last_release_check", start - 120)
     updates.auto_check(db)
     assert updates.cached_tag(db) == "v9.0.0" and len(calls) == 1
@@ -288,3 +290,32 @@ def test_desktop_swap_can_restore_previous_copy(tmp_path, monkeypatch, opened):
             updater.switch_and_launch(tmp_path, app, staged, "9.0.0")
     assert (app / "id").read_text() == ("new" if opened else "old")
     assert (staged / "id").read_text() == ("old" if opened else "new")
+
+
+def test_source_update_hands_visible_menu_to_new_python(tmp_path, monkeypatch):
+    import sys
+    from flow import mac_agent, menubar
+
+    base = tmp_path / "profile"
+    base.mkdir()
+    launcher = tmp_path / "flow"
+    old = base / "venv/bin/flow"
+    new = base / "versions/next/bin/flow"
+    launcher.symlink_to(old)
+    monkeypatch.setattr(installation, "location", lambda: (base, launcher))
+    monkeypatch.setattr(installation, "sys", SimpleNamespace(platform="darwin", prefix=new.parent.parent,
+                                                           executable=sys.executable))
+    monkeypatch.setattr(mac_agent, "prepare", lambda _: None)
+    monkeypatch.setattr(mac_agent, "link_application", lambda *args: None)
+    monkeypatch.setattr(services, "running", lambda _: False)
+    monkeypatch.setattr(services, "service_info", lambda _: None)
+    calls = []
+    monkeypatch.setattr(installation.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+    for visible in (False, True):
+        installation.switch_link(launcher, old)
+        monkeypatch.setattr(menubar, "running", lambda visible=visible, **kw: visible)
+        installation.activate(new)
+        assert len(calls) == int(visible) and launcher.resolve() == new
+    cmd, kw = calls[0]
+    assert cmd == [sys.executable, "-I", "-m", "flow.menubar", "--after-update"]
+    assert kw["start_new_session"] and kw["cwd"] == base

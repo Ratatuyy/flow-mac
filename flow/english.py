@@ -1108,6 +1108,10 @@ EN = {
     'Flow перемещён в Корзину. Данные профиля сохранены.': 'Flow moved to Trash. Profile data kept.',
     # update_view
     'Установить Flow ': 'Install Flow ',
+    'Устанавливаем обновление Flow {}': 'Installing Flow {}',
+    'Проверка не завершена': 'Update status unknown',
+    'Готовим панель Flow…': 'Preparing the Flow menu…',
+    'Не удалось собрать панель Flow. Проверьте Command Line Tools.': 'Could not build the Flow menu. Check Command Line Tools.',
     'Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. Сохраните изменения в настройках и форме добавления. История и файлы останутся на месте. Текущий просмотр не прервётся.': 'Flow will verify the build and restart the interface and idle queue. Save edits in Settings and Add first. History and files will stay in place. Playback will continue.',
     'Не удалось установить Flow. Проверьте доступ к GitHub и место на Mac.': 'Flow installation failed. Check GitHub access and free space.',
     'Проверить обновления': 'Check for updates',

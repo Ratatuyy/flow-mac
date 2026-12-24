@@ -52,6 +52,13 @@ def enabled(db=None):
     return values.get("menu_bar", DEFAULTS["menu_bar"]) is True
 
 
+def menu_identity():
+    # DMG updates swap apps at the same path. The retiring process still
+    # holds the lock until its AppKit helper has actually closed.
+    from . import __version__
+    return f"{BINARY}@{__version__}" if desktop.frozen() else str(BINARY)
+
+
 def running(*, include_starting=False):
     try:
         with LOCK.open("r") as f:
@@ -60,7 +67,7 @@ def running(*, include_starting=False):
             except BlockingIOError:
                 # Compilation also owns this lock. Only the launcher should
                 # treat that as a reason not to start another controller.
-                return include_starting or (f.read().strip() == str(BINARY) and BINARY.is_file())
+                return include_starting or (f.read().strip() == menu_identity() and BINARY.is_file())
     except OSError:
         pass
     return False
@@ -106,6 +113,22 @@ class MenuSupervisor:
                 self.delay = min(120, self.delay * 2)
                 return
         self.delay = 15
+
+
+def reopen_after_update():
+    """Wait for the outgoing menu to release its lock before sending show."""
+    started = None
+    for _ in range(900):
+        if not enabled():
+            return
+        if running():
+            return request_panel()
+        if started is None:
+            started = start_if_enabled()
+        elif started.poll() is not None and not running(include_starting=True):
+            break
+        time.sleep(.1)
+    raise FlowError(_t("Строка меню выключена."))
 
 
 def request_panel():
@@ -272,9 +295,9 @@ def snapshot(db, now=None):
         pending.sort(key=lambda j: 0 if j["state"] in ACTIVE else 2 if j["state"] == "paused" else 1)
         items = [item(db, conn, job, now) for job in pending[:LIMIT]]
     from .components import installation_status
-    from .updates import cached_tag
+    from .updates import cached_tag, recently_verified
     return dict(en=i18n.LANGUAGE == "en", count=len(pending), items=items, problem=False,
-                packages=installation_status(db, now), release=cached_tag(db),
+                packages=installation_status(db, now), release=cached_tag(db), releaseUnknown=not recently_verified(db, now),
                 theme=menu_theme(db.setting("config", {}).get("theme")))
 
 
@@ -386,7 +409,7 @@ def main():
         if not enabled():
             return
         with subprocess.Popen([str(BINARY)], cwd=HOME, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
-            lock.write(str(BINARY))
+            lock.write(menu_identity())
             lock.flush()
             try:
                 restart = serve(Database(), helper)
@@ -402,4 +425,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--after-update"]:
+        reopen_after_update()
+    else:
+        main()

@@ -1475,6 +1475,15 @@ class FlowApp(App):
                 cursor = table.cursor_row
                 selected_id = (table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
                                if table.row_count else None)
+                if selector == "#jobs" and self.companion and rows:
+                    # Follow a just-finished item once. A manually selected
+                    # paused or already completed row stays selected.
+                    previous = getattr(table, "menu_progress", {}).get(selected_id, {})
+                    current = by_id.get(selected_id)
+                    if (not current or current["state"] == "cancelled"
+                            or (current["state"] == "done" and previous.get("state") != "done")):
+                        fallback = next((j for j in rows if j["state"] != "done"), rows[0])
+                        selected_id = next((j["id"] for j in rows if j["state"] in ACTIVE), fallback["id"])
                 table.clear(columns=True)
                 if selector == "#jobs":
                     compact, columns = column_layout(self.size.width)
@@ -1727,6 +1736,30 @@ class FlowApp(App):
                                         or self.size.width < 114 or job["options"].get("variant_parent")
                                         or (job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"))))
 
+    def job_action(self, action, job):
+        """Keep this exact job through any delayed confirmation."""
+        if action == "remove":
+            message = _t("Удалить «{}» из очереди?").format(job["title"][:72])
+            message += _t("\n\nFlow остановит задание и удалит его временные файлы и недокачанные части. Исходники и готовые копии останутся. Отменить удаление нельзя.")
+            if job["options"].get("split_variants"):
+                message += _t("\nНезавершённые версии этого файла тоже будут удалены.")
+            self.push_screen(Confirm(message, destructive=True),
+                             lambda yes: self.queue_control(job["id"], "remove") if yes else None)
+        elif action in ("pause", "resume", "queue-later", "up", "cancel"):
+            action = "queue" if action == "queue-later" else action
+            if action == "pause" and job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"):
+                self.push_screen(Confirm(_t("Эта отправка использует прежний способ передачи. После паузы файл может отправляться с начала. "
+                                         "Локальная копия сохранится. Приостановить?")),
+                                 lambda yes: self.queue_control(job["id"], action) if yes else None)
+            elif action in ("resume", "queue") and job["meta"].get("upload_restart_key"):
+                self.push_screen(Confirm(_t("Google больше не подтверждает прежнюю сессию. Отправить этот файл заново с 0%? "
+                                         "Исходник сохранён.")),
+                                 lambda yes: self.restart_upload(job["id"], action) if yes else None)
+            else:
+                self.queue_control(job["id"], action)
+        elif action == "details":
+            self.push_screen(Details(job))
+
     def queue_control(self, jid, action):
         if Database().control(jid, action) is False:
             self.refresh_queue()
@@ -1821,27 +1854,8 @@ class FlowApp(App):
                 self.start_download()
             elif action == "stop-analysis":
                 self.cancel_preparation()
-            elif action == "remove":
-                job = self.selected_job()
-                message = _t("Удалить «{}» из очереди?").format(job["title"][:72])
-                message += _t("\n\nFlow остановит задание и удалит его временные файлы и недокачанные части. Исходники и готовые копии останутся. Отменить удаление нельзя.")
-                if job["options"].get("split_variants"):
-                    message += _t("\nНезавершённые версии этого файла тоже будут удалены.")
-                self.push_screen(Confirm(message, destructive=True),
-                                 lambda yes: self.queue_control(job["id"], "remove") if yes else None)
-            elif action in ("pause", "resume", "queue-later", "up", "cancel"):
-                action = "queue" if action == "queue-later" else action
-                j = self.selected_job()
-                if action == "pause" and j["state"] == "uploading" and not j["meta"].get("upload_resume_supported"):
-                    self.push_screen(Confirm(_t("Эта отправка использует прежний способ передачи. После паузы файл может отправляться с начала. "
-                                             "Локальная копия сохранится. Приостановить?")),
-                                     lambda yes: self.queue_control(j["id"], action) if yes else None)
-                elif action in ("resume", "queue") and j["meta"].get("upload_restart_key"):
-                    self.push_screen(Confirm(_t("Google больше не подтверждает прежнюю сессию. Отправить этот файл заново с 0%? "
-                                             "Исходник сохранён.")),
-                                     lambda yes: self.restart_upload(j["id"], action) if yes else None)
-                else:
-                    self.queue_control(j["id"], action)
+            elif action in ("remove", "pause", "resume", "queue-later", "up", "cancel"):
+                self.job_action(action, self.selected_job())
             elif action in ("details", "history-details"):
                 self.push_screen(Details(self.selected_job(action == "history-details"),
                                          from_history=self.companion and action == "history-details"))

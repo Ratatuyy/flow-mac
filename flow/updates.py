@@ -63,6 +63,12 @@ def remember(db, tag):
     db.set_setting("available_release", tag)
     db.set_setting("last_release_check", time.time())
     db.set_setting("release_retry_after", 0)
+    db.set_setting("release_verified_at", time.time())
+
+
+def recently_verified(db, now):
+    # A scheduled attempt is not evidence that GitHub answered.
+    return 0 <= now - db.setting("release_verified_at", 0) < 2 * POLL_SECONDS
 
 
 def latest():
@@ -116,6 +122,7 @@ def auto_check(db):
     try:
         response = httpx.head(base + "latest", follow_redirects=False, timeout=6, trust_env=False)
         if response.status_code in (403, 429) or "retry-after" in response.headers:
+            db.set_setting("release_verified_at", 0)
             db.set_setting("release_retry_after", retry_after(response.headers.get("retry-after", "")))
             return
         target = response.headers.get("location", "").removeprefix("https://github.com")
@@ -126,8 +133,10 @@ def auto_check(db):
         candidate = tag if version_tuple(tag) > version_tuple("v" + __version__) else ""
         if candidate != cached_tag(db):
             db.set_setting("available_release", latest())
+        db.set_setting("release_verified_at", time.time())
     except (httpx.HTTPError, OSError, ValueError, InstallError):
         # Preserve the last confirmed badge offline. Manual checks stay available.
+        db.set_setting("release_verified_at", 0)
         db.set_setting("release_retry_after", time.time() + 300)
 
 
@@ -256,8 +265,9 @@ def apply_release(tag, report=print, *, image=False):
         if frozen():
             if image:
                 try:
-                    if download_image(tag, report):
-                        return True
+                    result = download_image(tag, report)
+                    if result:
+                        return result
                 except (OSError, httpx.HTTPError, subprocess.SubprocessError):
                     pass  # Browser fallback retains macOS download protections.
             try:
