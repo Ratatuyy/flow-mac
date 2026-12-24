@@ -3,7 +3,7 @@ import re
 
 from .config import tool
 from .process import json_run
-from .safety import FlowError, url
+from .safety import FlowError, Interrupted, WaitDisk, WaitSpace, url
 from .i18n import translate as _t
 
 LANGUAGES = {"rus": "ru", "eng": "en", "deu": "de", "ger": "de", "fra": "fr", "fre": "fr",
@@ -109,6 +109,16 @@ def catalog(info, *, probe_embedded=False, quality="best"):
     return rows
 
 
+def selection_for(choices, source):
+    from .source_issues import youtube_video_id
+
+    if source in choices:
+        return choices[source]
+    video = youtube_video_id(source)
+    if video:
+        return next((tracks for url, tracks in choices.items() if youtube_video_id(url) == video), None)
+
+
 def choose(rows, languages, selected=None):
     if selected is not None:
         by_id = {row["id"]: row for row in rows}
@@ -146,10 +156,19 @@ def mux(stage, media, inputs, tracks, container, guard, progress):
         if container == "mp4":
             args += [f"-metadata:s:a:{i}", "handler_name=" + track["label"]]
     args += ["-c", "copy", str(temporary)]
-    progress(0, 0, 0, "processing")
+    progress(1, 0, 0, "processing")
     monitored(args, guard)
     guard()
     if len(streams(temporary)) != len(tracks):
         raise FlowError(_t("Не все выбранные звуковые дорожки попали в файл. Исходные потоки сохранены."))
+    # A stream header alone does not prove that the player can decode audio.
+    # Decode a bounded prefix of every mapped track without changing the file.
+    try:
+        monitored([tool("ffmpeg"), "-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output_stream",
+                   "-i", str(temporary), "-map", "0:a", "-t", "15", "-f", "null", "-"], guard, timeout=60)
+    except (Interrupted, WaitDisk, WaitSpace):
+        raise
+    except FlowError as error:
+        raise FlowError(_t("Не удалось декодировать выбранный звук. Откройте аудиодорожки и выберите другой вариант.")) from error
     temporary.replace(result)
     return result

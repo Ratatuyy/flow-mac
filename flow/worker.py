@@ -53,6 +53,7 @@ class Executor:
         from .removal import register_stage
         register_stage(self.db, self.job["id"], self.stage)
         self.last_progress = 0
+        self.last_stall = self.last_estimate = self.estimate_at = 0
         self.writing_stage = False
         self.source_volume = self.options.get("source_volume") if job["kind"] == "upload" else None
         self.source_checked_at = 0
@@ -65,6 +66,13 @@ class Executor:
         if self.writing_stage:
             space_guard(self.root, float(self.cfg["min_free_gib"]), float(self.cfg["temp_limit_gib"]))
         now = time.monotonic()
+        # Record zero *reported* throughput only while the engine is polling an
+        # active transfer. Never fill history across a pause, exit or sleep.
+        if self.last_progress and now - self.last_progress > 3 and now - self.last_stall > 1:
+            self.last_stall = now
+            current = self.db.get(self.job["id"])
+            if current and current["state"] in ("downloading", "uploading") and current["bytes_done"]:
+                self.db.update(self.job["id"], speed=0, eta=self.recent_eta(now), progress_at=time.time())
         if self.source_volume and now - self.source_checked_at >= 1:
             require_volume(self.job["source"], self.source_volume)
             self.source_checked_at = now
@@ -76,11 +84,21 @@ class Executor:
             if shutil.disk_usage(p).free < float(self.cfg["min_free_gib"]) * GIB:
                 raise WaitSpace(_t("На накопителе назначения достигнут резерв свободного места"))
 
+    def recent_eta(self, now):
+        return self.last_estimate if now - self.estimate_at < 12 else 0
+
     def progress(self, value, speed=0, eta=0, state=None, *, downloaded=None, total=None, approximate=False,
                  torrent_stats=None):
         if value < 1 and time.monotonic() - self.last_progress < 0.4:
             return
         self.last_progress = time.monotonic()
+        if value < 1:
+            if not eta and speed and total and downloaded is not None:
+                eta = max(0, (total - downloaded) / speed)
+            if eta:
+                self.last_estimate, self.estimate_at = eta, self.last_progress
+            else:
+                eta = self.recent_eta(self.last_progress)
         fields = {"progress": min(1, max(0, value)), "speed": speed, "eta": eta, "progress_at": time.time()}
         if torrent_stats is not None:
             fields["torrent_stats"] = dict(torrent_stats, at=fields["progress_at"])
@@ -93,7 +111,7 @@ class Executor:
         self.db.update(self.job["id"], **fields)
 
     def state(self, s, **retained):
-        self.last_progress = 0
+        self.last_progress = self.last_estimate = self.estimate_at = 0
         fields = {"state": s, "speed": 0, "eta": 0, "error": "", "progress_at": time.time()}
         if s in ("downloading", "uploading", "processing"):
             fields.update(progress=0, bytes_done=0, bytes_total=0, bytes_approx=0)
@@ -380,6 +398,7 @@ class Executor:
                         self.job["id"], error=_t("Источник требует объединения потоков: используется надёжный режим")
                     )
                 path = engines.video(self.job["source"], self.stage, self.options, self.guard, self.progress)
+                self.state("verifying", progress=1)
                 name = self.options.get("name") or output_name(meta, self.options)
                 name = (
                     Path(name).stem

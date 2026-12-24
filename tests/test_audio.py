@@ -97,3 +97,43 @@ def test_best_picture_can_keep_audio_from_a_lower_combined_format(tmp_path, monk
     monkeypatch.setattr("flow.audio.mux", mux)
     engines.video("https://example.test/video", tmp_path, {"quality": "best"}, lambda: None, lambda *a: None)
     assert formats == ["bv*", format_selector("4k")]
+
+
+def test_manual_choice_carries_across_youtube_urls():
+    from flow.audio import selection_for
+    choices = {"https://youtu.be/ABCDEFGHIJK?si=x": ["format:ru"]}
+    assert selection_for(choices, "https://www.youtube.com/watch?v=ABCDEFGHIJK") == ["format:ru"]
+    assert selection_for(choices, "https://www.youtube.com/watch?v=ABCDEFGHIJX") is None
+
+
+def test_video_parts_do_not_emit_premature_completion(monkeypatch, tmp_path):
+    from flow import engines
+    seen = []
+
+    def download(source, stage, options, guard, progress):
+        for fraction in (.3, 1, .99, 1):
+            progress(fraction, 0, 0, "downloading")
+        progress(1, 0, 0, "processing")
+        return stage / "movie"
+
+    monkeypatch.setattr(engines, "_video", download)
+    engines.video("", tmp_path, {}, None, lambda v, s, e, state: seen.append((v, state)))
+    assert [v for v, _ in seen] == [.3, .999, .999, .999, 1]
+    assert seen[-1] == (1, "processing")
+
+
+def test_bad_audio_cannot_be_published(tmp_path, monkeypatch):
+    from flow import audio
+    commands = []
+
+    def run(cmd, guard, **kwargs):
+        commands.append(cmd)
+        if len(commands) == 2:
+            raise FlowError("decode failed")
+    monkeypatch.setattr(audio, "tool", str)
+    monkeypatch.setattr("flow.process.monitored", run)
+    monkeypatch.setattr(audio, "streams", lambda _: [{}])
+    with pytest.raises(FlowError, match="звук"):
+        audio.mux(tmp_path, "video", ["ru"], [("1:a:0", None)], "mkv", lambda: None, lambda *a: None)
+    assert "1:a:0" in commands[0] and "0:a" in commands[1]
+    assert not (tmp_path / "media-audio.mkv").exists()

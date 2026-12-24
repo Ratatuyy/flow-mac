@@ -45,12 +45,31 @@ def embedded_audio_donor(info):
 
 
 def video(source, stage, options, guard, progress):
+    # A yt-dlp "finished" event ends one component, not necessarily this job.
+    # Preserve byte counters and only enter post-processing once all parts arrive.
+    high = 0.0
+
+    def report(value, speed=0, eta=0, state=None, **fields):
+        nonlocal high
+        if state == "processing":
+            progress(1, 0, 0, state)
+            return
+        high = max(high, min(0.999, value))
+        progress(high, speed, eta, state, **fields)
+
+    return _video(source, stage, options, guard, report)
+
+
+def _video(source, stage, options, guard, progress):
     from .audio import catalog, choose, format_selector, mux, preferred, streams
     from .catalog import video_details
 
     quality = options.get("quality", "best")
     choose_tracks = "preferred_audio" in options or "audio_tracks" in options
-    if (quality != "best" and not choose_tracks) or options.get("audio_only") or options.get("format_id"):
+    single = options.get("single_audio_at")
+    reuse = (isinstance(single, (float, int)) and 0 <= time.time() - single < 300
+             and "audio_tracks" not in options and choose_tracks)
+    if reuse or (quality != "best" and not choose_tracks) or options.get("audio_only") or options.get("format_id"):
         return _download_video(source, stage, options, guard, progress)
     ready = stage / "output.json"
     if ready.exists():
@@ -196,7 +215,7 @@ def _download_video(source, stage, options, guard, progress):
                     downloaded / total if total else 0,
                     d.get("speed") or 0,
                     d.get("eta") or 0,
-                    "processing" if d.get("status") == "finished" else "downloading",
+                    "downloading",
                     downloaded=downloaded,
                     total=total,
                     approximate=total > known or any(not p.get("total_bytes") for p in parts.values()),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -308,6 +309,7 @@ def size_from_details(item, options, data):
     from .engines import embedded_audio_donor
     from .sizes import picture_resolution, resolution_rank, selected_size
 
+    fast = {}
     size, _approximate = selected_size(data)
     resolution = None
     if not options.get("audio_only"):
@@ -322,6 +324,12 @@ def size_from_details(item, options, data):
         from .audio import catalog, choose, preferred
 
         choices = catalog(data)
+        # Only cache the time of this fact, never URLs, headers or extractor JSON.
+        if (len(choices) == 1 and not choices[0]["combined"] and not options.get("audio_tracks")
+                and youtube_video_id(item.get("webpage_url", "")) and not data.get("is_live")
+                and any(f.get("vcodec") == "none" and f.get("acodec") not in ("none", None)
+                        for f in data.get("requested_formats") or [])):
+            fast["single_audio_at"] = time.time()
         try:
             tracks = choose(choices, preferred(options["preferred_audio"]), options.get("audio_tracks"))
         except FlowError:
@@ -338,7 +346,7 @@ def size_from_details(item, options, data):
     # A final remux/transcode can differ from the source streams' sum.
     chosen = data.get("requested_formats") or data.get("requested_downloads") or [data]
     picture = None if options.get("audio_only") else next(filter(None, map(picture_resolution, chosen)), None)
-    return {"bytes": size, "approximate": True, "resolution": resolution,
+    return {**fast, "bytes": size, "approximate": True, "resolution": resolution,
             "picture": picture, "duration": data.get("duration") or item.get("duration")}
 
 

@@ -1,6 +1,7 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Не удалось декодировать выбранный звук. Откройте аудиодорожки и выберите другой вариант.': 'Could not decode the selected audio. Choose another audio track.',
     'Данные входа Safari не найдены.': 'Safari sign-in data not found.',
     'YouTube просит подтвердить, что вы не робот в Safari.': 'YouTube asks you to confirm you are not a bot in Safari.',
     'YouTube просит подтвердить, что вы не робот в Chrome для Flow.': 'YouTube asks you to confirm you are not a bot in Chrome for Flow.',

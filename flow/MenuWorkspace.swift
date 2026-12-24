@@ -1560,13 +1560,13 @@ private struct FormBody: View {
             } label: {
                 HStack(spacing: 7) {
                     Text(tr("Итого", "Total")).foregroundStyle(secondaryInk)
-                    Text(percent).foregroundStyle(tint).fontWeight(.medium)
-                    Text(totals.amount)
+                    RollingRate(value: percent).foregroundStyle(tint).fontWeight(.medium)
+                    RollingRate(value: totals.amount)
                     Spacer(minLength: 0)
                     if totals.eta != "—" {
                         HStack(spacing: 4) {
                             Image(systemName: "clock").font(.system(size: 11))
-                            Text(totals.eta)
+                            RollingRate(value: totals.eta)
                         }.foregroundStyle(secondaryInk).help(remaining).opacity(showTotals ? 0 : 1)
                     }
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
@@ -1582,7 +1582,7 @@ private struct FormBody: View {
                 HStack(spacing: 10) {
                     Text(totals.target).help(totals.target)
                     Spacer(minLength: 0)
-                    Text(tr("Готово ", "Completed ") + count)
+                    RollingRate(value: tr("Готово ", "Completed ") + count)
                 }
                 HStack(spacing: 5) {
                     metric(tr("Средняя", "Average"), totals.rate, .leading)
@@ -2002,15 +2002,15 @@ private struct FormBody: View {
         let select = { if !active { hub.send("choose", id: field.id, value: index, from: page) } }
         return VStack(alignment: .leading, spacing: 7) {
             if index > 0 { Divider().padding(.vertical, 3) }
-            FileTitle(text: row[0], select: select).foregroundStyle(active ? ink : secondaryInk)
+            FileTitle(text: row[0], select: select).id(reading?.id ?? row[0]).foregroundStyle(active ? ink : secondaryInk)
             Button(action: select) {
                 VStack(spacing: 7) {
                     TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58)).frame(height: 5)
                     HStack(spacing: 6) {
-                        Text(row[3]).foregroundStyle(secondaryInk)
+                        RollingRate(value: row[3]).foregroundStyle(secondaryInk)
                         Spacer(minLength: 0)
                         if !plain { Text(row[1]).lineLimit(1).foregroundStyle(.secondary).help(row[1]) }
-                        Text(percentage).layoutPriority(1)
+                        RollingRate(value: percentage).layoutPriority(1)
                     }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
             }.buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
@@ -2023,7 +2023,7 @@ private struct FormBody: View {
                 HStack {
                     RollingRate(value: row[4])
                     Spacer()
-                    if row[5] != "—" { Text(tr("Осталось ", "Left ") + row[5]) }
+                    if row[5] != "—" { RollingRate(value: tr("Осталось ", "Left ") + row[5]) }
                 }.font(.system(size: 11.5)).monospacedDigit().onTapGesture(perform: select)
             }
         }.animation(unfold, value: active)
@@ -2047,11 +2047,9 @@ private struct FormBody: View {
                 }.buttonStyle(Press()).accessibilityLabel(caption)
                     .accessibilityValue(expanded ? tr("Открыт", "Expanded") : tr("Свёрнут", "Collapsed"))
                 Spacer(minLength: 0)
-                if row[4] != "—" { RollingRate(value: row[4]) }
-                if row[5] != "—" {
-                    Image(systemName: "clock").foregroundStyle(secondaryInk).padding(.leading, 4)
-                    Text(row[5]).help(tr("Осталось ", "Left ") + row[5])
-                }
+                RollingRate(value: row[4])
+                Image(systemName: "clock").foregroundStyle(secondaryInk).padding(.leading, 4)
+                RollingRate(value: row[5]).help(tr("Осталось ", "Left ") + row[5])
             }.font(.system(size: 11.5)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
             FlowFold(value: expanded ? field : nil) { field in
                 let period = field.period ?? 0
@@ -2380,11 +2378,15 @@ private extension FormBody {
         // when switching to a range with no measurements, or awaiting the first one.
         SpeedGraph(model: model, job: item, tint: tint, range: title, height: height, trend: f.trend,
                    average: f.average, allowedGap: f.viewport?.allowedGap ?? 6, history: f.viewport,
-                   queueTrace: f.key == "jobs")
+                   queueTrace: f.key == "jobs", allTime: f.key == "jobs" && f.period == 0)
             .lineLimit(1).minimumScaleFactor(0.85)
             .opacity(empty ? 0 : 1).accessibilityHidden(empty).allowsHitTesting(!empty)
             .overlay {
-                if empty {
+                if empty && f.key == "jobs" && f.transfers?.contains(where: {
+                    ["analyzing", "downloading"].contains($0.state)
+                }) == true {
+                    PreparingTransfer(en: model.data.en)
+                } else if empty {
                     VStack(spacing: 8) {
                         Image(systemName: "chart.xyaxis.line").font(.system(size: 19)).accessibilityHidden(true)
                         Text(tr("За этот период нет замеров", "No readings for this period")).font(.system(size: 12))

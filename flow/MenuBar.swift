@@ -284,6 +284,22 @@ struct GraphFrame: Equatable {
         return GraphPoint(age: age, value: a.value + (b.value-a.value)*t*t*(3-2*t), at: a.at + (b.at-a.at)*x)
     }
 
+    // A growing all-time window rebuckets the entire series on every tick.
+    // Use the same screen coordinates on both sides of the animation. This
+    // runs once per reading, never in the display link or hover path.
+    func fittedTimeline() -> Self {
+        guard line.count >= 2, let first = line.first, let last = line.last,
+              first.age > last.age else { return self }
+        let gap = queueGap
+        var points = [GraphPoint]()
+        for i in 0...240 {
+            let age = first.age + (last.age - first.age) * Double(i) / 240
+            guard let p = reading(age, allowedGap: gap) else { return self }
+            points.append(p)
+        }
+        return Self(line: points, top: top)
+    }
+
     // Both pages use the same 60-unit time axis. Move the entire trace,
     // including the boundary sample, through the clipped viewport.
     func sliding(from old: Self, direction: Double, fraction t: Double) -> Self {
@@ -311,7 +327,7 @@ struct GraphFrame: Equatable {
 private extension GraphFrame {
     func position(_ sample: GraphPoint, in size: CGSize) -> CGPoint {
         CGPoint(x: 4 + (1 - sample.age/60) * (size.width-8),
-                y: 5 + (1 - sample.value/top) * (size.height-7))
+                y: 5 + (1 - sample.value/top) * (size.height-10))
     }
 }
 
@@ -395,6 +411,7 @@ struct SpeedGraph: View {
     var allowedGap: Double = 6
     var history: HistoryViewport? = nil
     var queueTrace = false
+    var allTime = false
     @State private var viewport: HistoryViewport?
     @State private var slide: Double = 0
     private var duration: Double { queueTrace ? 0.9 : history == nil ? 0.6 : 0.24 }
@@ -454,10 +471,10 @@ struct SpeedGraph: View {
             }
             VStack(spacing: 5) {
                 HStack(spacing: 4) {
-                    Text(time ?? mean ?? range ?? model.tr("За минуту", "Last minute"))
+                    RollingRate(value: time ?? mean ?? range ?? model.tr("За минуту", "Last minute"))
                         .foregroundStyle(selected == nil ? Color.secondary : Color.primary)
                     Spacer()
-                    Text(estimate ?? (model.tr("Пик", "Peak") + "  " + job.peak))
+                    RollingRate(value: estimate ?? (model.tr("Пик", "Peak") + "  " + job.peak))
                         .foregroundStyle(selected == nil ? Color.secondary : tint)
                 }.font(.system(size: 11.5)).monospacedDigit()
                 GeometryReader { geo in
@@ -497,6 +514,7 @@ struct SpeedGraph: View {
             }
         }
         .task(id: TraceKey(frame: frame, viewport: history)) {
+            let frame = allTime ? frame.fittedTimeline() : frame
             let prior = viewport
             viewport = history
             guard !reduced, let old = target, !old.line.isEmpty, !frame.line.isEmpty else {
@@ -514,8 +532,9 @@ struct SpeedGraph: View {
                 previous = displayed
                 target = frame
             } else {
-                let next = history == nil ? frame.extendingEdge(from: displayed) : frame
-                var origins = GraphPoint.origins(from: displayed.line, to: next.line)
+                let next = history == nil && !allTime ? frame.extendingEdge(from: displayed) : frame
+                var origins = allTime && displayed.line.count == next.line.count
+                    ? displayed.line : GraphPoint.origins(from: displayed.line, to: next.line)
                 if let history, let prior, prior.end > prior.start, history.zoomed {
                     origins = next.line.map {
                         GraphPoint(age: 60 * (prior.end - $0.at) / (prior.end - prior.start),
@@ -551,6 +570,16 @@ struct SpeedGraph: View {
 
 // Animate glyphs only. The displayed string, accessibility label and graph
 // always refer to a real report from the worker.
+struct PreparingTransfer: View {
+    let en: Bool
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(en ? "Preparing download…" : "Готовим загрузку…")
+        }.foregroundStyle(.secondary).font(.system(size: 12))
+    }
+}
+
 struct RollingRate: View {
     let value: String
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -579,7 +608,7 @@ struct FileTitle: View {
                 if expanded {
                     Text(text).fixedSize(horizontal: false, vertical: true).transition(.opacity)
                 } else {
-                    let title = Text(text.replacingOccurrences(of: "\n", with: " ")).lineLimit(1)
+                    let title = Text(text.replacingOccurrences(of: "\n", with: " ")).lineLimit(1).fixedSize(horizontal: false, vertical: true)
                     ViewThatFits(in: .horizontal) {
                         title.fixedSize()
                         title.hidden().frame(maxWidth: .infinity).overlay(alignment: .leading) {
@@ -592,6 +621,8 @@ struct FileTitle: View {
             }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }.buttonStyle(Press()).help(text).accessibilityLabel(text)
+            .onChange(of: text) { _ in expanded = false }
+            .onDisappear { expanded = false }
     }
 }
 
@@ -1032,9 +1063,9 @@ private struct Dashboard: View {
                     TransferBar(fraction: fraction, tint: tint).frame(height: 5)
                 }
                 HStack {
-                    Text(job.amount).foregroundStyle(.secondary)
+                    RollingRate(value: job.amount).foregroundStyle(.secondary)
                     Spacer()
-                    Text(model.indicator("percent", job))
+                    RollingRate(value: model.indicator("percent", job))
                 }.monospacedDigit().font(.system(size: 12))
             }
         case "details":
@@ -1044,12 +1075,14 @@ private struct Dashboard: View {
                 RollingRate(value: job.rate)
                 Spacer()
                 Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(.secondary)
-                Text(job.eta).help(model.label("time"))
+                RollingRate(value: job.eta).help(model.label("time"))
             }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.86)
         case "chart":
             if !job.graph.isEmpty {
                 SpeedGraph(model: model, job: job, tint: tint).id(job.id)
                     .transition(reduced ? .identity : .flowReveal)
+            } else if ["analyzing", "downloading"].contains(job.state) {
+                PreparingTransfer(en: model.data.en).frame(maxWidth: .infinity, minHeight: 68)
             }
         case "upcoming":
             if model.data.items.count > 1 {

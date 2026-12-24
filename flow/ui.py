@@ -39,6 +39,7 @@ from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
 from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
 from .source_issues import explain, temporary_failure, youtube_video_id
+from .audio import selection_for
 from .storage import entry_order, listing, mkdir, remotes
 from .sizes import size_label, total_label, byte_progress, resolution_label, resolution_rank
 from .transfer_graph import TransferGraphs
@@ -1530,7 +1531,7 @@ class FlowApp(App):
                             cells.extend(
                                 [
                                     Text(amount, no_wrap=True),
-                                    encoding.rate_label(encoded["rate"], encoded["estimated_rate"]) if encoded else pretty_bytes(j["speed"]) + _t("/с") if j["speed"] and fresh else "—",
+                                    encoding.rate_label(encoded["rate"], encoded["estimated_rate"]) if encoded else pretty_bytes(j["speed"]) + _t("/с") if fresh and (j["speed"] or j["bytes_done"]) else "—",
                                     ("≈ " + remaining_label(eta)) if eta is not None else "—",
                                 ]
                             )
@@ -2257,7 +2258,7 @@ class FlowApp(App):
             try:
                 if kind == "video":
                     selections = options.get("selected_audio_by_source", {})
-                    return size_details(item, {**options, "audio_tracks": selections.get(item["webpage_url"])},
+                    return size_details(item, {**options, "audio_tracks": selection_for(selections, item["webpage_url"])},
                                         cancel=cancel.is_set)
                 if kind == "upload":
                     from .preview import local_info
@@ -2818,8 +2819,11 @@ class FlowApp(App):
 
                     options["preferred_audio"] = options.pop("audio_language")
                     preferred(options["preferred_audio"])
-                    if source in self.audio_selections and not options["format_id"] and not options["audio_only"]:
-                        options["audio_tracks"] = self.audio_selections[source]
+                    tracks = selection_for(self.audio_selections, source)
+                    if tracks and not options["format_id"] and not options["audio_only"]:
+                        options["audio_tracks"] = tracks
+                    elif single := item.get("_size", {}).get("single_audio_at"):
+                        options["single_audio_at"] = single
                     output_name(item, options)
                 jid = db.add(
                     r["kind"],
@@ -3082,7 +3086,7 @@ class FlowApp(App):
             if not rows:
                 raise FlowError(_t("Источник не предоставил список отдельных дорожек."))
             canonical = info.get("webpage_url") or source
-            selected = self.audio_selections.get(canonical) or self.audio_selections.get(source, [])
+            selected = selection_for(self.audio_selections, canonical) or self.audio_selections.get(source, [])
             available = {row["id"] for row in rows}
             checked = [track for track in selected if track in available]
             checked = checked or [row["id"] for row in choose(rows, languages)] or [rows[0]["id"]]
@@ -3094,6 +3098,10 @@ class FlowApp(App):
     def audio_picked(self, source, canonical, result):
         if result is None:
             return
+        video = youtube_video_id(source) or youtube_video_id(canonical)
+        if video:
+            self.audio_selections = {key: val for key, val in self.audio_selections.items()
+                                     if youtube_video_id(key) != video}
         for key in {source, canonical}:
             if result:
                 self.audio_selections[key] = result
