@@ -1,6 +1,7 @@
 """Opt-in installation from a stable GitHub release, never from a moving branch."""
 from __future__ import annotations
 
+from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ from .i18n import translate as _t
 
 REPO = "Ratatuyy/flow-mac"
 ORIGIN = "https://github.com/" + REPO + ".git"
+POLL_SECONDS = 60
 
 
 def api(path):
@@ -60,6 +62,7 @@ def cached_tag(db):
 def remember(db, tag):
     db.set_setting("available_release", tag)
     db.set_setting("last_release_check", time.time())
+    db.set_setting("release_retry_after", 0)
 
 
 def latest():
@@ -82,13 +85,50 @@ def installed():
 def should_check():
     if not installed():
         return False
-    db = Database()
+    # The terminal and menu can start together. Claim just one check, releasing
+    # the database before any network I/O. Allow for small timer jitter.
+    with Database().connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        times = {key: json.loads(value) for key, value in conn.execute(
+            "SELECT key,value FROM settings WHERE key IN ('last_release_check','release_retry_after')")}
+        last = times.get("last_release_check", 0)
+        if last <= now < max(last + POLL_SECONDS - 3, times.get("release_retry_after", 0)):
+            return False
+        conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", ("last_release_check", json.dumps(now)))
+        return True
+
+
+def retry_after(value):
     now = time.time()
-    last = db.setting("last_release_check", 0)
-    if last <= now < last + 86400:
-        return False
-    db.set_setting("last_release_check", now)
-    return True
+    try:
+        until = now + int(value) if value.isdigit() else parsedate_to_datetime(value).timestamp()
+    except (ValueError, OverflowError, TypeError, OSError):
+        until = 0
+    return max(now + 300, until)
+
+
+def auto_check(db):
+    """Probe the public release redirect. Confirm changes via the stable API."""
+    if not should_check():
+        return
+    base = f"https://github.com/{REPO}/releases/"
+    try:
+        response = httpx.head(base + "latest", follow_redirects=False, timeout=6, trust_env=False)
+        if response.status_code in (403, 429) or "retry-after" in response.headers:
+            db.set_setting("release_retry_after", retry_after(response.headers.get("retry-after", "")))
+            return
+        target = response.headers.get("location", "").removeprefix("https://github.com")
+        prefix = f"/{REPO}/releases/tag/"
+        if not response.is_redirect or not target.startswith(prefix):
+            raise ValueError("Unexpected release redirect")
+        tag = target[len(prefix):]
+        candidate = tag if version_tuple(tag) > version_tuple("v" + __version__) else ""
+        if candidate != cached_tag(db):
+            db.set_setting("available_release", latest())
+    except (httpx.HTTPError, OSError, ValueError, InstallError):
+        # Preserve the last confirmed badge offline. Manual checks stay available.
+        db.set_setting("release_retry_after", time.time() + 300)
 
 
 def authenticate(tag, artifact, digest):

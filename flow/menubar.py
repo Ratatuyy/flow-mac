@@ -321,21 +321,23 @@ def dispatch(db, request, sent):
 def check_release(db):
     from . import updates
     try:
-        if config()["check_updates"] and updates.should_check():
-            updates.remember(db, updates.latest())
+        if config()["check_updates"]:
+            updates.auto_check(db)
     except (updates.InstallError, sqlite3.Error, OSError):
         pass
 
 
 def serve(db, helper):
     import threading
+    from .updates import POLL_SECONDS
     next_check = 0
     last = None
     problem = False
     buffer = b""
     while helper.poll() is None and enabled(db):
-        if time.monotonic() >= next_check:
-            next_check = time.monotonic() + 3600
+        now = time.time()
+        if not 0 < next_check - now <= POLL_SECONDS:
+            next_check = now + POLL_SECONDS
             threading.Thread(target=check_release, args=(db,), daemon=True).start()
         if i18n.LANGUAGE != i18n.saved_language():
             # Import-time labels and new requests must use the same language.

@@ -542,7 +542,7 @@ EN = {
     'Показывать уведомления': 'Show notifications',
     'Обновления': 'Updates',
     'Новая версия устанавливается только с вашего согласия.': 'Flow asks before installing an update.',
-    'Искать обновления при запуске раз в день': 'Check at startup once a day',
+    'Автоматически проверять обновления': 'Automatically check for updates',
     'Диагностика': 'Diagnostics',
     'Проверка программ, доступ к источникам и служебные действия.': 'Check apps, source access and background services.',
     'Путь к файлу cookies': 'Cookies file path',

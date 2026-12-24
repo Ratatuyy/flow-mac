@@ -37,13 +37,79 @@ def test_changed_commit_rejected(tmp_path, monkeypatch):
         updates.checkout("v2.0.0", tmp_path)
 
 
-def test_auto_check_daily_only_installed(monkeypatch):
+def test_auto_check_only_installed(monkeypatch):
     assert not updates.should_check()
     monkeypatch.setattr(updates, "installed", lambda: True)
     assert updates.should_check()
     assert not updates.should_check()
     Database().set_setting("last_release_check", 1)
     assert updates.should_check()
+
+
+def test_release_probe_shared_between_menu_and_terminal(monkeypatch):
+    from flow import menubar
+    db = Database()
+    calls = []
+    responses = iter(["v1.0.0", "v1.0.1", "v1.0.1"])
+    now = [2000.]
+    monkeypatch.setattr(updates, "time", SimpleNamespace(time=lambda: now[0]))
+    monkeypatch.setattr(updates, "installed", lambda: True)
+    monkeypatch.setattr(updates, "__version__", "1.0.0")
+    monkeypatch.setattr(updates, "api", lambda path: calls.append(path) or release("v1.0.1"))
+
+    def probe(url, **settings):
+        assert not settings["follow_redirects"] and not settings["trust_env"]
+        assert url == f"https://github.com/{updates.REPO}/releases/latest"
+        calls.append("head")
+        return updates.httpx.Response(302, headers={"Location": url.removesuffix("latest") + "tag/" + next(responses)})
+
+    monkeypatch.setattr(updates.httpx, "head", probe)
+    monkeypatch.setattr(menubar, "config", lambda: {"check_updates": False})
+    menubar.check_release(db)
+    assert not calls
+    monkeypatch.setattr(menubar, "config", lambda: {"check_updates": True})
+    menubar.check_release(db)
+    now[0] += 30
+    updates.auto_check(db)
+    assert calls == ["head"] and not updates.cached_tag(db)
+    now[0] += 30
+    updates.auto_check(db)
+    assert updates.cached_tag(db) == "v1.0.1"
+    now[0] += 60
+    menubar.check_release(db)
+    assert calls == ["head", "head", "releases/latest", "head"]
+
+
+@pytest.mark.parametrize("response", [
+    updates.httpx.Response(302, headers={"Location": "https://example.org/releases/tag/v9.1.0"}),
+    updates.httpx.Response(302, headers={"Location": f"/{updates.REPO}/releases/tag/v9.0.0-rc"}),
+    updates.httpx.Response(429, headers={"Retry-After": "900"}),
+    updates.httpx.ConnectError("offline"),
+])
+def test_auto_check_rejects_bad_redirect_and_backs_off(monkeypatch, response):
+    db = Database()
+    db.set_setting("available_release", "v9.0.0")
+    monkeypatch.setattr(updates, "installed", lambda: True)
+    monkeypatch.setattr(updates, "api", lambda _: pytest.fail("untrusted redirect"))
+    calls = []
+
+    def probe(*args, **kwargs):
+        calls.append(True)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    monkeypatch.setattr(updates.httpx, "head", probe)
+    start = updates.time.time()
+    updates.auto_check(db)
+    expected = 900 if getattr(response, "status_code", None) == 429 else 300
+    assert db.setting("release_retry_after") >= start + expected
+    db.set_setting("last_release_check", start - 120)
+    updates.auto_check(db)
+    assert updates.cached_tag(db) == "v9.0.0" and len(calls) == 1
+    monkeypatch.setattr(updates, "api", lambda _: release("v9.0.1"))
+    updates.remember(db, updates.latest())
+    assert updates.cached_tag(db) == "v9.0.1" and not db.setting("release_retry_after")
 
 
 def test_update_never_interferes_with_queue(tmp_path, monkeypatch):

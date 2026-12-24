@@ -133,6 +133,18 @@ import SwiftUI
 }
 
 @MainActor func smoke(_ app: Delegate) {
+    func packageHeight(_ states: [String], _ fraction: Double?) -> CGFloat {
+        let rows = states.map { ["Test", $0] }
+        let view = NSHostingView(rootView: PackageRows(rows: rows, tint: .green, ink: .white, fraction: fraction)
+            .frame(width: 300))
+        return view.fittingSize.height
+    }
+    let resting = packageHeight(["pending", "pending", "pending"], nil)
+    let loading = packageHeight(["active", "pending", "pending"], nil)
+    precondition(resting == 3 * 21 + 2 * 7 && loading == resting + 8)
+    precondition(packageHeight(["ok", "active", "pending"], 0.3) == loading)
+    precondition(packageHeight(["ok", "failed", "active"], 1) == loading)
+    precondition(packageHeight(["ok", "failed", "ok"], nil) == resting)
     precondition(WorkspaceControls.periods(for: nil) == [60, 0])
     precondition(WorkspaceControls.periods(for: 599.9) == [60, 0])
     precondition(WorkspaceControls.periods(for: 600) == [60, 600, 0])

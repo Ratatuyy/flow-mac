@@ -257,11 +257,19 @@ async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size)
 
     tools = dict.fromkeys(["brew", *setup_view.PACKAGES], "missing")
     opened, installed = [], []
+    stages = []
+    publish = setup_view.QuickSetup.installation_stage
+
+    def stage(screen, *args):
+        publish(screen, *args)
+        stages.append((screen.installing, list(screen.install_results), screen.install_fraction))
+
+    monkeypatch.setattr(setup_view.QuickSetup, "installation_stage", stage)
 
     def install(selected, progress):
         for package in selected:
             installed.append(package)
-            progress(package)
+            progress(package, 0.75)
             if package != "iina":
                 tools[package] = "ok"
 
@@ -302,6 +310,7 @@ async def test_missing_brew_then_install_selected_and_recheck(monkeypatch, size)
             while not installed or screen.checking:
                 await pilot.pause(.05)
         assert installed == ["yt-dlp", "ffmpeg", "iina"]
+        assert stages == [(current, installed[:i], None) for i, current in enumerate([*installed, None])]
         assert "iina" in str(screen.query_one("#setup-status", Static).content)
         assert not screen.query_one("#setup-next", Button).disabled
         assert screen.query_one("#setup-iina").display

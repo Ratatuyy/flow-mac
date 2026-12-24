@@ -88,6 +88,8 @@ class InstallDialog(ModalScreen):
 
 
 class UpdatePanel(Vertical):
+    manual_check = False
+
     def compose(self):
         yield Static(f"Flow {__version__}", id="release-status")
         with Horizontal(id="release-actions"):
@@ -99,13 +101,19 @@ class UpdatePanel(Vertical):
         self.query_one("#release-install").display = bool(self.tag)
         if self.tag:
             self.show_result(self.tag, "")
-        if config()["check_updates"] and updates.should_check():
+        if updates.installed():
+            self.set_interval(updates.POLL_SECONDS, self.refresh_release)
+            self.refresh_release()
+
+    def refresh_release(self):
+        if config()["check_updates"] and not self.manual_check:
             self.check(False)
 
     @on(Button.Pressed)
     def act(self, event):
         event.stop()
         if event.button.id == "release-check":
+            self.manual_check = True
             self.check(True)
         elif self.tag:
             if self.app.preparing or self.app.cloud_adding:
@@ -115,16 +123,23 @@ class UpdatePanel(Vertical):
 
     @work(thread=True, exclusive=True, group="github-release")
     def check(self, manual):
-        if manual:
-            self.app.call_from_thread(self.show_result, "", _t("Проверяем GitHub…"))
+        if not manual:
+            db = Database()
+            updates.auto_check(db)
+            tag = updates.cached_tag(db)
+            if not self.manual_check and tag != self.tag:
+                self.app.call_from_thread(self.show_result, tag, "")
+            return
+        self.app.call_from_thread(self.show_result, "", _t("Проверяем GitHub…"))
         try:
             tag = updates.latest()
         except InstallError as exc:
-            if manual:
-                self.app.call_from_thread(self.show_result, "", str(exc))
+            self.app.call_from_thread(self.show_result, "", str(exc))
         else:
             updates.remember(Database(), tag)
             self.app.call_from_thread(self.show_result, tag, "")
+        finally:
+            self.manual_check = False
 
     def show_result(self, tag, message):
         if not self.is_mounted:

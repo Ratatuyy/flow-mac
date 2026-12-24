@@ -128,7 +128,7 @@ struct WorkspacePage: Decodable {
             let rows = fields.filter { $0.key.hasPrefix("audio-track-") }.count
             return min(470, 177 + CGFloat(rows) * 32)
         case "QuickSetup":
-            if let live = field("setup-live") { return min(500, 211 + 36 * CGFloat(live.rows?.count ?? 0)) }
+            if let live = field("setup-live") { return min(500, 211 + PackageRows.reservedHeight(live.rows?.count ?? 0)) }
             if field("setup-step")?.index == 2, field("setup-drive-note")?.label.hasPrefix("✓") == true { return 428 }
             if let n = field("setup-step")?.index, n == 2 || n == 3 { return 368 }
             return 520
@@ -2812,38 +2812,53 @@ struct PackageRows: View {
     let tint, ink: Color
     let fraction: Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
+
+    static let row: CGFloat = 21, gap: CGFloat = 7, extra: CGFloat = 8
+    static func reservedHeight(_ count: Int) -> CGFloat {
+        // One progress slot travels through the list without resizing the window.
+        CGFloat(count) * (row + gap) + extra
+    }
+
     var body: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: Self.gap) {
             ForEach(rows.indices, id: \.self) { i in
                 if rows[i].count == 2 {
                     let state = rows[i][1]
-                    VStack(alignment: .leading, spacing: 5) {
+                    let active = state == "active"
+                    VStack(alignment: .leading, spacing: 0) {
                         HStack {
-                            let icon = ["ok":"checkmark.circle.fill", "active":"arrow.down.circle.fill",
-                                        "failed":"exclamationmark.circle"].first { $0.key == state }?.value ?? "circle"
-                            Image(systemName: icon)
-                                .foregroundStyle(state == "failed" ? Color.orange : state == "pending" ? ink.opacity(0.42) : tint)
+                            // Keep each symbol anchored to the moving label during the handoff.
+                            ZStack {
+                                Image(systemName: "circle").foregroundStyle(ink.opacity(0.42))
+                                    .opacity(state == "pending" ? 1 : 0)
+                                Image(systemName: "arrow.down.circle.fill").opacity(active ? 1 : 0)
+                                Image(systemName: "checkmark.circle.fill").opacity(state == "ok" ? 1 : 0)
+                                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                                    .opacity(state == "failed" ? 1 : 0)
+                            }.foregroundStyle(tint)
                             Text(rows[i][0]).foregroundStyle(state == "pending" ? ink.opacity(0.68) : ink)
                             Spacer()
-                        }.frame(height: 21)
+                        }.frame(height: Self.row)
                         ZStack {
-                            if state == "active" {
-                                if let fraction {
-                                    GeometryReader { box in
-                                        Capsule().fill(tint.opacity(0.17))
-                                        Capsule().fill(tint).frame(width: box.size.width * min(1, max(0, fraction)))
-                                            .animation(reduced ? nil : .easeInOut(duration: 0.22), value: fraction)
-                                    }.transition(.opacity)
-                                } else {
-                                    ActivityLine(tint: tint).transition(.opacity)
-                                }
+                            let filled = active ? min(1, max(0, fraction ?? 0)) : (state == "ok" ? 1.0 : 0.0)
+                            GeometryReader { box in
+                                Capsule().fill(tint.opacity(0.17))
+                                Capsule().fill(tint).frame(width: box.size.width * filled)
+                            }.animation(reduced ? nil : .easeInOut(duration: 0.22), value: filled)
+                            if active && fraction == nil {
+                                ActivityLine(tint: tint).transition(.opacity)
                             }
-                        }.frame(height: 3)
-                    }.animation(reduced ? nil : .easeInOut(duration: 0.24), value: state)
-                        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: fraction == nil)
+                        }
+                        .animation(reduced ? nil : .easeInOut(duration: 0.2), value: active && fraction == nil)
+                        .frame(height: 3)
+                        .frame(height: active ? Self.extra : 0, alignment: .bottom)
+                        .clipped().opacity(active ? 1 : 0)
+                        .accessibilityHidden(true)
+                    }
                 }
             }
         }
+        .animation(reduced ? nil : .easeInOut(duration: 0.24), value: rows)
     }
 }
 

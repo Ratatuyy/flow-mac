@@ -328,7 +328,7 @@ class QuickSetup(ModalScreen):
                     "!", _t("Нужна проверка"), "bold")
             else:
                 marker, state, color = "○", _t("Ожидает"), "dim"
-            lines.append(f" {marker}  {package_title(name):<20} {state}\n\n", color)
+            lines.append(f" {marker}  {package_title(name):<20} {state}\n", color)
         lines.append(_t("После установки Flow ещё раз проверит программы."), "dim")
         self.query_one("#setup-live", Static).update(lines)
         self.draw_activity()
@@ -344,8 +344,9 @@ class QuickSetup(ModalScreen):
         db = Database()
         completed = 0
         try:
-            for name in selected:
-                self.app.call_from_thread(self.installation_stage, name)
+            if selected:
+                self.app.call_from_thread(self.installation_stage, selected[0])
+            for index, name in enumerate(selected):
                 record = dict(name=package_title(name), total=len(selected),
                               done=completed, at=time.time(), pid=os.getpid())
                 db.set_setting("package_installation", record)
@@ -362,7 +363,9 @@ class QuickSetup(ModalScreen):
                 except (OSError, RuntimeError, ValueError):
                     failed = [name]
                 completed += int(not failed)
-                self.app.call_from_thread(self.installation_stage, None, name, not failed)
+                # Publish the checkmark and the next active row in the same frame.
+                following = selected[index + 1] if index + 1 < len(selected) else None
+                self.app.call_from_thread(self.installation_stage, following, name, not failed)
             tools = check_tools()
         finally:
             if selected:
