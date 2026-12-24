@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.20.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.20.1</h1>
 <p align="center"><strong>Русский</strong>　·　<a href="README.en.md">English</a></p>
 
 <p align="center">
@@ -19,22 +19,22 @@
 
 ### Через Finder · Apple Silicon
 
-[Скачать тестовый DMG для Mac с чипом Apple](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.0/Flow-1.20.0-arm64-test.dmg) · [Контрольная сумма](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.0/Flow-1.20.0-arm64-test.dmg.sha256)
+[Скачать тестовый DMG для Mac с чипом Apple](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.1/Flow-1.20.1-arm64-test.dmg) · [Контрольная сумма](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.1/Flow-1.20.1-arm64-test.dmg.sha256)
 
 1. Откройте образ. Перетащите **Flow** на значок **Applications** («Программы»).
 2. Откройте Flow из «Программ». Ищите значок в строке меню рядом с часами.
 3. В мастере выберите нужные компоненты. Для самого Flow не нужны Терминал, Git или отдельный Python. Для видео и облака мастер предложит установить дополнительные программы через Homebrew.
 
-**Тестовая сборка для macOS 13 и новее.** Образ без подписи Developer ID и нотарификации Apple. macOS может запретить запуск. Не отключайте защиту системы. В этом случае используйте установку из исходников ниже. Пока репозиторий закрыт, для скачивания нужен доступ к нему.
+**Тестовая сборка для macOS 13 и новее.** Образ без подписи Developer ID и нотарификации Apple. macOS может запретить запуск. Не отключайте защиту системы. В этом случае используйте установку из исходников ниже.
 
 После первого открытия доступна и команда `~/.local/bin/flow`. У обоих способов одна очередь, история и настройки. Выберите один способ установки. Перед сменой способа дождитесь свободной очереди. Ярлык старой локальной сборки в личной папке «Программы» может вести к прежней версии.
 
 ### Через Терминал
 
-Нужны macOS, Git и доступ к репозиторию. Откройте Терминал в папке, где ещё нет каталога `flow-mac`. Скопируйте команду целиком. Она скачает выпуск и откроет мастер настройки.
+Нужны macOS и Git. Вход в GitHub не требуется. Откройте Терминал в папке, где ещё нет каталога `flow-mac`. Скопируйте команду целиком. Она скачает выпуск и откроет мастер настройки.
 
 ```sh
-git clone --depth 1 --branch v1.20.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --open
+git clone --depth 1 --branch v1.20.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --open
 ```
 
 При установке с инструментами разработчика в личной папке «Программы» (`~/Applications`) появится ярлык Flow, если имя свободно. Двойной щелчок откроет панель в строке меню. Если панель отключена, откроется Flow в Терминале. Закрытие панели оставляет очередь работать. Приложение привязано к этой установке, для другого Mac повторите установку.
@@ -66,7 +66,7 @@ xcode-select --install
 brew install python@3.13
 ```
 
-**GitHub не находит проект?** Проверьте доступ к репозиторию. Для обновлений приватного проекта установите [GitHub CLI](https://cli.github.com/) командой `brew install gh` и войдите через `gh auth login`.
+**Не получается скачать?** Откройте [страницу выпусков](https://github.com/Ratatuyy/flow-mac/releases/latest) и выберите файл с расширением `.dmg` в разделе Assets.
 
 </details>
 

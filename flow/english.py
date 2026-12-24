@@ -1114,7 +1114,7 @@ EN = {
     'Доступен ': 'Available ',
     'Последняя версия установлена': 'Up to date',
     # updates
-    'Нет доступа к релизам. Проверьте интернет и вход в GitHub через gh auth login.': 'Releases unavailable. Check internet access and GitHub login with gh auth login.',
+    'Не удалось проверить обновления. Проверьте подключение к интернету или повторите попытку позже.': 'Could not check for updates. Check your internet connection or try again later.',
     'Неверный номер выпуска на GitHub.': 'Invalid GitHub version number.',
     'Стабильный выпуск пока недоступен.': 'No stable release available.',
     'Не удалось сверить коммит релиза.': 'Could not verify the release commit.',

@@ -1,6 +1,6 @@
 # Разработка, проверки и сохранение на GitHub
 
-Репозиторий: `Ratatuyy/flow-mac`, видимость — private. Основная ветка — `main`.
+Репозиторий [Ratatuyy/flow-mac](https://github.com/Ratatuyy/flow-mac). Основная ветка — `main`.
 Правила для следующих сеансов Codex находятся в [AGENTS.md](../AGENTS.md).
 
 ## Локальная среда

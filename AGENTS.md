@@ -2,7 +2,7 @@
 
 This is the source repository for Flow, a personal macOS download manager.
 The owner has explicitly requested that completed changes be saved to the
-private GitHub repository `Ratatuyy/flow-mac` after every logical change.
+GitHub repository `Ratatuyy/flow-mac` after every logical change.
 
 ## Finish and save each change
 
@@ -19,7 +19,7 @@ private GitHub repository `Ratatuyy/flow-mac` after every logical change.
    `fix(watch): retry interrupted cloud ranges`, `feat(queue): add file selection`
    or `docs: explain Google Drive setup`. Do not use messages like `commit`,
    `update`, `changes` or a timestamp alone. Do not invent earlier commit history.
-5. Push the commit to this private repository without asking for routine approval
+5. Push the commit to this repository without asking for routine approval
    again; this is the owner's standing instruction. Verify the remote branch SHA
    matches the local commit and inspect the result of GitHub checks when available.
    Do not force-push, rewrite published history or change repository visibility.
@@ -55,8 +55,7 @@ background file watchers or automatic commits that bypass review and tests.
 
 - Never commit OAuth client secrets/tokens, cookies, rclone configuration, local
   access URLs containing tokens, SQLite databases/backups, download history,
-  private media, personal diagnostics or account screenshots, even to this
-  private repository. Respect `.gitignore`; do not use `git add -f` to bypass it.
+  private media, personal diagnostics or account screenshots. Respect `.gitignore`; do not use `git add -f` to bypass it.
 - Runtime state stays in `~/Library/Application Support/Flow` (or an isolated
   `FLOW_HOME` for tests). Do not copy it into the repository.
 - Use synthetic files and isolated state for automated tests. Do not delete or

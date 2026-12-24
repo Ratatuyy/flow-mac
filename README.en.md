@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.20.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.20.1</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -19,22 +19,22 @@
 
 ### Finder · Apple silicon
 
-[Download the test DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.0/Flow-1.20.0-arm64-test.dmg) · [SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.0/Flow-1.20.0-arm64-test.dmg.sha256)
+[Download the test DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.1/Flow-1.20.1-arm64-test.dmg) · [SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.1/Flow-1.20.1-arm64-test.dmg.sha256)
 
 1. Open the image and drag **Flow** onto **Applications**.
 2. Open Flow from Applications. Look in the menu bar next to the clock.
 3. Choose English in setup. The app includes its own Python runtime. Setup offers optional tools for video and cloud storage through Homebrew.
 
-**Test build for macOS 13 or later.** This image lacks Developer ID signing and Apple notarization. macOS may refuse to open it. Keep system protection enabled and use the source installation below if needed. A private repository requires access to download.
+**Test build for macOS 13 or later.** This image lacks Developer ID signing and Apple notarization. macOS may refuse to open it. Keep system protection enabled and use the source installation below if needed.
 
 Opening the installed app also creates `~/.local/bin/flow`. Both installation methods share a queue, history and settings. Pick one method and wait for an idle queue before switching. An old shortcut in your personal Applications folder may still point to the previous build.
 
 ### Terminal
 
-You need macOS, Git and access to the repository. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
+You need macOS and Git. No GitHub account is required. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
 
 ```sh
-git clone --depth 1 --branch v1.20.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.20.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 With Command Line Tools, setup adds a Flow shortcut to your personal Applications folder (`~/Applications`) if the name is available. Double-click to show the menu bar panel. If the panel is disabled, Flow opens in Terminal. Closing the panel leaves the queue running. This build is tied to the installation. Run setup again on a different Mac.
@@ -66,7 +66,7 @@ Review the changes before confirming. Follow **Next steps** when it finishes and
 brew install python@3.13
 ```
 
-**Repository not found?** Check that your GitHub account has access. For private updates, install [GitHub CLI](https://cli.github.com/) with `brew install gh` and sign in using `gh auth login`.
+**Can’t download?** Open the [latest release](https://github.com/Ratatuyy/flow-mac/releases/latest) and choose the `.dmg` file under Assets.
 
 </details>
 

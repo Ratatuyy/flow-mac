@@ -38,7 +38,7 @@ def api(path):
         response.raise_for_status()
         return response.json()
     except (OSError, ValueError, httpx.HTTPError, subprocess.SubprocessError):
-        raise InstallError(_t("Нет доступа к релизам. Проверьте интернет и вход в GitHub через gh auth login.")) from None
+        raise InstallError(_t("Не удалось проверить обновления. Проверьте подключение к интернету или повторите попытку позже.")) from None
 
 
 def version_tuple(tag):
