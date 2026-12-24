@@ -48,7 +48,15 @@ def reveal(bundle):
     if bundle is None or installed_bundle(strict=True) != bundle:
         raise ValueError("Not the active installation")
     verify(bundle)
-    _run("/usr/bin/open", "-R", str(bundle))
+    helper = (bundle / MAIN).with_name("FlowMenu")
+    if not helper.exists() and Path(sys.prefix) == bundle.parent:
+        helper = bundle.parent / "bin/FlowMenu"
+    if helper.is_file() and helper.resolve() == helper and os.access(helper, os.X_OK):
+        from .i18n import LANGUAGE
+        subprocess.Popen([str(helper), "--privacy", LANGUAGE], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    else:
+        _run("/usr/bin/open", "-R", str(bundle))
     _run("/usr/bin/open", SETTINGS_URL)
 
 

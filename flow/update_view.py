@@ -1,7 +1,6 @@
 """Non-blocking release notices. Installing always takes an explicit confirmation."""
 from __future__ import annotations
 
-import time
 
 from rich.text import Text
 from textual import on, work
@@ -19,20 +18,31 @@ from .i18n import translate as _t
 class InstallDialog(ModalScreen):
     BINDINGS = [("escape", "close", _t("Закрыть")), ("ctrl+q", "close", _t("Закрыть"))]
 
-    def __init__(self, tag):
+    def __init__(self, tag, *, start=False):
         super().__init__()
+        self.start_now = start
         self.tag = tag
         self.installing = False
 
     def compose(self):
         with Vertical(id="dialog"):
-            yield Static((_t("Открыть выпуск Flow ") if updates.frozen() else _t("Установить Flow ")) + self.tag[1:] + "?", classes="section")
-            yield Static(updates.desktop_instructions() if updates.frozen() else _t("Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. "
+            yield Static((_t("Скачать обновление Flow ") if updates.frozen() else _t("Установить Flow ")) + self.tag[1:] + "?", classes="section")
+            yield Static(_t("Flow проверит подпись и перезапустится. Если macOS потребует заменить приложение вручную, откроется установщик.") if updates.frozen() else _t("Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. "
                          "Сохраните изменения в настройках и форме добавления. История и файлы останутся на месте. "
                          "Текущий просмотр не прервётся."), id="install-progress")
             with Horizontal(classes="buttons"):
-                yield Button(_t("Открыть выпуск…") if updates.frozen() else _t("Установить"), id="install-yes", variant="primary")
+                yield Button(_t("Скачать") if updates.frozen() else _t("Установить"), id="install-yes", variant="primary")
                 yield Button(_t("Позже"), id="install-no")
+
+    def on_mount(self):
+        if self.start_now:
+            self.begin_update()
+
+    def begin_update(self):
+        if not self.installing:
+            self.installing = True
+            self.query_one(".buttons").display = False
+            self.execute()
 
     def action_close(self):
         if not self.installing:
@@ -43,24 +53,28 @@ class InstallDialog(ModalScreen):
         event.stop()
         if event.button.id == "install-no":
             self.action_close()
-        elif not self.installing:
-            self.installing = True
-            self.query_one(".buttons").display = False
-            self.execute()
+        else:
+            self.begin_update()
 
     @work(thread=True)
     def execute(self):
         def report(text):
             self.app.call_from_thread(self.query_one("#install-progress", Static).update, Text(text))
         try:
-            updates.apply_release(self.tag, report)
+            if updates.frozen():
+                downloaded = updates.apply_release(self.tag, report, image=True)
+            else:
+                downloaded = False
+                updates.apply_release(self.tag, report)
         except InstallError as exc:
             self.app.call_from_thread(self.failed, str(exc))
         except Exception:
             self.app.call_from_thread(self.failed, _t("Не удалось установить Flow. Проверьте доступ к GitHub и место на Mac."))
         else:
-            if updates.frozen():
-                self.app.call_from_thread(self.failed, updates.desktop_instructions())
+            if downloaded == "installed":
+                self.app.call_from_thread(self.app.exit, "relaunch")
+            elif updates.frozen():
+                self.app.call_from_thread(self.failed, _t("Образ проверен. Замените Flow в «Программах» и откройте заново.") if downloaded else updates.desktop_instructions())
             else:
                 self.app.call_from_thread(self.app.exit, "relaunch")
 
@@ -78,11 +92,13 @@ class UpdatePanel(Vertical):
         yield Static(f"Flow {__version__}", id="release-status")
         with Horizontal(id="release-actions"):
             yield Button(_t("Проверить обновления"), id="release-check")
-            yield Button(_t("Открыть выпуск…") if updates.frozen() else _t("Установить…"), id="release-install", variant="primary")
+            yield Button(_t("Установить…"), id="release-install", variant="primary")
 
     def on_mount(self):
-        self.tag = ""
-        self.query_one("#release-install").display = False
+        self.tag = updates.cached_tag(Database())
+        self.query_one("#release-install").display = bool(self.tag)
+        if self.tag:
+            self.show_result(self.tag, "")
         if config()["check_updates"] and updates.should_check():
             self.check(False)
 
@@ -107,7 +123,7 @@ class UpdatePanel(Vertical):
             if manual:
                 self.app.call_from_thread(self.show_result, "", str(exc))
         else:
-            Database().set_setting("last_release_check", time.time())
+            updates.remember(Database(), tag)
             self.app.call_from_thread(self.show_result, tag, "")
 
     def show_result(self, tag, message):

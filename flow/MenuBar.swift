@@ -62,7 +62,19 @@ struct Item: Decodable, Identifiable {
     }
 }
 
+struct PackageActivity: Decodable {
+    let done, total: Int
+    let name: String
+    var fraction: Double? = nil
+    var percentage: String {
+        let value = 100 * (Double(done) + (fraction ?? 0)) / Double(max(total, 1))
+        return "\(min(done >= total ? 100 : 99, Int(value)))%"
+    }
+}
+
 struct Snapshot: Decodable {
+    var packages: PackageActivity? = nil
+    var release: String? = nil
     var en = false
     var items: [Item] = []
     var count = 0
@@ -924,7 +936,7 @@ private struct Dashboard: View {
         return palette?.followsSystem == true ? nil : palette
     }
     var tint: Color {
-        if let theme { return theme.accent }
+        if let theme { return theme.accent(for: scheme) }
         return scheme == .dark ? Color(red: 0.76, green: 0.87, blue: 0.63) : Color(red: 0.18, green: 0.44, blue: 0.25)
     }
     var pageTransition: AnyTransition {
@@ -956,12 +968,10 @@ private struct Dashboard: View {
             }
         }
         .animation(reduced ? nil : .easeInOut(duration: 0.16), value: hub.fileTarget)
-        .background(theme?.background.opacity(0.78) ?? .clear, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+
         .tint(tint)
         .foregroundStyle(ink)
-        .environment(\.colorScheme, theme?.scheme ?? scheme)
-        .onAppear { syncAppearance() }
-        .onChange(of: theme) { _ in syncAppearance() }
+        .animation(reduced ? nil : .easeInOut(duration: 0.26), value: tint)
         .onDrop(of: [UTType.fileURL], isTargeted: Binding(get: { hub.fileTarget }, set: hub.dragTarget)) { providers in
             guard hub.page?.modal.isEmpty != false, hub.panel?.choosing != true else { return false }
             hub.dragTarget(false)
@@ -973,10 +983,11 @@ private struct Dashboard: View {
         }
     }
 
-    private func syncAppearance() {
-        // Keep AppKit controls and window material consistent with the SwiftUI
-        // palette. Returning to Pine restores automatic system appearance.
-        hub.panel?.appearance = theme.flatMap { NSAppearance(named: $0.dark ? .darkAqua : .aqua) }
+    private var settingsSections: [(String, String)] {
+        [("look", model.tr("Оформление", "Appearance")), ("downloads", model.tr("Загрузки", "Downloads")),
+         ("video", model.tr("Видео и звук", "Video and audio")), ("folders", model.tr("Папки и имена", "Folders and names")),
+         ("space", model.tr("Место на диске", "Storage")), ("system", model.tr("Фоновая работа", "Background")),
+         ("updates", model.tr("Обновления", "Updates")), ("tools", model.tr("Диагностика", "Diagnostics"))]
     }
 
     var compact: some View {
@@ -986,28 +997,26 @@ private struct Dashboard: View {
                 Text("Flow").font(.system(size: 14, weight: .medium))
                 Spacer()
                 if model.settings {
-                    Button(model.tr("Настройки Flow…", "Flow settings…")) {
-                        hub.show("settings")
-                        model.settings = false
-                    }.buttonStyle(Press()).foregroundStyle(tint).lineLimit(1)
-                } else if let job = model.current {
-                    Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
-                }
-                if !model.settings {
-                    Button { hub.show("help") } label: {
-                        Image(systemName: "questionmark.circle").font(.system(size: 15))
-                            .frame(width: 24, height: 26).contentShape(Circle())
-                    }.buttonStyle(Press()).help(model.tr("Помощь и первая настройка", "Help and setup"))
-                }
-                Button { model.settings.toggle() } label: {
-                    ZStack {
-                        Image(systemName: "gearshape").opacity(model.settings ? 0 : 1)
-                        Image(systemName: "chevron.backward").opacity(model.settings ? 1 : 0)
+                    Menu {
+                        ForEach(settingsSections, id: \.0) { section in
+                            Button(section.1) {
+                                hub.show("settings", section: section.0)
+                                model.settings = false
+                            }
+                        }
+                    } label: {
+                        Label(model.tr("Все настройки", "All settings"), systemImage: "slider.horizontal.3")
+                            .foregroundStyle(tint).lineLimit(1)
+                    }.menuStyle(.button).buttonStyle(Press()).fixedSize()
+                    Button { model.settings = false } label: {
+                        Image(systemName: "chevron.backward").frame(width: 26, height: 26)
+                    }.buttonStyle(Press()).glass().help(model.tr("Назад", "Back"))
+                } else {
+                    if let job = model.current {
+                        Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
                     }
-                    .animation(reduced ? nil : .easeInOut(duration: 0.15), value: model.settings)
-                    .font(.system(size: 13)).frame(width: 26, height: 26).contentShape(Circle())
-                }.buttonStyle(Press()).glass()
-                    .help(model.settings ? model.tr("Назад", "Back") : model.tr("Настройки", "Settings"))
+                    HeaderActions(model: model, hub: hub, tint: tint)
+                }
             }
             ZStack(alignment: .topLeading) {
                 if model.settings {
@@ -1053,7 +1062,7 @@ private struct Dashboard: View {
             }.foregroundStyle(ink).frame(maxWidth: .infinity, minHeight: 29).contentShape(Capsule())
         }.buttonStyle(Press()).glass().accessibilityLabel(title)
     }
-    var ink: Color { theme?.foreground ?? (scheme == .dark ? Color(white: 0.94) : Color(white: 0.09)) }
+    var ink: Color { scheme == .dark ? Color(white: 0.94) : Color(white: 0.09) }
 
     @ViewBuilder func section(_ key: String, _ job: Item) -> some View {
         switch key {
@@ -1409,20 +1418,33 @@ private struct Dashboard: View {
         let present = { [weak self] in
             guard let self, let stamp = try? request.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   Darwin.unlink(request.path) == 0, abs(stamp.timeIntervalSinceNow) < 45 else { return }
-            if self.panel.presented {
-                self.restoreIfMissing()
-                return
-            }
             if Darwin.unlink(directory.appendingPathComponent("setup").path) == 0 {
                 self.model.hub.show("new")
             }
-            self.show(settings: false)
+            self.showFromLauncher()
         }
         source.setEventHandler(handler: present)
         source.setCancelHandler { Darwin.close(fd) }
         presentationRequests = source
         source.resume()
         present()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showFromLauncher()
+        return false
+    }
+
+    private func showFromLauncher() {
+        guard !panel.choosing, panel.attachedSheet == nil else { return }
+        NSApp.unhideWithoutActivation()
+        if panel.presented {
+            _ = restoreIfMissing()
+            panel.makeKeyAndOrderFront(nil)
+            panel.orderFrontRegardless()
+        } else {
+            show(settings: false)
+        }
     }
 
     private func configurePanel() {
@@ -1642,8 +1664,9 @@ private struct Dashboard: View {
     func update() {
         guard let button = status.button else { return }
         let first = model.data.items.first
-        let title = first.map { model.title(for: $0) } ?? ""
-        let tip = first.map { "Flow · " + $0.stage + " · " + model.indicator("percent", $0) } ?? "Flow"
+        let activity = model.data.packages
+        let title = activity?.percentage ?? first.map { model.title(for: $0) } ?? ""
+        let tip = activity.map { "Flow · \($0.name) · \($0.done)/\($0.total)" } ?? first.map { "Flow · " + $0.stage + " · " + model.indicator("percent", $0) } ?? "Flow"
         if button.toolTip != tip {
             button.toolTip = tip
             button.setAccessibilityLabel(tip)
@@ -1811,6 +1834,14 @@ extension Delegate: @MainActor NSStatusItemExpandedInterfaceDelegate {
         print(folder.path)
         #endif
         let app = NSApplication.shared
+        if CommandLine.arguments.dropFirst().first == "--privacy" {
+            app.setActivationPolicy(.accessory)
+            let bundle = Workspace.executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            guard Bundle(url: bundle)?.bundleIdentifier == "com.flow.manager.queue" else { return }
+            AccessGuide.present(bundle, en: CommandLine.arguments.last == "en", standalone: true)
+            app.run()
+            return
+        }
         let delegate = Delegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }

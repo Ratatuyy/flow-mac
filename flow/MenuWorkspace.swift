@@ -7,6 +7,12 @@ struct MenuTheme: Decodable, Equatable {
     let dark, followsSystem: Bool
     var scheme: ColorScheme { dark ? .dark : .light }
     var accent: Color { Self.swatch(accentHex) }
+    func accent(for scheme: ColorScheme) -> Color {
+        guard dark != (scheme == .dark) else { return accent }
+        // Keep accent text legible on either system material.
+        let base = NSColor(accent).usingColorSpace(.sRGB) ?? .controlAccentColor
+        return Color(nsColor: base.blended(withFraction: dark ? 0.51 : 0.46, of: dark ? .black : .white) ?? base)
+    }
     var foreground: Color { Self.swatch(foregroundHex) }
     var background: Color { Self.swatch(backgroundHex) }
     var surface: Color { Self.swatch(surfaceHex) }
@@ -122,6 +128,8 @@ struct WorkspacePage: Decodable {
             let rows = fields.filter { $0.key.hasPrefix("audio-track-") }.count
             return min(470, 177 + CGFloat(rows) * 32)
         case "QuickSetup":
+            if let live = field("setup-live") { return min(500, 211 + 36 * CGFloat(live.rows?.count ?? 0)) }
+            if field("setup-step")?.index == 2, field("setup-drive-note")?.label.hasPrefix("✓") == true { return 428 }
             if let n = field("setup-step")?.index, n == 2 || n == 3 { return 368 }
             return 520
         case "":
@@ -1074,12 +1082,7 @@ struct WorkspaceView: View {
                 Text(!modal && ["queue", "new", "library", "history"].contains(hub.route) ? "Flow" : title).font(.system(size: 15, weight: .medium)).lineLimit(1)
                 Spacer()
                 if !modal {
-                    ForEach(tabs.suffix(2)) { tab in
-                        Button { hub.show(tab.id) } label: {
-                            Image(systemName: tab.icon).font(.system(size: 15)).foregroundStyle(hub.route == tab.id ? tint : Color(nsColor: .labelColor))
-                                .frame(width: 25, height: 26).contentShape(Circle())
-                        }.buttonStyle(Press()).help(tab.name).accessibilityLabel(tab.name)
-                    }
+                    HeaderActions(model: model, hub: hub, tint: tint)
                 }
             }.padding(.bottom, 11)
             if hub.failed {
@@ -1180,7 +1183,7 @@ private struct ProblemNote: View {
                 Button(en ? "Show Flow and open Full Disk Access…" : "Показать Flow и открыть доступ к диску…") {
                     let app = Workspace.executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
                     if Bundle(url: app)?.bundleIdentifier == "com.flow.manager.queue" {
-                        NSWorkspace.shared.activateFileViewerSelecting([app])
+                        AccessGuide.present(app, en: en)
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
                     } else { diagnostics() }
                 }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
@@ -1264,14 +1267,13 @@ private struct FormBody: View {
     var unfold: Animation? { reduced ? nil : .easeInOut(duration: FoldMotion.duration) }
     @Environment(\.colorScheme) private var scheme
     var ink: Color {
-        if let theme = page.theme, !theme.followsSystem { return theme.foreground }
         return Color(white: scheme == .dark ? 0.94 : 0.09)
     }
     var secondaryInk: Color { ink.opacity(scheme == .dark ? 0.80 : 0.76) }
     func tr(_ ru: String, _ en: String) -> String { model.tr(ru, en) }
     var footerKeys: [String] {
         if !page.modal.isEmpty {
-            return ["no", "yes", "close", "setup-cancel", "setup-back", "setup-next", "tp-cancel", "tp-accept",
+            return ["no", "yes", "close", "install-no", "install-yes", "setup-cancel", "setup-back", "setup-next", "tp-cancel", "tp-accept",
                     "destination-cancel", "audio-cancel", "audio-apply", "watch-dismiss", "preview-close", "tools-close",
                     "browser-cancel", "browser-select", "cloud-dismiss", "cloud-select-folder",
                     "download-dismiss", "download-confirm"]
@@ -1304,6 +1306,8 @@ private struct FormBody: View {
             switch field.key {
             case "version-plan", "watch-home", "detail-stats", "detail-chart-note", "detail-current-speed",
                     "setup-language": return false
+            case "setup-tools-note": return page.field("setup-live") == nil
+            case "setup-recheck": return !field.disabled && page.field("setup-brew") == nil
             case "cloud-retry", "cloud-list-status": return page.loading != "folder" && page.field("directories")?.rows?.isEmpty == true
             case "cloud-up": return false
             case "download-summary": return [1, 3].contains(page.field("source-kind")?.index ?? 0)
@@ -1318,7 +1322,7 @@ private struct FormBody: View {
                 return page.field("source-kind")?.index == 1 &&
                     !(value.hasPrefix("/") && value.lowercased().hasSuffix(".torrent"))
             case "watch-iina", "watch-web", "analysis-status", "queue-totals": return false
-            case "browse", "watch-tools", "watch-up", "watch-refresh", "prefs-language", "native-source-folder",
+            case "browse", "watch-tools", "watch-up", "watch-refresh", "native-source-folder",
                  "play-web", "download-video", "tp-none", "help-more", "cloud-source-picker":
                 return !pairedKeys.contains(field.key)
             case "job-summary": return false
@@ -1344,7 +1348,7 @@ private struct FormBody: View {
         return result
     }
     var pairs: [String: String] {
-        ["destination-summary":"browse", "library-summary":"watch-tools", "setup-open":"prefs-language",
+        ["destination-summary":"browse", "library-summary":"watch-tools",
          "native-file":"native-source-folder",
          "tp-all":"tp-none", "help-setup":"help-more"]
     }
@@ -1749,13 +1753,60 @@ private struct FormBody: View {
                     }
                 }.font(.system(size: 12)).padding(.vertical, 2)
             }
+        } else if f.key == "setup-title", page.field("setup-live") != nil {
+            Text(tr("Установка программ", "Installing apps")).font(.system(size: 15, weight: .medium))
         } else if f.key == "setup-title" || f.key == "preview-title" {
             Text(f.label).font(.system(size: 15, weight: .medium)).padding(.bottom, 2)
         } else if f.key == "setup-location" {
             Label(f.label, systemImage: "folder").lineLimit(3).truncationMode(.middle).help(f.label)
         } else if f.key == "setup-ready" {
             Text(f.label).font(.system(size: 12)).foregroundStyle(secondaryInk).padding(.bottom, 4)
-        } else if f.key == "setup-login" {
+        } else if f.key == "prefs-language" {
+            HStack {
+                Text(tr("Язык", "Language"))
+                Spacer()
+                Menu {
+                    ForEach(["Русский", "English"], id: \.self) { option in
+                        let current = option == tr("Русский", "English")
+                        Button {
+                            if !current { hub.send("press", id: f.id, from: page) }
+                        } label: {
+                            if current { Label(option, systemImage: "checkmark") } else { Text(option) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Text(tr("Русский", "English"))
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10))
+                    }.padding(.horizontal, 11).frame(height: 28).background(.primary.opacity(0.085), in: Capsule())
+                }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).fixedSize()
+            }
+        } else if f.key == "setup-drive-note" && f.label.hasPrefix("✓") {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 23)).foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(tr("Google Диск подключён", "Google Drive connected")).fontWeight(.medium)
+                    if let email = f.label.split(separator: "\n").dropFirst().first {
+                        Text(String(email)).font(.system(size: 12)).foregroundStyle(secondaryInk).lineLimit(1)
+                            .truncationMode(.middle).help(String(email))
+                    }
+                }
+                Spacer(minLength: 0)
+            }.padding(12).background(tint.opacity(0.095), in: RoundedRectangle(cornerRadius: 15))
+        } else if f.key == "setup-live" {
+            PackageRows(rows: f.rows ?? [], tint: tint, ink: ink, fraction: f.progress)
+        } else if f.key == "install-progress", let progress = f.progress {
+            VStack(alignment: .leading, spacing: 9) {
+                RollingRate(value: f.label)
+                if progress < 0 { ActivityLine(tint: tint) }
+                else { TransferBar(fraction: progress, tint: tint).frame(height: 4) }
+            }
+        } else if f.key == "setup-brew", let check = page.field("setup-recheck") {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { action(f, main: true).fixedSize(); action(check, main: true).fixedSize() }
+                VStack(alignment: .leading, spacing: 8) { action(f, main: true); action(check, main: true) }
+            }
+        } else if ["setup-login", "setup-recheck", "setup-brew", "setup-access-privacy", "prefs-access-privacy"].contains(f.key) {
             action(f, main: true)
         } else if f.key == "setup-step" {
             setupStep(f)
@@ -2707,5 +2758,150 @@ private extension FormBody {
             }
         default: AnyView(control(f))
         }
+    }
+}
+
+struct HeaderActions: View {
+    @ObservedObject var model: Model
+    @ObservedObject var hub: Workspace
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let tag = model.data.release, !tag.isEmpty {
+                button("arrow.down.circle.fill", model.tr("Установить и перезапустить Flow ", "Install and relaunch Flow ") + tag, true) {
+                    hub.show("settings", section: "release")
+                }.transition(.scale.combined(with: .opacity))
+            }
+            button("gearshape", model.tr("Настройки", "Settings"), hub.route == "settings") {
+                withAnimation(reduced ? nil : .easeInOut(duration: 0.18)) { model.settings = true }
+            }
+            button("questionmark.circle", model.tr("Помощь", "Help"), hub.route == "help") {
+                hub.show("help")
+            }
+        }.animation(reduced ? nil : .easeInOut(duration: 0.2), value: model.data.release)
+    }
+
+    func button(_ icon: String, _ title: String, _ selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 15)).foregroundStyle(selected ? tint : Color(nsColor: .labelColor))
+                .frame(width: 25, height: 26).contentShape(Circle())
+        }.buttonStyle(Press()).help(title).accessibilityLabel(title)
+    }
+}
+
+struct ActivityLine: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        TimelineView(.animation(paused: reduced)) { clock in
+            GeometryReader { geo in
+                let phase = reduced ? 0.5 : 0.5 - 0.5 * cos(clock.date.timeIntervalSinceReferenceDate * 4.4)
+                Capsule().fill(tint.opacity(0.17))
+                Capsule().fill(LinearGradient(colors: [tint.opacity(0.52), tint, tint.opacity(0.52)],
+                                              startPoint: .leading, endPoint: .trailing))
+                    .frame(width: geo.size.width * 0.38).offset(x: geo.size.width * 0.62 * phase)
+            }
+        }.frame(height: 3).accessibilityHidden(true)
+    }
+}
+
+struct PackageRows: View {
+    let rows: [[String]]
+    let tint, ink: Color
+    let fraction: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        VStack(spacing: 7) {
+            ForEach(rows.indices, id: \.self) { i in
+                if rows[i].count == 2 {
+                    let state = rows[i][1]
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            let icon = ["ok":"checkmark.circle.fill", "active":"arrow.down.circle.fill",
+                                        "failed":"exclamationmark.circle"].first { $0.key == state }?.value ?? "circle"
+                            Image(systemName: icon)
+                                .foregroundStyle(state == "failed" ? Color.orange : state == "pending" ? ink.opacity(0.42) : tint)
+                            Text(rows[i][0]).foregroundStyle(state == "pending" ? ink.opacity(0.68) : ink)
+                            Spacer()
+                        }.frame(height: 21)
+                        ZStack {
+                            if state == "active" {
+                                if let fraction {
+                                    GeometryReader { box in
+                                        Capsule().fill(tint.opacity(0.17))
+                                        Capsule().fill(tint).frame(width: box.size.width * min(1, max(0, fraction)))
+                                            .animation(reduced ? nil : .easeInOut(duration: 0.22), value: fraction)
+                                    }.transition(.opacity)
+                                } else {
+                                    ActivityLine(tint: tint).transition(.opacity)
+                                }
+                            }
+                        }.frame(height: 3)
+                    }.animation(reduced ? nil : .easeInOut(duration: 0.24), value: state)
+                        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: fraction == nil)
+                }
+            }
+        }
+    }
+}
+
+@MainActor struct AccessGuide: View {
+    let bundle: URL
+    let en: Bool
+    private static var window: NSPanel?
+
+    static func present(_ url: URL, en: Bool, standalone: Bool = false) {
+        if let window { window.orderFrontRegardless(); return }
+        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
+                            backing: .buffered, defer: false)
+        panel.title = "Flow"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.isMovableByWindowBackground = true
+        panel.level = .floating
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        let host = NSHostingView(rootView: AccessGuide(bundle: url, en: en))
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        if let screen = NSScreen.main?.visibleFrame {
+            panel.setFrameOrigin(NSPoint(x: screen.minX + 14, y: screen.midY - panel.frame.height / 2))
+        } else { panel.center() }
+        window = panel
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel,
+                                               queue: .main) { _ in
+            Task { @MainActor in
+                window = nil
+                if standalone { NSApp.terminate(nil) }
+            }
+        }
+        panel.orderFrontRegardless()
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(en ? "Sign in with Safari" : "Вход через Safari").font(.headline)
+            HStack(spacing: 10) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: bundle.path))
+                    .resizable().frame(width: 72, height: 72).contentShape(Rectangle())
+                    .onDrag { NSItemProvider(object: bundle as NSURL) }
+                    .accessibilityLabel("Flow.app")
+                Image(systemName: "chevron.right.2").font(.title2).foregroundStyle(.secondary)
+                Image(systemName: "lock.shield").font(.system(size: 39, weight: .light))
+                    .foregroundStyle(.secondary).frame(width: 72)
+            }
+            Text(en ? "Drag Flow into Full Disk Access, then switch it on."
+                    : "Перетащите Flow в «Полный доступ к диску» и включите его.")
+            Text(en ? "This grants access beyond Safari. This step is optional."
+                    : "Это даёт доступ и к другим данным Mac. Шаг необязательный.")
+                .font(.callout).foregroundStyle(.secondary)
+            Button(en ? "Show Flow in Finder" : "Показать Flow в Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([bundle])
+            }
+        }.multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            .frame(width: 232).padding(20).padding(.top, 10)
     }
 }

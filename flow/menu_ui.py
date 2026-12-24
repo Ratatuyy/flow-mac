@@ -35,7 +35,7 @@ from .menubar import menu_theme, time_text
 from .playback_view import PlaybackGraph
 from .queue_view import QueueTotals
 from .safety import FlowError, redacted, remote
-from .settings_view import Preferences
+from .settings_view import GROUPS, Preferences
 from .source_issues import explain
 from .ui import FlowApp, destination_label
 
@@ -591,8 +591,8 @@ class Workspace(FlowApp):
             if "pref-label" in widget.classes and widget.parent.query("#setting-cookie_file"):
                 return
             if "prefs-intro" in widget.classes and widget.parent.id == "page-look":
-                value = ("Themes apply to the menu and terminal. Pine follows macOS in the menu."
-                         if i18n.LANGUAGE == "en" else "Тема для меню и терминала. В меню «Хвоя» следует оформлению macOS.")
+                value = ("Themes change the menu accent. The background follows macOS."
+                         if i18n.LANGUAGE == "en" else "В меню меняется цвет акцента. Фон следует оформлению macOS.")
             if name == "setup-manual" or value.startswith("{"):
                 value = redacted(value)
             style = ("heading" if "section" in widget.classes else "note" if "muted" in widget.classes
@@ -636,6 +636,21 @@ class Workspace(FlowApp):
             data.update(facts=info, progress=self.screen.menu_fraction)
         if name == "detail-current-speed" and not data["text"].endswith("—"):
             data["text"] = quantity(data["text"])
+        if name == "install-progress" and getattr(self.screen, "installing", False):
+            match = re.search(r"· (\d+)%$", value)
+            data["progress"] = int(match[1]) / 100 if match else -1
+        if name == "setup-live":
+            from .setup_view import package_title
+            wizard = self.screen
+            def status(key):
+                if key == wizard.installing:
+                    return "active"
+                if key not in wizard.install_results:
+                    return "pending"
+                return "ok" if wizard.install_results[key] else "failed"
+
+            data.update(rows=[[package_title(key), status(key)] for key in wizard.install_plan],
+                        progress=getattr(wizard, "install_fraction", None))
         if name == "setup-ready":
             data["text"] = re.sub(r" +· +", " · ", data["text"]).replace("✓  ", "✓ ")
             if all(self.screen.tools.get(key) == "ok" for key in ("brew", *PACKAGES)):
@@ -783,7 +798,14 @@ class Workspace(FlowApp):
             if page != "new":
                 self.workers.cancel_group(self, "audio-tracks")
             self.query_one("#tabs", TabbedContent).active = page
-            if page == "settings" and request.get("id") in ("tools", "updates"):
+            if page == "settings" and request.get("id") == "release":
+                from .update_view import InstallDialog
+                from .updates import cached_tag
+                self.query_one(Preferences).go("updates")
+                tag = cached_tag(Database())
+                if tag and not self.preparing and not self.cloud_adding:
+                    self.push_screen(InstallDialog(tag, start=True))
+            elif page == "settings" and request.get("id") in GROUPS:
                 self.query_one(Preferences).go(request["id"])
             self.banner = ""
             return True

@@ -43,7 +43,8 @@ def installer(dmg, app, work):
         "icon": str(ROOT / "flow/Flow.icns"),
         "window_rect": ((240, 160), (512, 406)), "text_size": 13, "icon_size": 96,
         "icon_locations": {"Flow.app": (125, 138), "Applications": (387, 138), "Install.md": (256, 216)},
-        "hide_extensions": ["Flow.app"], "show_icon_preview": False,
+        # Setting FinderInfo on an already signed .app invalidates strict verification.
+        "show_icon_preview": False,
     })
 
 
@@ -108,6 +109,15 @@ def build(output, identity, profile):
             run("xcrun", "stapler", "staple", dmg)
             run("xcrun", "stapler", "validate", dmg)
         run("hdiutil", "verify", dmg)
+        mounted = work / "verify-image"
+        mounted.mkdir()
+        run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mounted, dmg)
+        try:
+            run("codesign", "--verify", "--deep", "--strict", mounted / "Flow.app")
+            if os.readlink(mounted / "Applications") != "/Applications" or not (mounted / "Install.md").is_file():
+                raise SystemExit("Incomplete installer")
+        finally:
+            run("hdiutil", "detach", mounted)
         with dmg.open("rb") as file:
             digest = hashlib.file_digest(file, "sha256").hexdigest()
         dmg.with_suffix(".dmg.sha256").write_text(f"{digest}  {dmg.name}\n")

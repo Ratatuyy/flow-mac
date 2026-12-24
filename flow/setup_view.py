@@ -92,6 +92,19 @@ def connect_drive(name):
     return name
 
 
+def drive_email(name):
+    """Optional display-only field. Do not retain the rclone response in settings."""
+    import re
+    try:
+        data = json.loads(drive_command("config", "userinfo", name, "--json", timeout=6))
+        email = data.get("email", "") if isinstance(data, dict) else ""
+        if isinstance(email, str) and re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", email) and len(email) <= 254:
+            return email
+    except (ValueError, FlowError, OSError, RuntimeError):
+        pass
+    return ""
+
+
 class PackageChoice(Checkbox):
     @property
     def BUTTON_INNER(self):
@@ -292,6 +305,8 @@ class QuickSetup(ModalScreen):
         if self.installing:
             number = self.install_plan.index(self.installing) + 1
             label = _t('Установка  ·  {} из {}  ·  {}').format(number, count, package_title(self.installing))
+            if self.install_fraction is not None:
+                label += f"  {int(self.install_fraction * 100)}%"
         else:
             label = _t("Проверяем результат") if count else _t("Проверяем программы на Mac")
         self.query_one("#setup-tools-note", Static).update(Text(f"{spinner}  {label}    {duration}"))
@@ -299,6 +314,7 @@ class QuickSetup(ModalScreen):
     def installation_stage(self, current, completed=None, ok=False):
         if not self.accepts_results:
             return
+        self.install_fraction = None
         self.installing = current
         if completed:
             self.install_results[completed] = ok
@@ -317,16 +333,40 @@ class QuickSetup(ModalScreen):
         self.query_one("#setup-live", Static).update(lines)
         self.draw_activity()
 
+    def download_update(self, name, fraction):
+        if self.accepts_results and self.installing == name:
+            self.install_fraction = fraction
+            self.draw_activity()
+
     @work(thread=True, group="setup-tools")
     def check_packages(self, selected):
-        for name in selected:
-            self.app.call_from_thread(self.installation_stage, name)
-            try:
-                failed = install_tools([name], lambda _: None)
-            except (OSError, RuntimeError, ValueError):
-                failed = [name]
-            self.app.call_from_thread(self.installation_stage, None, name, not failed)
-        tools = check_tools()
+        import os
+        db = Database()
+        completed = 0
+        try:
+            for name in selected:
+                self.app.call_from_thread(self.installation_stage, name)
+                record = dict(name=package_title(name), total=len(selected),
+                              done=completed, at=time.time(), pid=os.getpid())
+                db.set_setting("package_installation", record)
+
+                def update(package, fraction=None, record=record):
+                    if fraction is not None:
+                        self.app.call_from_thread(self.download_update, package, fraction)
+                        step = int(fraction * 20)
+                        if step != int(record.get("fraction", -1) * 20):
+                            record.update(fraction=fraction, at=time.time())
+                            db.set_setting("package_installation", record)
+                try:
+                    failed = install_tools([name], update)
+                except (OSError, RuntimeError, ValueError):
+                    failed = [name]
+                completed += int(not failed)
+                self.app.call_from_thread(self.installation_stage, None, name, not failed)
+            tools = check_tools()
+        finally:
+            if selected:
+                db.set_setting("package_installation", {})
         if self.is_mounted:
             self.app.call_from_thread(self.show_packages, tools, selected)
 
@@ -473,6 +513,7 @@ class QuickSetup(ModalScreen):
         for widget in ("setup-drive-intro", "setup-login", "setup-verify", "setup-drives", "setup-consent", "setup-to-tools"):
             self.query_one("#" + widget).display = False
         self.query_one("#setup-drive-note", Static).update(Text(_t("✓  Google Диск подключён"), style="bold"))
+        self.read_account(self.drive)
         self.query_one("#setup-title", Static).update(_t("Где сохранять новые загрузки?"))
         self.query_one("#setup-save-hint", Static).update(Text(
             _t("После «Готово» папки и видео появятся в разделе «Смотреть».\n\n«Далее» оставит загрузки здесь\n{}").format(destination_label(self.folder))))
@@ -580,6 +621,17 @@ class QuickSetup(ModalScreen):
             self.show_connected()
             self.query_one("#setup-content").scroll_home(animate=False)
             self.query_one("#setup-next").focus()
+
+    @work(thread=True, exclusive=True, group="setup-account")
+    def read_account(self, name):
+        email = drive_email(name)
+        if email and self.is_mounted:
+            self.app.call_from_thread(self.display_account, name, email)
+
+    def display_account(self, name, email):
+        if self.accepts_results and self.drive == name:
+            self.query_one("#setup-drive-note", Static).update(
+                Text(_t("✓  Google Диск подключён") + "\n" + email))
 
     def finish(self):
         selected = self.query_one("#setup-volume", Select).value

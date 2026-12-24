@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.20.1</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.21.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 
 ### Finder · Apple silicon
 
-[Download the test DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.1/Flow-1.20.1-arm64-test.dmg) · [SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.1/Flow-1.20.1-arm64-test.dmg.sha256)
+[Download the test DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.21.0/Flow-1.21.0-arm64-test.dmg) · [SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.21.0/Flow-1.21.0-arm64-test.dmg.sha256)
 
 **If macOS cannot verify the developer.** Only proceed if you trust this release. Try opening Flow from Applications. After the warning, go to **System Settings → Privacy & Security → Security → Open Anyway** next to Flow and confirm. Never bypass a malware or damage warning. [Apple instructions](https://support.apple.com/en-us/102445)
 
@@ -36,7 +36,7 @@ Opening the installed app also creates `~/.local/bin/flow`. Both installation me
 You need macOS and Git. No GitHub account is required. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
 
 ```sh
-git clone --depth 1 --branch v1.20.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.21.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 With Command Line Tools, setup adds a Flow shortcut to your personal Applications folder (`~/Applications`) if the name is available. Double-click to show the menu bar panel. If the panel is disabled, Flow opens in Terminal. Closing the panel leaves the queue running. This build is tied to the installation. Run setup again on a different Mac.
@@ -197,7 +197,11 @@ The DMG includes the menu helper. When installed from source, Flow builds the he
 
 ## Update or uninstall
 
-**DMG.** Choose Open release in update settings. Download the matching image, wait for transfers to finish, replace Flow in Applications and reopen it. The uninstall command removes your launcher and services. You can then move Flow.app to the Trash.
+**Menu bar updates.** Starting with Flow 1.21, an arrow appears beside Settings when a new release is available. Finish or pause transfers, then click the arrow once to install and restart. By default Flow checks roughly once a day. To check manually, open Settings → Updates.
+
+Flow verifies the release signature with a built-in public key. If macOS prevents automatic replacement, drag Flow from the installer into Applications and reopen it. Versions older than 1.21 need a [manual update](https://github.com/Ratatuyy/flow-mac/releases/latest) first. Updating a test build may require granting permissions again.
+
+**Uninstalling a DMG installation.** The uninstall command removes your launcher and services. You can then move Flow.app to the Trash.
 
 **Source installation.**
 

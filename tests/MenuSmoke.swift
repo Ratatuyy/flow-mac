@@ -195,6 +195,11 @@ import SwiftUI
     RowMove(from: 3, count: 4, translation: CGSize(width: 0, height: -54)).apply(&keys)
     precondition(keys == ["a", "b", "c", "d"])
     let model = app.model
+    model.receive(Snapshot(packages: PackageActivity(done: 1, total: 3, name: "Deno", fraction: 0.5)))
+    precondition(app.displayedTitle == "50%")
+    model.receive(Snapshot(packages: PackageActivity(done: 2, total: 3, name: "FFmpeg", fraction: 1)))
+    precondition(app.displayedTitle == "99%")
+    model.receive(Snapshot())
     let points = (0..<60).map { step -> Sample in
         let x = Double(step)
         let value = 9 + 2*sin(x/3.0) + 1.2*cos(x*0.46) + sin(0.9*x)

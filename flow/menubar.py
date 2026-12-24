@@ -271,7 +271,10 @@ def snapshot(db, now=None):
         pending = ordered([db.decode(row) for row in rows])
         pending.sort(key=lambda j: 0 if j["state"] in ACTIVE else 2 if j["state"] == "paused" else 1)
         items = [item(db, conn, job, now) for job in pending[:LIMIT]]
+    from .components import installation_status
+    from .updates import cached_tag
     return dict(en=i18n.LANGUAGE == "en", count=len(pending), items=items, problem=False,
+                packages=installation_status(db, now), release=cached_tag(db),
                 theme=menu_theme(db.setting("config", {}).get("theme")))
 
 
@@ -315,11 +318,25 @@ def dispatch(db, request, sent):
     return True
 
 
+def check_release(db):
+    from . import updates
+    try:
+        if config()["check_updates"] and updates.should_check():
+            updates.remember(db, updates.latest())
+    except (updates.InstallError, sqlite3.Error, OSError):
+        pass
+
+
 def serve(db, helper):
+    import threading
+    next_check = 0
     last = None
     problem = False
     buffer = b""
     while helper.poll() is None and enabled(db):
+        if time.monotonic() >= next_check:
+            next_check = time.monotonic() + 3600
+            threading.Thread(target=check_release, args=(db,), daemon=True).start()
         if i18n.LANGUAGE != i18n.saved_language():
             # Import-time labels and new requests must use the same language.
             return True
@@ -332,7 +349,7 @@ def serve(db, helper):
             helper.stdin.write(json.dumps(payload, allow_nan=False).encode() + b"\n")
             helper.stdin.flush()
             last = payload
-        wait = 1 if payload["items"] else 3
+        wait = .5 if payload.get("packages") else 1
         if not select.select([helper.stdout], [], [], wait)[0]:
             continue
         chunk = os.read(helper.stdout.fileno(), 4096)

@@ -18,9 +18,9 @@ class SafariAccess(Collapsible):
         self.bundle = mac_agent.installed_bundle()
         if self.bundle:
             content.extend([
-                Static(_t("Finder → Flow.app → «Полный доступ к диску». Перетащите выделенную программу в список и включите переключатель Flow. Python добавлять не нужно.")),
+                Static(_t("Перетащите значок Flow в «Полный доступ к диску» и включите Flow. Python добавлять не нужно.")),
                 Static(_t("Полный доступ к диску шире доступа к Safari. Он распространяется на личные данные других программ и процессы, которые запускает Flow. Включайте его только если доверяете сборке.")),
-                Button(_t("Открыть Finder и настройки доступа"), id=self.prefix + "-privacy", classes="text-action"),
+                Button(_t("Показать Flow и открыть настройки доступа"), id=self.prefix + "-privacy", classes="text-action"),
                 Static(_t("После изменения разрешений перезапустите Flow, когда очередь свободна. Проверьте ссылку в строке меню через «Размер и сведения». После обновления macOS может запросить разрешение снова.")),
             ])
         else:

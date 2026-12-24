@@ -1044,3 +1044,35 @@ async def test_safari_permissions_menu_only_opens_explicit_actions(app, monkeypa
         await act(app, pilot, "prefs-access-privacy")
         assert calls == [bundle]
         assert not config()["youtube_safari"]
+
+
+@pytest.mark.asyncio
+async def test_menu_update_action_downloads_once_and_exposes_progress(app, monkeypatch):
+    from flow import updates
+    from flow.db import Database
+    from flow.installation import InstallError
+    from threading import Event
+
+    calls = []
+    finish = Event()
+    def apply(tag, report, *, image):
+        calls.append((tag, image))
+        report("Flow 9.0.0 · 42%")
+        finish.wait(timeout=6)
+        raise InstallError("Offline")
+
+    monkeypatch.setattr(updates, "apply_release", apply)
+    monkeypatch.setattr(updates, "frozen", lambda: True)
+    updates.remember(Database(), "v9.0.0")
+    async with app.run_test(size=(102, 44)) as pilot:
+        await pilot.pause(.3)
+        request = dict(op="tab", id="release", value="settings")
+        assert app.apply(request)
+        await pilot.pause(.5)
+        try:
+            assert not app.apply(request)
+            assert calls == [("v9.0.0", True)]
+            assert find(app.view(), "install-progress")["progress"] == .42
+        finally:
+            finish.set()
+        await pilot.pause(.2)

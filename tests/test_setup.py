@@ -98,6 +98,7 @@ async def test_first_run_local_then_reopen_and_connect(monkeypatch, tmp_path, si
     monkeypatch.setattr(FlowApp, "start_worker", lambda self: None)
     monkeypatch.setattr(setup_view, "drive_names", lambda: ["personal:"])
     monkeypatch.setattr(setup_view, "connect_drive", lambda name: name)
+    monkeypatch.setattr(setup_view, "drive_email", lambda name: "test@example.org")
     monkeypatch.setattr(setup_view, "mounted_volumes", lambda: ["/Volumes/Portable"])
     monkeypatch.setattr(setup_view, "choose_folder", lambda start: str(tmp_path))
     app = FlowApp()
@@ -394,3 +395,45 @@ async def test_safari_access_is_optional_in_first_setup(monkeypatch, tmp_path):
         assert setup.query_one("#setup-access-privacy")
         assert not config()["youtube_safari"]
         assert await pilot.click("#setup-next")
+
+
+def test_account_and_install_status(monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from flow.components import installation_status
+    monkeypatch.setattr(setup_view, "drive_command", lambda *a, **kw: '{"email":"test@example.org"}')
+    assert setup_view.drive_email("sample:") == "test@example.org"
+    monkeypatch.setattr(setup_view, "drive_command", lambda *a, **kw: 'invalid')
+    assert setup_view.drive_email("sample:") == ""
+    activity = dict(name="IINA", done=1, total=2, at=10, pid=os.getpid())
+    db = SimpleNamespace(setting=lambda *a: activity)
+    assert installation_status(db, 12) == dict(name="IINA", done=1, total=2)
+    assert installation_status(db, 2000) is None
+    activity["total"] = 0
+    assert installation_status(db, 12) is None
+
+
+def test_brew_progress_only_uses_the_requested_binary():
+    from flow.components import download_fraction as parse
+
+    assert parse("deno", "Bottle deno (1.0) #### Downloading  3.5MB/ 10.0MB") == .35
+    assert parse("yt-dlp", "\x1b[32mBottle yt-dlp (2026) Downloading 500KB/  1.0MB\x1b[0m") == .5
+    assert parse("iina", "Cask iina (1) Downloading 5,0MB/50,0MB") == .1
+    assert parse("deno", "Bottle Manifest deno (1.0) Downloading 1MB/1MB") is None
+    assert parse("ffmpeg", "Bottle x264 (3) Downloading 12MB/15MB") is None
+    assert parse("ffmpeg", "Bottle ffmpeg (8) Downloading 12MB/-------") is None
+
+
+def test_brew_progress_stream_handles_split_lines():
+    import sys
+    from flow.components import run_brew
+
+    values = []
+    code = """import sys,time
+for text in ['Bottle deno (2) Downloading ', '2MB/10MB\\r', 'Bottle deno (2) Downloading 7MB/10MB\\n']:
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    time.sleep(.05)
+"""
+    run_brew([sys.executable, "-c", code], "deno", lambda _, value: values.append(value))
+    assert values == [.2, .7]

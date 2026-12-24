@@ -47,6 +47,21 @@ def version_tuple(tag):
     return tuple(int(v) for v in tag[1:].split("."))
 
 
+def cached_tag(db):
+    tag = db.setting("available_release", "")
+    try:
+        if tag and version_tuple(tag) > version_tuple("v" + __version__):
+            return tag
+    except InstallError:
+        pass
+    return ""
+
+
+def remember(db, tag):
+    db.set_setting("available_release", tag)
+    db.set_setting("last_release_check", time.time())
+
+
 def latest():
     release = api("releases/latest")
     if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
@@ -76,6 +91,26 @@ def should_check():
     return True
 
 
+def authenticate(tag, artifact, digest):
+    from . import release_auth
+
+    name = (f"Flow-{tag[1:]}-source" if artifact == "source" else artifact) + ".sig"
+    url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
+    try:
+        signature = bytearray()
+        with httpx.stream("GET", url, follow_redirects=True, timeout=20, trust_env=False) as response:
+            response.raise_for_status()
+            if response.url.scheme != "https":
+                raise ValueError
+            for part in response.iter_bytes(4096):
+                signature.extend(part)
+                if len(signature) > 8192:
+                    raise ValueError
+    except (httpx.HTTPError, OSError, ValueError):
+        raise InstallError(_t("Не удалось получить подпись выпуска. Повторите позже.")) from None
+    release_auth.verify(release_auth.payload(tag, artifact, digest), signature)
+
+
 def checkout(tag, folder):
     version_tuple(tag)
     commit = api("commits/" + tag)
@@ -96,13 +131,79 @@ def checkout(tag, folder):
         raise InstallError(_t("Не удалось получить выпуск. Проверьте Git и доступ к репозиторию.")) from None
     if actual.stdout.strip() != sha:
         raise InstallError(_t("Коммит не совпал с GitHub. Установка отменена."))
+    authenticate(tag, "source", sha)
 
 
 def desktop_instructions():
     return _t("Скачайте DMG для вашего Mac. Когда очередь свободна, замените Flow.app в «Программах» и откройте её снова.")
 
 
-def apply_release(tag, report=print):
+def download_image(tag, report):
+    """Authenticate before mounting or opening an image. No elevation."""
+    import hashlib
+    import platform
+    import uuid
+
+    version_tuple(tag)
+    release = api("releases/tags/" + tag)
+    if release.get("tag_name") != tag or release.get("draft") or release.get("prerelease"):
+        raise InstallError(_t("Список выпусков изменился. Проверьте обновления заново."))
+    base = f"Flow-{tag[1:]}-{platform.machine()}"
+    candidates = {a.get("name"): a for a in release.get("assets", [])}
+    for name in (base + ".dmg", base + "-test.dmg"):
+        if name in candidates:
+            break
+    else:
+        return False
+    asset = candidates[name]
+    size, checksum = asset.get("size"), asset.get("digest") or ""
+    if not (isinstance(size, int) and 0 < size <= 512 * 1024**2 and re.fullmatch(r"sha256:[0-9a-f]{64}", checksum)):
+        return False
+    url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
+    directory = Path.home() / "Downloads"
+    directory.mkdir(exist_ok=True)
+    digest = hashlib.sha256()
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        file = Path(temp) / name
+        received, previous = 0, -1
+        with httpx.stream("GET", url, follow_redirects=True, timeout=30, trust_env=False) as response, file.open("xb") as out:
+            response.raise_for_status()
+            if response.url.scheme != "https":
+                return False
+            for chunk in response.iter_bytes(256 * 1024):
+                received += len(chunk)
+                if received > size:
+                    break
+                out.write(chunk)
+                digest.update(chunk)
+                percent = received * 100 // size
+                if percent != previous:
+                    report(f"Flow {tag[1:]} · {percent}%")
+                    previous = percent
+        if received != size or "sha256:" + digest.hexdigest() != checksum:
+            raise InstallError(_t("Не совпала контрольная сумма DMG. Образ не открыт."))
+        authenticate(tag, name, digest.hexdigest())
+        # Preserve Gatekeeper checks and never replace an existing download.
+        from .desktop_update import quarantine
+        quarantine(file)
+        if frozen():
+            from .desktop_update import install_image
+            try:
+                if install_image(file, tag[1:], report):
+                    return "installed"
+            except (OSError, subprocess.SubprocessError):
+                pass  # Insufficient privileges or system policy. Offer a manual install.
+        target = directory / name
+        try:
+            os.link(file, target)
+        except FileExistsError:
+            target = directory / (file.stem + "-" + uuid.uuid4().hex[:8] + ".dmg")
+            os.link(file, target)
+        subprocess.run(["/usr/bin/open", str(target)], check=True, timeout=15)
+        return True
+
+
+def apply_release(tag, report=print, *, image=False):
     if not installed():
         raise InstallError(_t("Откройте установленный Flow через ~/.local/bin/flow."))
     version_tuple(tag)
@@ -113,6 +214,12 @@ def apply_release(tag, report=print):
         if latest() != tag:
             raise InstallError(_t("Список выпусков изменился. Проверьте обновления заново."))
         if frozen():
+            if image:
+                try:
+                    if download_image(tag, report):
+                        return True
+                except (OSError, httpx.HTTPError, subprocess.SubprocessError):
+                    pass  # Browser fallback retains macOS download protections.
             try:
                 subprocess.run(["/usr/bin/open", f"https://github.com/{REPO}/releases/tag/{tag}"],
                                check=True, timeout=10)

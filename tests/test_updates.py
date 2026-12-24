@@ -132,3 +132,93 @@ async def test_new_release_requires_confirmation_and_handles_error(monkeypatch):
         assert calls == ["v3.0.0"]
         assert not app.screen.query_one("#install-yes").display
         await pilot.press("escape")
+
+
+def test_image_must_match_release_digest_before_open(tmp_path, monkeypatch):
+    import contextlib
+    import hashlib
+    import platform
+
+    name = f"Flow-9.0.0-{platform.machine()}-test.dmg"
+    asset = dict(name=name, size=3, digest="sha256:" + "0" * 64)
+    monkeypatch.setattr(updates, "api", lambda _: dict(release("v9.0.0"), assets=[asset]))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    response = SimpleNamespace(raise_for_status=lambda: None, url=SimpleNamespace(scheme="https"),
+                               iter_bytes=lambda _: [b"a", b"bc"])
+    monkeypatch.setattr(updates.httpx, "stream", lambda *a, **kw: contextlib.nullcontext(response))
+    opens, tags, announcements = [], [], []
+    monkeypatch.setattr("flow.desktop_update.run", lambda *a: tags.append(a))
+    monkeypatch.setattr(updates.subprocess, "run", lambda cmd, **kw: opens.append(cmd))
+    with pytest.raises(InstallError):
+        updates.download_image("v9.0.0", announcements.append)
+    assert not opens and not tags
+    authenticated = []
+    monkeypatch.setattr(updates, "authenticate", lambda *a: authenticated.append(a))
+    first = tmp_path / "Downloads" / name
+    first.write_bytes(b"old")
+    asset["digest"] = "sha256:" + hashlib.sha256(b"abc").hexdigest()
+    assert updates.download_image("v9.0.0", announcements.append)
+    assert authenticated == [("v9.0.0", name, asset["digest"][7:])]
+    assert tags[0][:3] == ("/usr/bin/xattr", "-w", "com.apple.quarantine") and announcements[-1].endswith("100%")
+    assert first.read_bytes() == b"old" and Path(opens[0][1]).read_bytes() == b"abc"
+
+
+def test_status_only_offers_a_newer_release():
+    for tag, expected in (("v0.1.0", ""), ("oops", ""), ("v99.0.0", "v99.0.0")):
+        assert updates.cached_tag(SimpleNamespace(setting=lambda *a, tag=tag: tag)) == expected
+
+
+def test_release_signature_covers_version_name_and_contents(tmp_path, monkeypatch):
+    import subprocess
+    from flow import release_auth as auth
+
+    tool = "/usr/bin/ssh-keygen"
+    if not Path(tool).exists():
+        pytest.skip("OpenSSH unavailable")
+    key = tmp_path / "sign"
+    subprocess.run([tool, "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    monkeypatch.setattr(auth, "PUBLIC_KEY", key.with_suffix(".pub").read_text().strip())
+    good = auth.payload("v9.0.0", "source", "a" * 40)
+    sig = subprocess.check_output([tool, "-Y", "sign", "-f", str(key), "-n", auth.NAMESPACE], input=good)
+    auth.verify(good, sig)
+    for bad in [auth.payload("v9.0.1", "source", "a" * 40), good[:-2] + b"b\n", good.replace(b"source", b"image")]:
+        with pytest.raises(InstallError):
+            auth.verify(bad, sig)
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_desktop_swap_can_restore_previous_copy(tmp_path, monkeypatch, opened):
+    from flow import desktop_update as updater, __version__
+    import sys
+
+    app, staged = (tmp_path / name for name in ("Flow.app", "new.app"))
+    marker = tmp_path / "desktop-version"
+    marker.write_text(__version__)
+    for path, name in ((app, "old"), (staged, "new")):
+        path.mkdir()
+        (path / "id").write_text(name)
+    if sys.platform != "darwin":
+        def swap(a, b):
+            third = tmp_path / "third"
+            a.rename(third)
+            b.rename(a)
+            third.rename(b)
+        monkeypatch.setattr(updater, "swap", swap)
+    monkeypatch.setattr(updater.mac_agent, "installed_bundle", lambda **kw: app)
+    monkeypatch.setattr(updater, "check_bundle", lambda *a: None)
+
+    def launch(*args):
+        assert args == ("/usr/bin/open", "-n", str(app))
+        assert (app / "id").read_text() == "new"
+        if not opened:
+            raise OSError
+        marker.write_text("9.0.0")
+
+    monkeypatch.setattr(updater, "run", launch)
+    if opened:
+        updater.switch_and_launch(tmp_path, app, staged, "9.0.0")
+    else:
+        with pytest.raises(InstallError):
+            updater.switch_and_launch(tmp_path, app, staged, "9.0.0")
+    assert (app / "id").read_text() == ("new" if opened else "old")
+    assert (staged / "id").read_text() == ("old" if opened else "new")
