@@ -121,7 +121,7 @@ swiftc -swift-version 5 -O -parse-as-library -D FLOW_SMOKE \
 
 ```sh
 python3.13 -m venv /tmp/flow-dmg-build
-/tmp/flow-dmg-build/bin/python -m pip install -c requirements.lock 'textual>=6,<7' 'httpx[http2]>=0.28,<0.29' 'pyinstaller==6.22.3'
+/tmp/flow-dmg-build/bin/python -m pip install -c requirements.lock 'textual>=6,<7' 'httpx[http2]>=0.28,<0.29' 'pyinstaller==6.22.3' 'dmgbuild==2.0.0'
 /tmp/flow-dmg-build/bin/python -I scripts/build_dmg.py ../images
 ```
 

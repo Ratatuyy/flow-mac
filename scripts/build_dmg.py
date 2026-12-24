@@ -32,6 +32,21 @@ def notices(folder):
                 shutil.copyfile(dist.locate_file(f), folder / (dist.name + "-" + f.name))
 
 
+def installer(dmg, app, work):
+    import dmgbuild
+
+    run("xcrun", "swift", ROOT / "scripts/Installer.swift", work)
+    dmgbuild.build_dmg(str(dmg), "Flow", settings={
+        "files": [str(app), str(ROOT / "docs/Install.md")],
+        "symlinks": {"Applications": "/Applications"},
+        "background": str(work / "Install.png"),
+        "icon": str(ROOT / "flow/Flow.icns"),
+        "window_rect": ((240, 160), (512, 406)), "text_size": 13, "icon_size": 96,
+        "icon_locations": {"Flow.app": (125, 138), "Applications": (387, 138), "Install.md": (256, 216)},
+        "hide_extensions": ["Flow.app"], "show_icon_preview": False,
+    })
+
+
 def build(output, identity, profile):
     arch = platform.machine()
     if sys.platform != "darwin" or arch not in ("arm64", "x86_64") or sys.prefix == sys.base_prefix:
@@ -85,9 +100,8 @@ def build(output, identity, profile):
         run("codesign", "--verify", "--deep", "--strict", app)
         run(menu.with_name("Flow"), "--check", env={"PATH": "/usr/bin:/bin", "FLOW_HOME": str(work / "state")})
         run(menu.with_name("Flow"), "--check-ui", timeout=45, env={"PATH": "/usr/bin:/bin", "HOME": str(work)})
-        (stage / "Applications").symlink_to("/Applications")
         dmg = output / (name + ".dmg")
-        run("hdiutil", "create", "-volname", "Flow", "-fs", "HFS+", "-format", "UDZO", "-srcfolder", stage, dmg)
+        installer(dmg, app, work)
         if identity:
             sign(dmg)
             run("xcrun", "notarytool", "submit", dmg, "--keychain-profile", profile, "--wait")

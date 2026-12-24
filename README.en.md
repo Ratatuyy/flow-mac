@@ -21,6 +21,8 @@
 
 [Download the test DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.1/Flow-1.20.1-arm64-test.dmg) · [SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.20.1/Flow-1.20.1-arm64-test.dmg.sha256)
 
+**If macOS cannot verify the developer.** Only proceed if you trust this release. Try opening Flow from Applications. After the warning, go to **System Settings → Privacy & Security → Security → Open Anyway** next to Flow and confirm. Never bypass a malware or damage warning. [Apple instructions](https://support.apple.com/en-us/102445)
+
 1. Open the image and drag **Flow** onto **Applications**.
 2. Open Flow from Applications. Look in the menu bar next to the clock.
 3. Choose English in setup. The app includes its own Python runtime. Setup offers optional tools for video and cloud storage through Homebrew.
