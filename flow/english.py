@@ -1,6 +1,17 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Не найден transmission-daemon. Установите Transmission в быстрой настройке Flow.': 'Missing transmission-daemon. Install Transmission in Flow’s quick setup.',
+    'Ждём первого ответа от трекеров.': 'Waiting for the first tracker response.',
+    'Проверка файлов': 'Checking files',
+    'Ждёт очереди': 'Waiting in queue',
+    'Поиск пиров': 'Finding peers',
+    'Ждёт данные': 'Waiting for data',
+    'Пиры подключены, но пока не передают данные.': 'Peers are connected but not sending data yet.',
+    'Трекер нашёл пиров, но соединений пока нет.': 'A tracker returned peers, but none are connected yet.',
+    'В ответах трекеров пока нет адресов пиров.': 'Trackers have not returned any peer addresses yet.',
+    'Не удалось получить список пиров от трекеров.': 'Could not get a list of peers from the trackers.',
+    'У торрента нет трекеров. Подключённых пиров пока нет.': 'This torrent has no trackers. No peers are connected yet.',
     'Не удалось декодировать выбранный звук. Откройте аудиодорожки и выберите другой вариант.': 'Could not decode the selected audio. Choose another audio track.',
     'Данные входа Safari не найдены.': 'Safari sign-in data not found.',
     'YouTube просит подтвердить, что вы не робот в Safari.': 'YouTube asks you to confirm you are not a bot in Safari.',

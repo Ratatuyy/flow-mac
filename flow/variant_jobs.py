@@ -249,7 +249,8 @@ def status(job, by_id):
         if label := local_status.get(job['meta'].get('local_copy_step')):
             return label
     from .db import STATES
-    return STATES[job['state']]
+    from .torrent_stats import waiting
+    return waiting(job) or STATES[job["state"]]
 
 
 def details(job, db):

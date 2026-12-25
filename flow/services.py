@@ -59,8 +59,12 @@ def wait_for_worker(attempts=100):
 
 
 def torrent_command():
+    try:
+        binary = tool("transmission-daemon")
+    except RuntimeError:
+        raise FlowError(_t("Не найден transmission-daemon. Установите Transmission в быстрой настройке Flow.")) from None
     return [
-        tool("transmission-daemon"),
+        binary,
         "--foreground",
         "--paused",
         "--config-dir",

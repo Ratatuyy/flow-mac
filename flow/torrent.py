@@ -13,6 +13,9 @@ class Transmission:
     def __init__(self):
         self.address = f"http://127.0.0.1:{config()['torrent_port']}/transmission/rpc"
         self.session = ""
+        self._waiting_tid = None
+        self._tracker_due = 0
+        self._tracker_state = None
 
     def call(self, method, args=None):
         for _ in range(2):
@@ -93,6 +96,12 @@ class Transmission:
         # Previews can become persistent job metadata, so never add peers there.
         extra = ["peers", "peersConnected", "peersSendingToUs", "peersGettingFromUs",
                  "webseedsSendingToUs", "uploadLimit", "uploadLimited"] if with_peers else []
+        # Include tracker results only when a worker has been waiting for peers.
+        # This reads the local daemon's last reply, never triggers an announce.
+        now = time.monotonic()
+        probe = with_peers and tid == self._waiting_tid and now >= self._tracker_due
+        if probe:
+            extra.append("trackerStats")
         r = self.call(
             "torrent-get",
             {
@@ -120,7 +129,21 @@ class Transmission:
         )
         if not r.get("torrents"):
             raise FlowError(_t("Торрент отсутствует в отдельной службе Flow"))
-        return r["torrents"][0]
+        info = r["torrents"][0]
+        trackers = info.pop("trackerStats", None)
+        if with_peers:
+            if (info.get("status") != 4 or info.get("peersConnected") != 0
+                    or info.get("rateDownload") or info.get("webseedsSendingToUs") or info.get("percentDone") == 1):
+                self._waiting_tid = self._tracker_state = None
+            elif self._waiting_tid != tid:
+                self._waiting_tid, self._tracker_due, self._tracker_state = tid, now + 10, None
+            elif probe:
+                from .torrent_stats import tracker_state
+                self._tracker_state = tracker_state(trackers)
+                self._tracker_due = now + 30
+            if self._tracker_state:
+                info["tracker_state"] = self._tracker_state
+        return info
 
     def select(self, tid, indices):
         info = self.info(tid)

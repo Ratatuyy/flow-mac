@@ -2,6 +2,28 @@ import subprocess
 import sys
 import time
 
+import pytest
+
+
+def test_missing_client_does_not_interrupt_the_worker(monkeypatch):
+    from flow import services, torrent_supervisor as supervisor
+    from flow.db import Database
+    from flow.safety import FlowError
+
+    def missing(name):
+        raise RuntimeError(name)
+
+    db = Database()
+    monkeypatch.setattr(services, "tool", missing)
+    monkeypatch.setattr(services, "ensure_worker", lambda: pytest.fail("No reason to launch a worker"))
+    with pytest.raises(FlowError, match="transmission-daemon"):
+        supervisor.request_daemon()
+    assert not db.setting(supervisor._REQUEST)
+    # A queued request can also outlive the installation of the tool.
+    db.set_setting(supervisor._REQUEST, time.time())
+    supervisor.poll_daemon_request(db)
+    assert not db.setting(supervisor._REQUEST)
+
 
 def test_daemon_stops_when_worker_is_killed(tmp_path):
     ready = tmp_path / "daemon-ready"

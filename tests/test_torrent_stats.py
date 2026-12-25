@@ -43,6 +43,53 @@ def test_peer_fields_only_requested_in_worker_poll(monkeypatch):
     assert "trackerStats" not in live
 
 
+@pytest.mark.parametrize("trackers,code", [
+    ([], "none"),
+    ([dict(hasAnnounced=False)], "pending"),
+    ([dict(hasAnnounced=True, lastAnnounceSucceeded=False)], "failed"),
+    ([dict(hasAnnounced=True, lastAnnounceSucceeded=True, lastAnnouncePeerCount=0)], "empty"),
+    ([dict(hasAnnounced=True, lastAnnounceSucceeded=True, lastAnnouncePeerCount=-1)], None),
+    ([dict(hasAnnounced=True, lastAnnounceSucceeded=False),
+      dict(hasAnnounced=True, lastAnnounceSucceeded=True, lastAnnouncePeerCount=2)], "found"),
+])
+def test_waiting_for_peers_uses_only_coarse_local_reports(monkeypatch, trackers, code):
+    from types import SimpleNamespace
+    from flow.torrent_stats import waiting
+
+    tr = Transmission()
+    probes = []
+    peers = 0
+    now = 100
+
+    def rpc(method, args):
+        assert method == "torrent-get"
+        result = dict(status=4, peersConnected=peers, peersSendingToUs=0, rateDownload=0)
+        if "trackerStats" in args["fields"]:
+            probes.append(now)
+            result["trackerStats"] = [dict(r, host="private-host", lastAnnounceResult="private-message")
+                                      for r in trackers]
+        return {"torrents": [result]}
+
+    monkeypatch.setattr(tr, "call", rpc)
+    monkeypatch.setattr("flow.torrent.time", SimpleNamespace(monotonic=lambda: now))
+    for now in (100, 109, 110, 139, 140):
+        result = tr.info("fixture", with_peers=True)
+        assert "trackerStats" not in result
+        stats = dict(snapshot(result, {}), at=now)
+        assert stats.get("tracker") == (code if now >= 110 else None)
+        job = dict(state="downloading", kind="torrent", progress_at=now, meta=dict(torrent_stats=stats))
+        assert waiting(job, now) == "Поиск пиров" and not waiting(job, now + 9)
+        rows = sections(job, now=now)["torrent-summary"]
+        assert "private-" not in str((result, stats, rows))
+        assert (rows[0][1] == "") == bool(code and now >= 110)
+    assert probes == [110, 140]
+    peers = 1
+    assert not tr.info("fixture", with_peers=True).get("tracker_state")
+    peers = 0
+    assert not tr.info("fixture", with_peers=True).get("tracker_state")
+    assert probes == [110, 140]
+
+
 def test_anonymous_peer_readings_are_bounded_and_missing_data_is_not_zero():
     data = poll()
     data["peers"] *= 10

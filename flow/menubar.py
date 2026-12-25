@@ -274,7 +274,8 @@ def item(db, conn, job, now):
         name = Path(name).name
     if label:
         name = label + " · " + name
-    stage = STATES[state]
+    from .torrent_stats import waiting
+    stage = waiting(job, now) or STATES[state]
     if encoding.is_encoding(job):
         stage = _t("Сжатие")
         info = encoding.status(job, db, now)

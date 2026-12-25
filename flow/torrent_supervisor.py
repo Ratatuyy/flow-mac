@@ -25,11 +25,12 @@ _REQUEST = "torrent_daemon_request"
 def request_daemon():
     """Start locally from the worker, or hand off a UI request through its private queue."""
     from .db import Database
-    from .services import ensure_worker, install_service
+    from .services import ensure_worker, install_service, torrent_command
 
     if _owner_active:
         install_service("torrent")
         return
+    torrent_command()  # Report a missing tool directly to the UI before starting the worker.
     ensure_worker()
     Database().set_setting(_REQUEST, time.time())
 

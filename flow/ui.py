@@ -292,7 +292,9 @@ class Details(ModalScreen):
             graph.set_window(self.window, self.phase)
             self.history_key = key
         self.query_one("#detail-chart-note", Static).update(_t("Линия — замеры движка. Наведение — реальный замер, время по часам Mac.") if self.period == 60 else _t("Линия — сглаженная средняя; приглушённые точки — пики и просадки. Наведение — реальный замер, время по часам Mac."))
-        state = STATES[job["state"]]
+        from .torrent_stats import waiting, explanation
+        wait = waiting(job)
+        state = wait or STATES[job["state"]]
         if job["meta"].get("active_variant"):
             state += " · " + job["meta"]["active_variant"]
         fraction = encoded["fraction"] if encoded else job["progress"]
@@ -352,6 +354,9 @@ class Details(ModalScreen):
             info += _t('\nСохранение выбранного файла с Google Drive без изменения качества. Облачный оригинал остаётся.')
             if job['meta'].get('cloud_cached_source'):
                 info += _t('\nИспользуется уже подготовленная копия на Mac; повторное скачивание не требуется.')
+        if wait and not self.app.companion:
+            if note := explanation(job["meta"]["torrent_stats"]):
+                info += "\n" + note
         if encoded:
             info += "\n\n" + encoding.description(encoded)
         if job["meta"].get("active_variant") and job["state"] == "processing":

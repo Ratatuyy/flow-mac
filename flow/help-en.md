@@ -39,6 +39,8 @@ Choose the versions for this download and check where each should be saved. Keep
 
 ## Torrents
 
+**Stuck at 0%?** Open Queue → Details and check the connected peers. Zero means no connections yet, not that the entire swarm is empty. If the download does not start after a couple of minutes, compare with another permitted torrent. If both stall, check Transmission in Diagnostics and confirm the network allows P2P.
+
 Use only content you have permission to download and a network that allows P2P. Choose a .torrent or magnet link. Magnets need metadata from peers before you can choose files. Review the selection before starting. Flow uses the current network on the Mac. It does not enforce a particular VPN or route.
 
 Transmission limits upload to 1 KB/s while downloading. Some upload is possible. Flow checks that the torrent has stopped before sending files to Drive. After restarting Flow, check the queue and resume paused torrents yourself.

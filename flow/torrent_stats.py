@@ -13,6 +13,62 @@ def _number(value):
     return value if type(value) in (int, float) and 0 <= value < 1e20 else None
 
 
+def tracker_state(trackers):
+    """Reduce local tracker results before they leave the RPC client. Never retain URLs or messages."""
+    if not isinstance(trackers, list):
+        return None
+    if not trackers:
+        return "none"
+    tried = [r for r in trackers if isinstance(r, dict) and r.get("hasAnnounced") is True]
+    if not tried and all(isinstance(r, dict) and r.get("hasAnnounced") is False for r in trackers):
+        return "pending"
+    replies = [r for r in tried if r.get("lastAnnounceSucceeded") is True]
+    if any(_number(r.get("lastAnnouncePeerCount")) for r in replies):
+        return "found"
+    if replies and all(r.get("lastAnnouncePeerCount") == 0 for r in replies):
+        return "empty"
+    if tried and all(r.get("lastAnnounceSucceeded") is False for r in tried):
+        return "failed"
+    return None
+
+
+def _waiting(stats):
+    if stats.get("checking"):
+        return _t("Проверка файлов")
+    if stats.get("queued"):
+        return _t("Ждёт очереди")
+    if stats.get("down") != 0 or stats.get("webseeds") or stats.get("sending"):
+        return ""
+    if stats.get("connected") == 0:
+        return _t("Поиск пиров")
+    if stats.get("connected") and stats.get("sending") == 0:
+        return _t("Ждёт данные")
+    return ""
+
+
+def waiting(job, now=None):
+    stats = job.get("meta", {}).get("torrent_stats", {})
+    if (job.get("kind") != "torrent" or job["state"] != "downloading" or job.get("control")
+            or not stats.get("at") or job.get("progress_at") != stats["at"]
+            or not 0 <= (time.time() if now is None else now) - stats["at"] < 8):
+        return ""
+    return _waiting(stats)
+
+
+def explanation(stats):
+    if stats.get("checking") or stats.get("queued") or not _waiting(stats):
+        return ""
+    if stats.get("connected"):
+        return _t("Пиры подключены, но пока не передают данные.")
+    return {
+        "found": _t("Трекер нашёл пиров, но соединений пока нет."),
+        "empty": _t("В ответах трекеров пока нет адресов пиров."),
+        "failed": _t("Не удалось получить список пиров от трекеров."),
+        "pending": _t("Ждём первого ответа от трекеров."),
+        "none": _t("У торрента нет трекеров. Подключённых пиров пока нет."),
+    }.get(stats.get("tracker"), "")
+
+
 def snapshot(info, previous):
     """Keep only counts and anonymous numeric readings. Never store RPC peer objects."""
     stats = {}
@@ -23,6 +79,12 @@ def snapshot(info, previous):
     if info.get("status") == 0:
         return stats  # The stopped poll confirms final totals, without live rows.
 
+    if info.get("status") in (1, 2):
+        stats["checking"] = True
+    elif info.get("status") == 3:
+        stats["queued"] = True
+    if info.get("tracker_state") in ("found", "empty", "failed", "pending", "none"):
+        stats["tracker"] = info["tracker_state"]
     rows = info.get("peers")
     peers = [p for p in rows if isinstance(p, dict)] if isinstance(rows, list) else []
     connected = _number(info.get("peersConnected"))
@@ -90,6 +152,8 @@ def sections(job, *, now=None):
             and at == job.get("progress_at") and 0 <= now - at < 8)
     summary, sources, recipients = [], [], []
     if live:
+        if note := explanation(stats):
+            summary.append((note, ""))
         for key, label in (("connected", _t("Подключено пиров")), ("seeds", _t("Из них сидов")),
                            ("sending", _t("Отдают нам")), ("receiving", _t("Скачивают у нас"))):
             summary.append((label, str(stats[key]) if stats[key] is not None else "—"))
