@@ -162,3 +162,21 @@ async def test_drive_form_resets_only_on_success_and_keeps_destination(monkeypat
         assert not app.audio_selections and not app.query_one('#variant-dest-fhd').value
         assert app.query_one('#variant-dest-original').value
         assert app.query_one('#tabs').active == 'queue'
+
+
+def test_remove_discards_youtube_fragments_and_mux_cache_only_for_its_job(tmp_path):
+    db = Database()
+    jid = db.add('video', 'fixture', 'clip', str(tmp_path), {})
+    ex = Executor(db.claim_next())
+    other = ex.root / ('a' * 32)
+    other.mkdir(exist_ok=True)
+    (other / 'media.part').write_bytes(b'other')
+    for name in ('picture/media.part-Frag2', 'audio-en/media.webm', 'media-audio.tmp.mkv', 'output.json'):
+        part = ex.stage / name
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(b'fragment')
+    db.control(jid, 'remove')
+    drain(db, {jid})
+    assert ex.stage.exists()
+    drain(db, set())
+    assert not ex.stage.exists() and (other / 'media.part').read_bytes() == b'other'

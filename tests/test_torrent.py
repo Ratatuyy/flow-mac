@@ -367,3 +367,64 @@ def test_remove_stops_torrent_and_only_removes_its_partial(transmission, monkeyp
     assert partial.exists()
     drain(db, set())
     assert 'torrent-remove' in tr.calls and existing.read_bytes() == b'keep' and not partial.exists()
+
+
+@pytest.mark.parametrize("pause_first", [False, True])
+def test_delete_waits_for_flush_and_cleans_unfinished_multifile_payload(transmission, tmp_path, monkeypatch, pause_first):
+    from flow.removal import drain
+
+    tr = transmission
+    db = Database()
+    jid = db.add('torrent', 'owned.torrent', 'fixture', str(tmp_path), {**config(), 'torrent_files': [0, 1]},
+                 {'torrent_id': 'fixture'})
+    existing = tmp_path / 'keep'
+    existing.mkdir()
+    (existing / 'original').write_bytes(b'keep')
+    nested = tmp_path / 'series'
+    complete, partial = nested / 'one.mp4', nested / 'two.mp4.part'
+    original_info, original_call = tr.info, tr.call
+    polls = []
+
+    def start(tid):
+        nested.mkdir()
+        complete.write_bytes(b'own')
+        tr.files[0]['bytesCompleted'] = 3
+        tr.files[1]['bytesCompleted'] = 1
+        tr.running = True
+        db.control(jid, 'pause' if pause_first else 'remove')
+        raise Interrupted('stop')
+
+    def info(tid, **kwargs):
+        result = original_info(tid)
+        if complete.exists() and not tr.running:
+            polls.append(True)
+            if len(polls) <= 2:
+                result['status'] = 4
+            if len(polls) == 3:
+                partial.write_bytes(b'x\x00\x00')  # last writer flush, preallocated file
+        return result
+
+    def call(method, args=None):
+        if method == 'torrent-get':
+            return {'torrents': [info('fixture')]}
+        if method == 'torrent-remove':
+            assert len(polls) >= 3 and not args['delete-local-data']
+        return original_call(method, args)
+
+    monkeypatch.setattr(tr, 'start', start)
+    monkeypatch.setattr(tr, 'info', info)
+    monkeypatch.setattr(tr, 'call', call)
+    perform(db.claim_next())
+    assert complete.exists() and partial.stat().st_size == 3
+    if pause_first:
+        drain(db, set())
+        assert partial.exists() and db.get(jid)['state'] == 'paused'
+        complete.write_bytes(b'replacement')
+        db.control(jid, 'remove')
+    drain(db, set())
+    assert not partial.exists() and not (HOME / "staging" / jid).exists()
+    assert (existing / 'original').read_bytes() == b'keep'
+    if pause_first:
+        assert complete.read_bytes() == b'replacement' and db.get(jid)['error']
+    else:
+        assert not nested.exists() and not db.get(jid)['error']

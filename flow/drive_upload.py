@@ -176,7 +176,7 @@ def acknowledged(response, size):
     return int(match[1]) + 1
 
 
-def upload(path: Path, dest, expected, settings, guard, progress=None):
+def upload(path: Path, dest, expected, settings, guard, progress=None, *, owner=None):
     from .storage import mkdir, stat_file, listing
 
     key = session_key(path, dest, expected)
@@ -185,6 +185,7 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
     # Range readers use the default HTTP/1.1 pool and their own connection policy.
     drive = Drive(dest, settings, http2=True)
     meter = _UploadSpeed()
+    state = None
 
     def emit(done, **event):
         if progress:
@@ -236,6 +237,8 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
             if not valid_uri(uri):
                 raise FlowError(_t("Google не вернул безопасный адрес продолжения загрузки"))
             state = {"uri": uri, "id": fid, "account": drive.account, "ack": 0}
+            if owner:
+                state["owner"] = owner
             save(key, state)  # durable before sending the very first byte
         if not valid_uri(state.get("uri", "")):
             raise FlowError(_t("Сохранённый адрес передачи недействителен; исходник сохранён"))
@@ -303,4 +306,9 @@ def upload(path: Path, dest, expected, settings, guard, progress=None):
                 emit(offset)
     finally:
         drive.close()
+        if owner and isinstance(state, dict) and state.get("owner") == owner:
+            # Keep the checkpoint for Pause. Only explicit removal may discard it.
+            from .db import Database
+            from .removal import remember
+            remember(Database(), owner, [session_file(key)])
     return key

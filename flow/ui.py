@@ -1745,7 +1745,10 @@ class FlowApp(App):
         """Keep this exact job through any delayed confirmation."""
         if action == "remove":
             message = _t("Удалить «{}» из очереди?").format(job["title"][:72])
-            message += _t("\n\nFlow остановит задание и удалит его временные файлы и недокачанные части. Исходники и готовые копии останутся. Отменить удаление нельзя.")
+            if job["kind"] == "torrent" and not remote(job["dest"]):
+                message += _t("\n\nFlow остановит незавершённый торрент и удалит его данные, включая уже скачанные файлы этой раздачи. Исходный .torrent останется. Отменить удаление нельзя.")
+            else:
+                message += _t("\n\nFlow остановит задание и удалит его временные файлы и недокачанные части. Исходники и готовые копии останутся. Отменить удаление нельзя.")
             if job["options"].get("split_variants"):
                 message += _t("\nНезавершённые версии этого файла тоже будут удалены.")
             self.push_screen(Confirm(message, destructive=True),

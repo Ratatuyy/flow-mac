@@ -318,3 +318,28 @@ def test_resume_trusts_server_if_last_ack_was_not_saved(tmp_path, server):
                   lambda line: events.append(json.loads(line)))
     assert events[0]['upload_resumed_bytes'] == 2 * module.CHUNK
     assert server.created == 1 and bytes(server.data) == p.read_bytes()
+
+
+def test_delete_clears_private_upload_checkpoint_without_touching_source(tmp_path, server, monkeypatch):
+    from flow import storage
+    from flow.db import Database
+    from flow.removal import drain
+
+    source, expected = payload(tmp_path)
+    dest = "gdrive:owned.bin"
+    db = Database()
+    jid = db.add("upload", str(source), "fixture", "gdrive:", {})
+    monkeypatch.setattr(storage, "stat_file", lambda dest: None)
+    monkeypatch.setattr(module, "remote_config", lambda dest: {"type": "drive"})
+
+    def stop(line):
+        if json.loads(line).get("stats", {}).get("bytes", 0) >= module.CHUNK:
+            raise Interrupted("pause after confirmed chunk")
+
+    with pytest.raises(Interrupted):
+        storage.transfer(source, dest, lambda: None, stop, owner=jid)
+    checkpoint = module.session_file(module.session_key(source, dest, expected))
+    assert checkpoint.exists()
+    db.control(jid, "remove")
+    drain(db, set())
+    assert not checkpoint.exists() and hashes(source) == expected

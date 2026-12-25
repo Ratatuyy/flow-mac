@@ -547,16 +547,22 @@ class Executor:
                 _t("Этот торрент уже открыт в другой папке Flow. Используйте его готовые файлы или остановите прежнее задание.")
             )
         if not owned:
+            new_folders = set()
             for f in info.get("files", []):
                 rel = safe_relative(f["name"])
                 target = directory / rel
+                parent = target.parent
+                while parent != directory and parent not in new_folders and not parent.exists():
+                    new_folders.add(parent)
+                    parent = parent.parent
                 part = target.with_name(target.name + ".part")
                 if (not target.resolve().is_relative_to(directory.resolve()) or target.exists()
                         or target.is_symlink() or part.exists() or part.is_symlink()):
                     raise FlowError(
                         _t("В папке назначения уже есть файлы этого торрента. Выберите другую или пустую папку; существующие файлы сохранены.")
                     )
-            meta = {**self.job["meta"], "torrent_directory": str(directory), "torrent_exclusive": True}
+            meta = {**self.job["meta"], "torrent_directory": str(directory), "torrent_exclusive": True,
+                    "torrent_new_folders": sorted(str(p.relative_to(directory)) for p in new_folders)}
             self.db.update(self.job["id"], meta=meta)
             self.job["meta"] = meta
         tr.pause(tid)
@@ -567,6 +573,7 @@ class Executor:
                 previous.rmdir()
             except OSError:
                 pass
+        detached = False
         try:
             info = tr.info(tid)
             if info.get("metadataPercentComplete", 0) < 1:
@@ -589,6 +596,7 @@ class Executor:
             self.writing_stage = remote(self.job["dest"]) and info["percentDone"] < 1
             if info["percentDone"] < 1:
                 self.guard()
+                self.db.update_meta(self.job["id"], incomplete_torrent_inventory=True)
                 tr.start(tid)
             stats = meta.get("torrent_stats", {})
             while True:
@@ -648,14 +656,17 @@ class Executor:
             fallback = self.job["dest"] if remote(self.job["dest"]) else str(directory)
             self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else fallback))
             tr.call("torrent-remove", {"ids": [tid], "delete-local-data": False})
+            detached = True
+            self.db.update_meta(self.job["id"], incomplete_torrent_inventory=False)
         finally:
-            try:
-                tr.pause(tid)
-                if self.db.job_control(self.job["id"]) in ("pause", "cancel"):
-                    from .removal import torrent_parts
+            if not detached:
+                # Also inventory on errors. Delete may come much later, after pause or retry.
+                from .removal import torrent_parts
+                try:
+                    tr.pause(tid)
                     torrent_parts(self, tr, tid, directory)
-            except (FlowError, OSError, ValueError, KeyError):
-                pass
+                except (FlowError, OSError, ValueError, KeyError):
+                    self.db.update_meta(self.job["id"], incomplete_torrent_inventory=True)
 
     def completed_notice(self):
         if not self.options.get("notifications", True):

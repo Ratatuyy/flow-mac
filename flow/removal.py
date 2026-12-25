@@ -76,25 +76,61 @@ def remember(db, jid, paths):
                          (jid, str(path.absolute()), json.dumps(stamp)))
 
 
+def stopped_torrent(client, tid, directory):
+    # torrent-stop acknowledges the request before the disk cache is flushed.
+    for _ in range(51):
+        info = client.info(tid)
+        if info['hashString'] != tid or Path(info['downloadDir']) != Path(directory):
+            raise ValueError("Ownership changed")
+        if info['status'] == 0:
+            return info
+        time.sleep(.1)
+    raise FlowError(_t("Transmission не подтвердил остановку. Файлы сохранены."))
+
+
+def folder_stamp(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Directory changed")
+    return ["empty", info.st_dev, info.st_ino, getattr(info, "st_birthtime", None)]
+
+
 def torrent_parts(ex, client, tid, directory):
-    """Only payloads absent at preflight, after a confirmed stop, never a completed download."""
-    if remote(ex.job['dest']) or not ex.job['meta'].get('torrent_exclusive'):
+    """Inventory only this unfinished torrent, after the writer has closed its files."""
+    info = stopped_torrent(client, tid, directory)
+    jid = ex.job['id']
+    if info['percentDone'] >= 1 or not ex.job['meta'].get('torrent_exclusive'):
         return
-    info = client.info(tid)
-    if (info['status'] != 0 or info['hashString'] != tid or info['percentDone'] >= 1
-            or Path(info['downloadDir']) != directory):
+    if remote(ex.job['dest']):
+        ex.db.update_meta(jid, incomplete_torrent_inventory=False)
         return
     paths = []
     chosen = ex.options.get('torrent_files')
+    root = directory.resolve()
     for index, entry in enumerate(info['files']):
-        if chosen is not None and index not in chosen:
-            continue
-        if entry.get('bytesCompleted', 0) >= entry['length']:
-            continue
         path = directory / safe_relative(entry['name'])
-        if path.resolve().is_relative_to(directory.resolve()):
-            paths.extend((path, path.with_name(path.name + '.part')))
-    remember(ex.db, ex.job['id'], paths)
+        if path.parent.resolve() != root / path.parent.relative_to(directory):
+            raise ValueError("Torrent folder changed")
+        partial = path.with_name(path.name + '.part')
+        # A boundary piece can spill into an unselected file's .part.
+        selected = chosen is None or index in chosen
+        completed = entry.get("bytesCompleted", 0)
+        if (selected or completed) and partial.is_file() and not partial.is_symlink():
+            if partial.stat().st_size <= entry['length']:
+                paths.append(partial)
+        elif selected and (completed or not entry['length']) and path.is_file() and not path.is_symlink():
+            # Transmission can finish an individual file or preallocate its entire
+            # length while most of the multi-file job is still missing.
+            if path.stat().st_size in (completed, entry['length']):
+                paths.append(path)
+    remember(ex.db, jid, paths)
+    with ex.db.connect() as conn:
+        for name in ex.job['meta'].get('torrent_new_folders', []):
+            folder = directory / safe_relative(name)
+            if folder != directory and folder.is_dir() and folder.resolve() == root / name:
+                conn.execute("INSERT OR REPLACE INTO job_parts VALUES(?,?,?)",
+                             (jid, str(folder), json.dumps(folder_stamp(folder))))
+    ex.db.update_meta(jid, incomplete_torrent_inventory=False)
 
 
 def detach(job):
@@ -113,8 +149,7 @@ def detach(job):
         raise ValueError("Ownership changed")
     if info[0]['status'] != 0:
         tr.pause(tid)
-        if tr.info(tid)['status'] != 0:
-            raise FlowError(_t("Transmission не подтвердил остановку. Файлы сохранены."))
+        stopped_torrent(tr, tid, directory)
     tr.call('torrent-remove', {'ids': [tid], 'delete-local-data': False})
 
 
@@ -123,10 +158,26 @@ def cleanup(db, job):
     if not re.fullmatch('[0-9a-f]{32}', jid):
         raise ValueError("Invalid job ID")
     if job['kind'] == 'torrent':
-        detach(job)
+        try:
+            detach(job)
+        except FlowError:
+            # A paused download may outlive its daemon. Never restart it to delete
+            # files. Only trust an inventory made after a confirmed stop and hold
+            # the supervisor lock to keep another writer out. Report leftover RPC state.
+            if job['meta'].get('incomplete_torrent_inventory') is False:
+                from .safety import Lock
+                with Lock(HOME / "torrent-supervisor.lock"):
+                    cleanup_parts(db, job)
+            raise
+    cleanup_parts(db, job)
+
+
+def cleanup_parts(db, job):
+    jid = job['id']
     with db.connect() as conn:
         parts = conn.execute("SELECT path,stamp FROM job_parts WHERE job_id=?", (jid,)).fetchall()
-    changed = False
+    changed = bool(job['meta'].get('incomplete_torrent_inventory'))
+    folders = []
     for name, stamp in parts:
         path = Path(name)
         expected = json.loads(stamp)
@@ -143,6 +194,9 @@ def cleanup(db, job):
                 shutil.rmtree(path)
                 continue
             require_volume(name)
+            if expected[0] == "empty":
+                folders.append((path, expected))
+                continue
             if fingerprint(path) != expected:
                 changed = True
                 continue
@@ -155,6 +209,16 @@ def cleanup(db, job):
                         pass  # Never remove unrelated contents.
         except FileNotFoundError:
             continue
+        except (OSError, FlowError, ValueError):
+            changed = True  # Keep working through independent parts.
+    for path, expected in sorted(folders, key=lambda item: len(item[0].parts), reverse=True):
+        try:
+            if folder_stamp(path) == expected:
+                path.rmdir()  # Never recurse into a torrent's destination.
+        except OSError:
+            pass  # Not empty, missing, or no longer accessible.
+        except ValueError:
+            changed = True
     if changed:
         raise ValueError("File changed")
 

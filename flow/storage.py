@@ -208,7 +208,7 @@ def transfer(path: Path, dest: str, guard, progress=None, rate="", identity=None
         folder.mkdir(mode=0o700, exist_ok=True)
         key = hashlib.sha256(dest.encode()).hexdigest()
         with Lock(folder / key, _t("Другой файл уже отправляется в это назначение; выберите другое имя или дождитесь завершения")):
-            return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify)
+            return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify, owner=owner)
     return _transfer(path, dest, guard, progress, rate, identity, on_verify=on_verify, on_local_step=on_local_step, owner=owner)
 
 
@@ -236,7 +236,7 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
         from .drive_upload import remote_config, upload, forget
         settings = remote_config(dest) if not rate else None
         if settings:
-            key = upload(path, dest, expected, settings, guard, progress)
+            key = upload(path, dest, expected, settings, guard, progress, owner=owner)
             guard()
             if on_verify:
                 on_verify()

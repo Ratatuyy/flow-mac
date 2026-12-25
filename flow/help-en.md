@@ -51,7 +51,7 @@ Select a row to see details, the speed chart and any error. Pause holds the item
 
 Adding an item clears its source and temporary choices while keeping the folder. Completed items count towards the byte-weighted total until the queue finishes. Then only History shows the results.
 
-**Delete** asks for confirmation before stopping the transfer and removing its temporary files and partial downloads. Unfinished versions stop with their source. Flow keeps original inputs, finished copies and any parts it cannot safely identify. Check History for **Parts retained**. Use **Cancel and keep parts** under queue order to skip without cleanup.
+**Delete** asks for confirmation before stopping the transfer and removing its temporary files and partial downloads. For an unfinished torrent, this includes individual files already downloaded in that torrent. The original .torrent stays. Unfinished versions stop with their source. Flow keeps original inputs, finished copies and any parts it cannot safely identify. Check History for **Parts retained**. Use **Cancel and keep parts** under queue order to skip without cleanup.
 
 The active row describes the current stage. The summary tracks the destination as uploads begin. Remaining time depends on measured speed and known file sizes. An unknown estimate can appear later. Look in History for previous transfers.
 

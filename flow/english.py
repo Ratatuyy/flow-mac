@@ -1,6 +1,7 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    '\n\nFlow остановит незавершённый торрент и удалит его данные, включая уже скачанные файлы этой раздачи. Исходный .torrent останется. Отменить удаление нельзя.': '\n\nFlow will stop this unfinished torrent and remove its data, including files already downloaded in this torrent. The original .torrent stays. This cannot be undone.',
     'Не найден transmission-daemon. Установите Transmission в быстрой настройке Flow.': 'Missing transmission-daemon. Install Transmission in Flow’s quick setup.',
     'Ждём первого ответа от трекеров.': 'Waiting for the first tracker response.',
     'Проверка файлов': 'Checking files',
