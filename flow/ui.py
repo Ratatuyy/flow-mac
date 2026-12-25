@@ -2904,14 +2904,28 @@ class FlowApp(App):
         proposed = planned if planned and planned != current else suggested_folder(current, item, cfg)
         return current, proposed, matched
 
-    def save_settings(self):
+    def save_settings(self, *, hide_confirmed=False):
         prefs = self.query_one(Preferences)
         prefs.error("")
         changes = prefs.values()
         if changes is None:
             return
+        if changes.get("menu_bar") is False and not hide_confirmed:
+            def confirm_hide(yes):
+                if yes:
+                    self.save_settings(hide_confirmed=True)
+                else:
+                    prefs.remember(menu_bar=config()["menu_bar"])
+
+            message = _t("Скрыть значок Flow? При запуске Flow.app откроется Терминал. "
+                         "Чтобы вернуть значок, выполните в Терминале команду ~/.local/bin/flow menubar on")
+            self.push_screen(Confirm(message), confirm_hide)
+            return
         invalid = "destination"
         try:
+            if changes.get("menu_bar"):
+                from .menubar import allow_launch
+                allow_launch()
             if "destination" in changes:
                 changes["destination"] = destination(changes["destination"])
                 volume_identity(changes["destination"])

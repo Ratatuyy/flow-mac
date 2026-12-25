@@ -87,14 +87,70 @@ def test_isolation_and_preferences(monkeypatch, tmp_path):
         lock.flush()
         assert menubar.running()
         menubar.command(["status"])
-        assert menubar.dispatch(Database(), {"action": "hide"}, {"items": []})
-        assert not menubar.enabled()
+        assert not menubar.dispatch(Database(), {"action": "hide"}, {"items": []})
+        assert menubar.enabled()
         menubar.command(["off"])
         assert not menubar.enabled()
         menubar.start_if_enabled()
     assert not menubar.running()
     save_config({"menu_bar": True})
     assert menubar.enabled(Database())
+
+
+@pytest.mark.parametrize("background", [True, False])
+def test_quit_exits_controller_and_suppresses_recovery_until_launch(monkeypatch, tmp_path, background, capsys):
+    from flow import mac_agent
+
+    db = Database()
+    save_config({"background": background, "check_updates": False})
+    before = config()
+    jid = add(db, "downloading")
+    paused = add(db, "paused")
+    stopped = []
+    monkeypatch.setattr("flow.services.stop_service", stopped.append)
+    monkeypatch.setattr(menubar, "installed", lambda: True)
+    monkeypatch.setattr(menubar, "CLOSED", tmp_path / "closed")
+    monkeypatch.setattr(menubar, "LOCK", tmp_path / "lock")
+    client = """
+import json, sys
+packet = json.loads(input())
+print(json.dumps({"action": "quit"}), flush=True)
+assert sys.stdin.readline() == ""
+"""
+    with subprocess.Popen([sys.executable, "-c", client], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        assert not menubar.serve(db, proc)
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+    assert menubar.enabled() and not menubar.should_run()
+    assert stopped == ([] if background else ["worker"])
+    menubar.command(["status"])
+    assert "Flow.app" in capsys.readouterr().out
+    starts = []
+    monkeypatch.setattr(menubar.subprocess, "Popen", lambda *a, **kw: starts.append(a))
+    menubar.MenuSupervisor().poll()
+    menubar.main()
+    assert not starts
+    monkeypatch.setattr(mac_agent, "installed_bundle", lambda **kw: tmp_path)
+    monkeypatch.setattr(menubar, "request_panel", lambda: starts.append(menubar.should_run()))
+    mac_agent.open_interface()
+    assert starts == [True] and config() == before
+    assert db.get(paused)["state"] == "paused" and db.get(jid)["state"] == "downloading"
+
+
+def test_explicit_on_waits_for_quitting_helper(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(menubar, "installed", lambda: True)
+    monkeypatch.setattr(menubar, "CLOSED", tmp_path / "closed")
+    menubar.CLOSED.touch()
+    save_config({"menu_bar": False})
+    running = iter([True, False, True, True])
+    monkeypatch.setattr(menubar, "running", lambda **kw: next(running))
+    monkeypatch.setattr(menubar, "time", SimpleNamespace(sleep=lambda _: None))
+    launches = []
+    monkeypatch.setattr(menubar, "start_if_enabled", lambda: launches.append(menubar.should_run()))
+    menubar.command(["on"])
+    assert launches == [True] and menubar.enabled()
 
 
 def test_supervisor_recovers_after_exit_without_reopening_hidden_menu(monkeypatch, tmp_path):
@@ -176,13 +232,13 @@ def test_update_shows_new_menu_once_after_previous_releases_lock(monkeypatch):
     calls = []
     ready = iter([False, False, False, True])
     monkeypatch.setattr(menubar, "running", lambda **kw: next(ready))
-    monkeypatch.setattr(menubar, "enabled", lambda: True)
+    monkeypatch.setattr(menubar, "enabled", lambda db=None: True)
     monkeypatch.setattr(menubar, "time", SimpleNamespace(sleep=lambda _: None))
     starts = iter([None, SimpleNamespace(poll=lambda: None)])
     monkeypatch.setattr(menubar, "start_if_enabled", lambda: calls.append("try") or next(starts))
     monkeypatch.setattr(menubar, "request_panel", lambda: calls.append("show"))
     menubar.reopen_after_update()
     assert calls == ["try", "try", "show"]
-    monkeypatch.setattr(menubar, "enabled", lambda: False)
+    monkeypatch.setattr(menubar, "enabled", lambda db=None: False)
     menubar.reopen_after_update()
     assert calls == ["try", "try", "show"]

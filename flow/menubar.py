@@ -25,6 +25,7 @@ from .sizes import byte_progress
 from .variant_jobs import ordered, title
 
 LOCK = HOME / "menubar.lock"
+CLOSED = HOME / "menubar.closed"
 BINARY = (Path(sys.executable).with_name("FlowMenu") if desktop.frozen() else Path(sys.prefix) / "bin/FlowMenu")
 LAUNCHER = Path.home() / ".local/bin/flow"
 LIMIT = 6
@@ -50,6 +51,24 @@ def enabled(db=None):
         return False
     values = db.setting("config", {}) if db else config()
     return values.get("menu_bar", DEFAULTS["menu_bar"]) is True
+
+
+def should_run(db=None):
+    # A normal quit must survive a supervisor poll, but never disable Finder.
+    return not CLOSED.exists() and enabled(db)
+
+
+def allow_launch():
+    """An explicit launch wins over Quit, including a quick double-click in Finder."""
+    if not CLOSED.exists():
+        return
+    # Do not let the outgoing AppKit helper consume the new presentation request.
+    for _ in range(50):
+        if not running(include_starting=True):
+            CLOSED.unlink(missing_ok=True)
+            return
+        time.sleep(.1)
+    raise FlowError(_t("Flow ещё закрывается. Откройте приложение через несколько секунд."))
 
 
 def menu_identity():
@@ -85,7 +104,7 @@ def menu_command():
 def start_if_enabled():
     # Never block the queue on the optional UI, including the initial Swift build.
     try:
-        if enabled() and not running(include_starting=True):
+        if should_run() and not running(include_starting=True):
             return subprocess.Popen(menu_command(), cwd=HOME,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
@@ -119,7 +138,7 @@ def reopen_after_update():
     """Wait for the outgoing menu to release its lock before sending show."""
     started = None
     for _ in range(900):
-        if not enabled():
+        if not should_run():
             return
         if running():
             return request_panel()
@@ -162,6 +181,7 @@ def command(args):
     if args == ["off"]:
         save_config({"menu_bar": False})
     if args == ["on"]:
+        allow_launch()
         if not enabled():
             save_config({"menu_bar": True})
         start_if_enabled()
@@ -171,6 +191,8 @@ def command(args):
             time.sleep(.25)
     if not enabled():
         print(_t("Строка меню выключена."))
+    elif CLOSED.exists():
+        print(_t("Flow закрыт. Откройте Flow.app или выполните flow menubar on."))
     elif running():
         print(_t("Flow в строке меню работает."))
     else:
@@ -318,8 +340,11 @@ def dispatch(db, request, sent):
     if not isinstance(request, dict):
         return False
     action = request.get("action")
-    if action == "hide" and enabled(db):
-        save_config({"menu_bar": False})
+    if action == "quit" and enabled(db):
+        CLOSED.touch(mode=0o600, exist_ok=False)
+        if not config()["background"]:
+            from .services import stop_service
+            stop_service("worker")
         return True
     if action in ("queue", "add"):
         open_terminal(action == "queue")
@@ -357,7 +382,7 @@ def serve(db, helper):
     last = None
     problem = False
     buffer = b""
-    while helper.poll() is None and enabled(db):
+    while helper.poll() is None and should_run(db):
         now = time.time()
         if not 0 < next_check - now <= POLL_SECONDS:
             next_check = now + POLL_SECONDS
@@ -387,11 +412,13 @@ def serve(db, helper):
                 problem = not dispatch(db, json.loads(line), payload)
             except (ValueError, RuntimeError, OSError, FlowError, subprocess.SubprocessError, sqlite3.Error):
                 problem = True
+            if CLOSED.exists():
+                return False
     return False
 
 
 def main():
-    if not enabled():
+    if not should_run():
         return
     with LOCK.open("a+") as lock:
         for _ in range(45):
@@ -406,7 +433,7 @@ def main():
             return
         lock.truncate(0)
         compile_menu()
-        if not enabled():
+        if not should_run():
             return
         with subprocess.Popen([str(BINARY)], cwd=HOME, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
             lock.write(menu_identity())

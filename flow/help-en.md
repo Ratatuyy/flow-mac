@@ -1,4 +1,4 @@
-# Flow 1.21.2 · User guide
+# Flow 1.21.3 · User guide
 
 ## Get started
 
@@ -61,7 +61,10 @@ To start, click **Add**, choose the source, check the folder and start the trans
 
 Select a queue item to manage it or view details. Completed transfers are in History. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.
 
-Right-click the icon or use the gear in the summary to choose indicators. Select **Flow settings…** for general preferences. Drag rows or use the arrows to reorder them. Choose **Hide icon** to hide the panel while downloads continue. Restore it in **Settings → Background** or run `flow menubar on`.
+Right-click the icon or use the gear to choose indicators and drag rows into the order you want.
+
+- **Quit Flow** removes the icon until you reopen Flow.app from Applications. Downloads continue in the background by default.
+- To keep the icon hidden on future launches, open **All settings → Background**, turn off **Show Flow in the menu bar**, save and confirm. The shortcut will then open Terminal. Restore the icon in the same settings or run `~/.local/bin/flow menubar on` in Terminal.
 
 Flow builds the menu helper locally on first launch. It requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 

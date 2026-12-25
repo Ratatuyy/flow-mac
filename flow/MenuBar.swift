@@ -813,9 +813,10 @@ private struct Editor: View {
                     model.prefs = Preferences()
                     model.persist()
                 }
-                Button(model.tr("Скрыть значок", "Hide icon")) { model.send("hide") }
+                Button(model.tr("Закрыть Flow", "Quit Flow")) { model.send("quit") }
                     .foregroundStyle(.secondary)
-                    .help(model.tr("Вернуть в настройках Flow или командой flow menubar on", "Restore in Flow settings or run flow menubar on"))
+                    .disabled(model.hub.page?.installation != nil)
+                    .help(model.tr("Чтобы вернуться, откройте Flow из «Программ»", "Reopen Flow from Applications"))
                 Spacer()
                 Button { model.settings = false } label: {
                     Text(model.tr("Готово", "Done")).padding(.horizontal, 14).frame(height: 27)

@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.21.2</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.21.3</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 
 ### Finder · Apple silicon
 
-[Download the test DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.21.2/Flow-1.21.2-arm64-test.dmg) · [SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.21.2/Flow-1.21.2-arm64-test.dmg.sha256)
+[Download the test DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.21.3/Flow-1.21.3-arm64-test.dmg) · [SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.21.3/Flow-1.21.3-arm64-test.dmg.sha256)
 
 **If macOS cannot verify the developer.** Only proceed if you trust this release. Try opening Flow from Applications. After the warning, go to **System Settings → Privacy & Security → Security → Open Anyway** next to Flow and confirm. Never bypass a malware or damage warning. [Apple instructions](https://support.apple.com/en-us/102445)
 
@@ -36,7 +36,7 @@ Opening the installed app also creates `~/.local/bin/flow`. Both installation me
 You need macOS and Git. No GitHub account is required. Open Terminal in a folder that does not already contain a `flow-mac` directory. Copy the whole command to install the release and open setup in English.
 
 ```sh
-git clone --depth 1 --branch v1.21.2 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.21.3 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 With Command Line Tools, setup adds a Flow shortcut to your personal Applications folder (`~/Applications`) if the name is available. Double-click to show the menu bar panel. If the panel is disabled, Flow opens in Terminal. Closing the panel leaves the queue running. This build is tied to the installation. Run setup again on a different Mac.
@@ -168,7 +168,10 @@ Select a queue item to manage it or view details. Completed transfers are in His
 
 In **History → Details**, use the arrows or swipe horizontally on the trackpad to browse one-minute intervals. On a longer chart, drag across a range to zoom in. **Reset zoom** restores the previous period. Torrent details show connected peers, seeds and traffic in both directions when recorded.
 
-Right-click the icon or use the gear in the summary to choose indicators. Select **Flow settings…** for general preferences. Drag rows or use the arrows to reorder them. Choose **Hide icon** to hide the panel while downloads continue. Restore it in **Settings → Background** or run `flow menubar on`.
+Right-click the icon or use the gear to choose indicators and drag rows into the order you want.
+
+- **Quit Flow** removes the icon until you reopen Flow.app from Applications. Downloads continue in the background by default.
+- To keep the icon hidden on future launches, open **All settings → Background**, turn off **Show Flow in the menu bar**, save and confirm. The shortcut will then open Terminal. Restore the icon in the same settings or run `~/.local/bin/flow menubar on` in Terminal.
 
 The DMG includes the menu helper. When installed from source, Flow builds the helper locally on first launch. The build requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 

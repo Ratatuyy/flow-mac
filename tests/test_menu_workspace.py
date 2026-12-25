@@ -878,6 +878,34 @@ async def test_menu_draft_limits_and_youtube_advice(app, tmp_path, monkeypatch):
         assert not app.view()["problem"]
 
 
+async def test_permanent_hide_requires_confirmation_and_can_be_undone(app, monkeypatch, tmp_path):
+    from flow import menubar
+
+    monkeypatch.setattr(menubar, "CLOSED", tmp_path / "closed")
+    shown = []
+    monkeypatch.setattr(menubar, "start_if_enabled", lambda: shown.append(True))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert app.apply(dict(op="tab", value="settings", id="system"))
+        await pilot.pause(.2)
+        key = "setting-menu_bar"
+        await act(app, pilot, "setting-background", "check", True)
+        for decision in ("no", "yes"):
+            await act(app, pilot, key, "check", False)
+            prompt = await act(app, pilot, "save-settings")
+            assert prompt["modal"] == "Confirm" and "menubar on" in json.dumps(prompt)
+            assert config()["menu_bar"] and not config()["background"]
+            view = await act(app, pilot, decision)
+            assert not view["modal"] and find(view, key)["on"] == (decision == "no")
+            assert config()["menu_bar"] == (decision == "no")
+            assert find(view, "setting-background")["on"]
+        assert config()["background"] and not shown
+        menubar.CLOSED.touch()
+        await act(app, pilot, key, "check", True)
+        await act(app, pilot, "save-settings")
+        assert config()["menu_bar"] and shown == [True] and not menubar.CLOSED.exists()
+
+
 async def test_safari_access_requires_explicit_save_and_can_be_revoked(app):
     async with app.run_test(size=(140, 45)) as pilot:
         await pilot.pause()

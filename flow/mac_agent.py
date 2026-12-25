@@ -68,6 +68,7 @@ def open_interface(*, after_update=False):
         raise ValueError("Inactive Flow")
     if menubar.enabled():
         try:
+            menubar.allow_launch()
             if after_update:
                 menubar.reopen_after_update()
             else:
