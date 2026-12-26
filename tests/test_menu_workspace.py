@@ -753,7 +753,7 @@ async def test_menu_switches_player_without_stale_data_or_exposing_hidden_progre
 
     monkeypatch.setattr(WatchBrowser, "request", reading)
     monkeypatch.setattr(WatchBrowser, "open_video", lambda self, path, **kw: opens.append(kw["web"]))
-    save_config({"watch_show_progress": False})
+    save_config({"watch_show_progress": False, "watch_root": "drive:"})
     async with app.run_test(size=(140, 45)) as pilot:
         view = await open_sample_library(app, pilot, monkeypatch, sample)
         assert find(view, "watch-status")["facts"]["size"] == "50 МБ"
@@ -1303,7 +1303,7 @@ async def test_watch_sources_cache_search_and_file_actions(app, tmp_path, monkey
         assert not job["options"]["delete_original"] and not job["options"]["video_variants"]
 
 
-async def test_watch_click_starts_selected_second_without_overwriting_resume(app, monkeypatch):
+async def test_watch_play_button_uses_selected_second_without_overwriting_resume(app, monkeypatch):
     from urllib.parse import parse_qs, urlsplit
     from flow.watch import watch_positions
     root = "test-drive:Films"
@@ -1342,6 +1342,16 @@ async def test_watch_click_starts_selected_second_without_overwriting_resume(app
             assert status["facts"]["stalls"] == "2" and status["facts"]["received"].startswith("500")
             assert len(status["samples"]) == 2
             await act(app, pilot, "watch-dismiss")
+            # A second visit returns to the existing session. Once the player
+            # has actually closed, the normal time chooser is available again.
+            count = len(launches)
+            view = await act(app, pilot, "watch-files", "choose", 0)
+            assert find(view, "playback-status")["progress"] == .15
+            assert len(launches) == count
+            browser = app.query_one(WatchBrowser)
+            browser.receive_viewing(browser.viewing, dict(player=dict(state="inactive")))
+            assert app.playing is None and not app.screen.monitoring
+            await act(app, pilot, "watch-dismiss")
         assert launches[0]["start"] == 0 and launches[1]["start"] == ["42"]
         assert watch_positions(root) == {"Clip.mp4": 20}
 
@@ -1374,3 +1384,74 @@ async def test_old_watch_service_requires_consent_only_for_timeline(app, monkeyp
                 await pilot.pause(.03)
         assert operations == ["watch", "start", 22]
         assert not app.query_one(WatchBrowser).legacy_server
+
+
+async def test_return_to_local_viewing_from_another_root_or_tab_and_pause_when_hidden(app, monkeypatch, tmp_path):
+    from flow.watch_view import Viewing
+    from flow.menu_ui import viewing_indicator
+
+    class SamplePlayer:
+        closed = threading.Event()
+        paused = False
+
+        def playback_snapshot(self, root, rel):
+            assert root == str(tmp_path) and rel == "Clip.mp4"
+            return dict(fresh=True, position=15, duration=90, state="playing", paused=self.paused,
+                        input_speed=0, sampled=time.monotonic(), dropped=4, decoder_dropped=1)
+
+        def close(self):
+            pass
+
+    def sample(browser):
+        entry = dict(Name="Clip.mp4", Path="Clip.mp4", IsDir=False, Size=5000, Info={"duration": 120})
+        browser.show_folder(dict(root="drive:", path="", entries=[entry], positions={}), browser.generation)
+
+    async with app.run_test(size=(140, 46)) as pilot:
+        await open_sample_library(app, pilot, monkeypatch, sample)
+        browser = app.query_one(WatchBrowser)
+        browser.local_player = SamplePlayer()
+        entry = dict(browser.entries[0], Info={"duration": 90})
+        session = browser.viewing = Viewing(str(tmp_path), entry, True, False)
+        browser.sample_viewing()
+        async with asyncio.timeout(4):
+            while not app.playing:
+                await pilot.pause(.04)
+        assert not app.playing["paused"] and app.playing["values"]["position"] == "0:15"
+        assert "position" not in viewing_indicator(session, False)["values"]
+        assert str(tmp_path) not in json.dumps(app.playing)
+        # Same relative path on Drive must not attach to a file on this Mac.
+        view = await act(app, pilot, "watch-files", "choose", 0)
+        assert not app.screen.monitoring
+        await act(app, pilot, "watch-dismiss")
+        await tab(app, pilot, "history")
+        assert app.apply(dict(op="visible", value=False))
+        browser.local_player.paused = True
+        async with asyncio.timeout(4):
+            while not app.playing["paused"]:
+                await pilot.pause(.05)
+        assert app.apply(dict(op="visible", value=True))
+        assert not app.apply(dict(op="return-viewing", value="old"))
+        assert app.apply(dict(op="return-viewing", value=session.key))
+        await pilot.pause(.25)
+        view = app.view()
+        assert find(view, "playback-status")["facts"]["dropped"] == "4"
+        assert find(view, "playback-status")["facts"]["status"] == "Пауза"
+        assert not {f["key"] for f in view["fields"]} & {"play-web", "download-video", "show-in-finder"}
+        assert not app.apply(dict(op="return-viewing", value=session.key))
+        await act(app, pilot, "watch-dismiss")
+        assert app.view()["page"] == "history"
+        assert app.apply(dict(op="return-viewing", value=session.key))
+        await pilot.pause(.25)
+        assert not app.apply(dict(op="tab", value="settings", id="look", screen="stale"))
+        assert app.apply(dict(op="tab", value="settings", id="look", screen=app.view()["screen"]))
+        await pilot.pause(.25)
+        assert app.view()["page"] == "settings" and not app.view()["modal"]
+        browser.receive_viewing(session, dict(player=dict(state="inactive")))
+        assert app.playing is None
+        assert not app.apply(dict(op="return-viewing", value=session.key))
+        await tab(app, pilot, "library")
+        preview = await act(app, pilot, "watch-files", "choose", 0)
+        assert not app.screen.monitoring
+        assert app.apply(dict(op="tab", value="settings", id="downloads", screen=preview["screen"]))
+        await pilot.pause(.2)
+        assert find(app.view(), "prefs-picker")["facts"]["section"] == "downloads"

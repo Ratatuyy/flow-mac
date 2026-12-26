@@ -180,6 +180,26 @@ def media_info(browser, entry):
                 fraction=min(1, at/duration) if at and duration else None)
 
 
+def viewing_indicator(session, show_progress):
+    if not session or not session.data:
+        return None
+    player, transfer = session.data["player"], session.data.get("transfer", {})
+    speed = player.get("input_speed") if transfer.get("source") == "local" else transfer.get("speed")
+    at, reserve = player.get("position"), player.get("reserve")
+    duration = player.get("duration") or (session.entry.get("Info") or {}).get("duration")
+    values = {}
+    if speed is not None:
+        values["readRate"] = quantity(pretty_bytes(speed) + i18n.translate("/с"))
+    if reserve is not None:
+        values["reserve"] = video_clock(reserve)
+    if show_progress and duration and at is not None:
+        at = min(at, duration)
+        values.update(position=video_clock(at), length=video_clock(duration),
+                      remaining=video_clock(duration - at), watched=f"{int(at * 100 / duration)}%")
+    return dict(id=session.key, title=PurePosixPath(session.entry["Name"]).stem,
+                paused=player.get("paused") is True, values=values)
+
+
 def playback_field(screen, graph):
     """Only current player observations. The graph measures bytes read, never a bitrate estimate."""
     en = i18n.LANGUAGE == "en"
@@ -195,10 +215,10 @@ def playback_field(screen, graph):
     status = "Playing" if en else "Идёт просмотр"
     if p.get("state") == "loading":
         status = "Opening…" if en else "Открываем…"
-    elif p.get("buffering"):
-        status = "Buffering…" if en else "Буферизация…"
     elif p.get("paused"):
         status = "Paused" if en else "Пауза"
+    elif p.get("buffering"):
+        status = "Buffering…" if en else "Буферизация…"
     elif p.get("idle") or p.get("remaining_cached"):
         status = "Buffered" if en else "Запас набран"
     local = transfer.get("source") == "local"
@@ -223,6 +243,9 @@ def playback_field(screen, graph):
         for key in ("average", "peak"):
             if transfer.get(key) is not None:
                 facts[key] = quantity(pretty_bytes(transfer[key]) + i18n.translate("/с"))
+    for key in ("dropped", "decoder_dropped"):
+        if p.get(key) is not None:
+            facts[key] = str(int(p[key]))
     if p.get("stalls") is not None:
         facts["stalls"] = str(p["stalls"])
     if p.get("reserve_peak") is not None:
@@ -371,6 +394,10 @@ class MenuTabs(TabbedContent):
 class Workspace(FlowApp):
     companion = True
     tabs_class = MenuTabs
+    playing = None
+
+    def viewing_changed(self, browser):
+        self.playing = viewing_indicator(browser.viewing, browser.show_progress)
 
     def __init__(self):
         super().__init__()
@@ -635,15 +662,18 @@ class Workspace(FlowApp):
             data["rows"] = [re.split(r"  +", line, maxsplit=1) for line in data["text"].splitlines()]
         if name == "watch-refresh":
             browser = self.query_one("#watch-browser")
-            data["facts"] = dict(mode=browser.source_mode, downloads=Path(download_root()).name)
+            root = browser.root or ""
+            folder = Path(root if browser.local else root.partition(":")[2]).name
+            data["facts"] = dict(mode=browser.source_mode, downloads=Path(download_root()).name,
+                                 root=folder or ("/" if browser.local else ""), folder=browser.folder)
         if name == "watch-files":
             browser = widget.parent
             if len(browser.shown) == len(opts):
                 data["media"] = [media_info(browser, entry) for entry in browser.shown]
         if name in {"watch-item", "watch-download-path"}:
             data["media"] = [media_info(self.screen.browser, self.screen.entry)]
-            if name == "watch-item":
-                data["facts"] = {"defaultPlayer": self.screen.browser.default_player}
+            if name == "watch-item" and self.screen.other_root:
+                data["media"][0].update(position="", fraction=None)
         if name == "watch-status":
             browser = widget.parent
             if browser.loaded and text(widget) == getattr(browser, "rendered_summary", None):
@@ -794,7 +824,9 @@ class Workspace(FlowApp):
                     self.storage_refresh()
                 self.refresh_queue()
                 if getattr(self.screen, "monitoring", False):
-                    self.screen.playback = None
+                    session = getattr(self.screen, "session", None)
+                    if session and session.data:
+                        self.screen.show_playback(session.data)
                     self.screen.refresh_playback()
             return True
         if op == "picked":
@@ -824,6 +856,9 @@ class Workspace(FlowApp):
             return False
         if not self.visible_panel or self.picker:
             return False
+        if op == "return-viewing":
+            return (len(self.screen_stack) == 1 and
+                    self.query_one("#watch-browser").return_to_viewing(request.get("value")))
         if op == "draft-limit":
             self.draft_warning()
             return True
@@ -840,6 +875,12 @@ class Workspace(FlowApp):
             page = request.get("value")
             if self.show_welcome and page == "new" and type(self.screen).__name__ == "QuickSetup":
                 return True  # Initial native routing must not dismiss the first-run wizard.
+            if page == "settings" and type(self.screen).__name__ == "WatchActions":
+                # The native playback editor is also reachable before launch.
+                # A change of category must unwind just this movie sheet.
+                if request.get("screen") != self.handle(self.screen):
+                    return False
+                self.screen.dismiss()
             if len(self.screen_stack) > 1 or page not in TABS:
                 return False
             if page != "new":
@@ -989,12 +1030,13 @@ class Workspace(FlowApp):
 async def serve(app, stream, send):
     serial = 0
     last = None
+    last_playing = None
     interactive_until = 0
     try:
         while app.is_running:
             try:
                 tick = .075 if time.monotonic() < interactive_until else .25
-                raw = await asyncio.wait_for(stream.readline(), timeout=tick if app.visible_panel else 1)
+                raw = await asyncio.wait_for(stream.readline(), timeout=tick if app.visible_panel or last_playing else 1)
             except asyncio.TimeoutError:
                 pass
             else:
@@ -1009,6 +1051,12 @@ async def serve(app, stream, send):
                 # or a tab change) before acknowledging a native edit.
                 interactive_until = time.monotonic() + .5
                 await asyncio.sleep(.012 if request.get("op") in ("press", "choose", "check", "drop") else 0)
+            # This independent message cannot acknowledge a form edit or
+            # change the current tab. It also works with the panel closed.
+            playing = getattr(app, "playing", None)
+            if playing != last_playing:
+                send(dict(playing=playing))
+                last_playing = playing
             # A modal joins the stack before its on_mount populates facts and
             # actions. Never replace a complete page with this partial form.
             if app.visible_panel and app.is_running and app.screen_stack and app.screen.is_mounted:

@@ -168,10 +168,50 @@ struct WorkspacePage: Decodable {
     }
 }
 
+struct Playing: Decodable, Equatable {
+    let id, title: String
+    let paused: Bool
+    let values: [String: String]
+
+    var time: String? {
+        guard let at = values["position"], let length = values["length"] else { return nil }
+        return at + " / " + length
+    }
+}
+
+enum WorkspaceEvent: Decodable {
+    case page(WorkspacePage)
+    case playback(Playing?)
+
+    private enum Keys: CodingKey { case playing }
+    init(from decoder: Decoder) throws {
+        let record = try decoder.container(keyedBy: Keys.self)
+        if record.contains(.playing) {
+            self = .playback(try record.decodeIfPresent(Playing.self, forKey: .playing))
+        } else {
+            self = .page(try WorkspacePage(from: decoder))
+        }
+    }
+}
+
 // A lazy local session. The session can disappear without taking down the
 // compact monitor, the worker, playback, or the terminal.
 @MainActor final class Workspace: ObservableObject {
     @Published var page: WorkspacePage?
+    @Published var playing: Playing? {
+        didSet { progressChanged() }
+    }
+    private var returnToSummary = false
+
+    func returnToMovie(_ id: String) {
+        guard playing?.id == id, page?.modal.isEmpty != false, child != nil else { return }
+        if route.isEmpty {
+            returnToSummary = true
+            route = page?.page ?? "library"
+            visible(true)
+        }
+        send("return-viewing", value: id)
+    }
     @Published var failed = false
     @Published var route = ""
     @Published private(set) var openingSection: String?
@@ -210,7 +250,10 @@ struct WorkspacePage: Decodable {
         if route != tab { route = tab }
         if child == nil { start() }
         if first { visible(true) }
-        if page?.modal.isEmpty != false { send("tab", id: section, value: tab) }
+        if page?.modal.isEmpty != false || (tab == "settings" && page?.modal == "WatchActions") {
+            returnToSummary = false
+            send("tab", id: section, value: tab)
+        }
     }
 
     func visible(_ yes: Bool) {
@@ -223,7 +266,13 @@ struct WorkspacePage: Decodable {
                          "audio-cancel", "watch-dismiss", "preview-close", "tools-close", "browser-cancel",
                          "download-dismiss", "prepare-hide", "cloud-dismiss", "install-no"]
             if let button = exits.compactMap({ page.field($0) }).first {
-                if !button.disabled { send("press", id: button.id) }
+                if !button.disabled {
+                    send("press", id: button.id)
+                    if returnToSummary && button.key == "watch-dismiss" {
+                        self.page = nil
+                        back()
+                    }
+                }
                 return
             }
         }
@@ -234,6 +283,7 @@ struct WorkspacePage: Decodable {
     }
 
     func back() {
+        returnToSummary = false
         previousSections = []
         pendingFiles = nil
         visible(false)
@@ -244,6 +294,8 @@ struct WorkspacePage: Decodable {
         if let input { writes.async { try? input.close() } }
         input = nil
         child = nil
+        playing = nil
+        returnToSummary = false
         page = nil
         drafts = [:]
         checks = [:]
@@ -294,11 +346,14 @@ struct WorkspacePage: Decodable {
                 if bytes.isEmpty { break }
                 buffer.append(bytes)
                 while let i = buffer.firstIndex(of: 10) {
-                    guard let view = try? decoder.decode(WorkspacePage.self, from: buffer[..<i]) else { break read }
+                    guard let event = try? decoder.decode(WorkspaceEvent.self, from: buffer[..<i]) else { break read }
                     buffer.removeSubrange(...i)
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.child === process else { return }
-                        self.receive(view)
+                        switch event {
+                        case .playback(let movie): self.playing = movie
+                        case .page(let view): self.receive(view)
+                        }
                     }
                 }
             }
@@ -748,16 +803,92 @@ private struct FoldAnchor: NSViewRepresentable {
     }
 }
 
+// A nearly fitting document gets a short, steady handle too. Only user
+// scrolling reveals it: neither a disclosure nor a panel resize should flash it.
+@MainActor final class MenuScrollHandle: NSView {
+    private weak var list: NSScrollView?
+    private let inset: CGFloat
+    private var grab: CGFloat?
+    private var fade: Task<Void, Never>?
+
+    static func length(_ height: CGFloat, document: CGFloat) -> CGFloat {
+        guard height > 0, document > height + 1 else { return 0 }
+        return min(76, height * 0.4, max(26, height * height / document))
+    }
+
+    init(_ list: NSScrollView, inset: CGFloat = 0) {
+        self.inset = inset
+        self.list = list
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 2
+        alphaValue = 0
+        list.addSubview(self)
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
+            name: NSScrollView.didLiveScrollNotification, object: list)
+        NotificationCenter.default.addObserver(self, selector: #selector(resized),
+            name: NSView.boundsDidChangeNotification, object: list.contentView)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(0.42).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 3, dy: 0), xRadius: 2, yRadius: 2).fill()
+    }
+    @objc private func resized() {
+        if NSApp.currentEvent?.type == .scrollWheel { scrolled() }
+        else if grab == nil { alphaValue = 0 }
+    }
+    @objc func scrolled() {
+        guard let list, let doc = list.documentView else { return }
+        let clip = list.contentView
+        let height = clip.bounds.height
+        let size = min(Self.length(height, document: doc.bounds.height), height - inset - 16)
+        guard size > 0 else { alphaValue = 0; return }
+        let amount = min(1, max(0, clip.bounds.minY / (doc.bounds.height - height)))
+        let y = (list.isFlipped ? inset : 16) +
+            (doc.isFlipped == list.isFlipped ? amount : 1 - amount) * (height - size - inset - 16)
+        frame = NSRect(x: list.bounds.maxX - 10, y: y, width: 10, height: size)
+        alphaValue = 1
+        fade?.cancel()
+        guard grab == nil else { return }
+        fade = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 720_000_000) } catch { return }
+            await NSAnimationContext.runAnimationGroup { context in
+                context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
+                self?.animator().alphaValue = 0
+            }
+        }
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        guard let list else { return }
+        grab = list.convert(event.locationInWindow, from: nil).y - frame.minY
+        scrolled()
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let grab, let list, let doc = list.documentView else { return }
+        let clip = list.contentView
+        let y = list.convert(event.locationInWindow, from: nil).y - grab - (list.isFlipped ? inset : 16)
+        let t = min(1, max(0, y / max(1, clip.bounds.height - frame.height - inset - 16)))
+        let amount = doc.isFlipped == list.isFlipped ? t : 1 - t
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: amount * max(0, doc.bounds.height - clip.bounds.height)))
+        list.reflectScrolledClipView(clip)
+        scrolled()
+    }
+    override func mouseUp(with event: NSEvent) { grab = nil; scrolled() }
+}
+
 private struct ScrollAttachment: NSViewRepresentable {
     let target: ScrollTarget
+    let inset: CGFloat
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         DispatchQueue.main.async { [weak view] in
             guard let scroll = view?.enclosingScrollView, target.view !== scroll else { return }
             target.view = scroll
-            scroll.autohidesScrollers = true
-            scroll.scrollerStyle = .overlay
-            scroll.verticalScroller?.controlSize = .small
+            if !scroll.subviews.contains(where: { $0 is MenuScrollHandle }) {
+                _ = MenuScrollHandle(scroll, inset: inset)
+            }
         }
     }
 }
@@ -1308,6 +1439,7 @@ private struct FormBody: View {
     }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var showTotals = false
+    @State private var startTime: Double?
     @State private var showPlaybackDetails = false
     @State private var showFile = false
     @State private var jumpToVersions = 0
@@ -1349,6 +1481,9 @@ private struct FormBody: View {
         case "history": return ["history-details", "forget"]
         default: return []
         }
+    }
+    var movieSheet: Bool {
+        page.modal == "WatchActions" && page.field("watch-item")?.media?.first?.kind != "file"
     }
     var footer: [Field] {
         if let table = page.field("history-table") ?? page.field("jobs"), table.rows?.isEmpty == true { return [] }
@@ -1480,9 +1615,10 @@ private struct FormBody: View {
                         .padding(.trailing, 14)
                         .animation(unfold, value: fields.filter { $0.depth == 0 }.map(\.id))
                         .measured(for: page, part: ".doc")
-                        .background(ScrollAttachment(target: scrollTarget).allowsHitTesting(false))
+                        .background(ScrollAttachment(target: scrollTarget, inset: topInset).allowsHitTesting(false))
                         .id("form-start")
                 }
+                .scrollIndicators(.hidden)
                 .mask {
                     VStack(spacing: 0) {
                         LinearGradient(stops: [
@@ -1496,6 +1632,10 @@ private struct FormBody: View {
                     }
                 }
                 .padding(.trailing, -14)
+                .onChange(of: page.field("playback-status") != nil) { _ in
+                    startTime = nil
+                    showPlaybackDetails = false
+                }
                 .onChange(of: page.page) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("library-summary")?.label) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("cloud-path")?.label) { _ in reader.scrollTo("form-start", anchor: .top) }
@@ -1624,19 +1764,30 @@ private struct FormBody: View {
                     Divider().padding(.top, 3).padding(.bottom, 11)
                 }
                 HStack(spacing: 7) {
-                    if page.modal == "WatchActions", page.field("playback-status") != nil {
-                        Button {
-                            withAnimation(unfold) { showPlaybackDetails.toggle() }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(showPlaybackDetails ? tr("Свернуть", "Show less") : tr("Подробнее", "Details"))
-                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
-                                    .rotationEffect(.degrees(showPlaybackDetails ? 180 : 0))
-                            }.font(.system(size: 12)).foregroundStyle(tint).frame(height: 28).contentShape(Rectangle())
-                        }.buttonStyle(Press())
+                    if movieSheet {
+                        if page.field("playback-status") != nil && !model.prefs.viewing.hidden.contains("extra") {
+                            Button {
+                                withAnimation(unfold) { showPlaybackDetails.toggle() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(showPlaybackDetails ? tr("Свернуть", "Show less") : tr("Подробнее", "Details"))
+                                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
+                                        .rotationEffect(.degrees(showPlaybackDetails ? 180 : 0))
+                                }.font(.system(size: 12)).foregroundStyle(tint).frame(height: 28).contentShape(Rectangle())
+                            }.buttonStyle(Press())
+                        }
                         Spacer(minLength: 0)
+                        Button {
+                            withAnimation(reduced ? nil : .easeInOut(duration: 0.18)) {
+                                model.editingViewing = true
+                                model.settings = true
+                            }
+                        } label: {
+                            Label(tr("Настройки", "Settings"), systemImage: "gearshape")
+                                .font(.system(size: 12)).padding(.horizontal, 12).frame(height: 28).contentShape(Capsule())
+                        }.buttonStyle(Press()).glass()
                     }
-                    ForEach(footer) { f in
+                    ForEach(footer.filter { !movieSheet || $0.key != "watch-dismiss" }) { f in
                         let queue = page.page == "queue" && page.modal.isEmpty
                         if !queue && f.id == footer.last?.id && footer.count > 1 { Spacer(minLength: 0) }
                         if f.key == "analyze", let sources = page.field("sources"),
@@ -2463,14 +2614,14 @@ private extension FormBody {
     }
 }
 
-// The same coordinate conversion drives the marker, the clock and the launch.
+// The selection lives only for this movie sheet. Hover previews a time;
+// only the two player buttons can issue a launch request.
 struct MovieTimeline: View {
     let duration, progress: Double
     let tint, ink: Color
-    let browserAvailable, preferWeb, english: Bool
-    let play: (Bool, Double) -> Void
+    let english: Bool
+    @Binding var selection: Double?
     @State private var hover: Double?
-    @State private var web: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     static func seconds(_ x: CGFloat, width: CGFloat, duration: Double) -> Double {
@@ -2485,37 +2636,26 @@ struct MovieTimeline: View {
     }
 
     var body: some View {
-        let useWeb = browserAvailable && (web ?? preferWeb)
-        let browser = english ? "Browser" : "Браузер"
-        let at = hover ?? duration * progress
+        let at = hover ?? selection ?? duration * progress
         VStack(spacing: 0) {
             HStack(spacing: 5) {
-                RollingRate(value: Self.clock(at)).foregroundStyle(hover == nil ? ink : tint)
+                RollingRate(value: Self.clock(at)).foregroundStyle(hover == nil && selection == nil ? ink : tint)
                 Text("/ " + Self.clock(duration)).monospacedDigit().foregroundStyle(ink.opacity(0.78))
                 Spacer(minLength: 4)
-                if browserAvailable {
-                    Menu {
-                        Button("IINA") { web = false }
-                        Button(browser) { web = true }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "play.fill").font(.system(size: 8))
-                            Text(useWeb ? browser : "IINA")
-                            Image(systemName: "chevron.down").font(.system(size: 9))
-                        }.foregroundStyle(tint).frame(height: 20).contentShape(Rectangle())
-                    }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(Press())
-                        .help(english ? "Player for timeline clicks" : "Где начать просмотр по нажатию на шкалу")
+                if selection != nil {
+                    Text(english ? "Start here" : "Начать отсюда").foregroundStyle(tint).transition(.opacity)
                 }
-            }.font(.system(size: 12))
+            }.font(.system(size: 12)).frame(height: 20)
             GeometryReader { area in
                 let width = area.size.width
+                let x = min(width, max(0, width * at / duration))
                 ZStack(alignment: .leading) {
-                    TransferBar(fraction: progress, tint: tint).frame(height: 5)
-                    if let hover {
+                    Capsule().fill(Color.secondary.opacity(0.20)).frame(height: 5)
+                    Capsule().fill(tint).frame(width: x, height: 5)
+                    if hover != nil || selection != nil {
                         Circle().fill(tint).frame(width: 10, height: 10)
                             .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
-                            .offset(x: max(0, min(width - 10, width * hover / duration - 5)))
-                            .transition(.opacity)
+                            .offset(x: max(0, min(width - 10, x - 5))).transition(.opacity)
                     }
                 }.frame(height: 20).contentShape(Rectangle())
                     .onContinuousHover { phase in
@@ -2525,18 +2665,23 @@ struct MovieTimeline: View {
                         case .ended: hover = nil
                         }
                     }
-                    .gesture(SpatialTapGesture().onEnded { tap in
-                        play(useWeb, Self.seconds(tap.location.x, width: width, duration: duration))
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                        let point = Self.seconds(gesture.location.x, width: width, duration: duration)
+                        hover = point
+                        selection = point
+                    }.onEnded { gesture in
+                        selection = Self.seconds(gesture.location.x, width: width, duration: duration)
+                        hover = nil
                     })
-                    .animation(reduced ? nil : .easeOut(duration: 0.14), value: hover != nil)
+                    .animation(reduced ? nil : .easeOut(duration: 0.13), value: hover != nil || selection != nil)
             }.frame(height: 20)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(english ? "Start here" : "Начать отсюда")
+                .accessibilityLabel(english ? "Start time" : "Время начала")
                 .accessibilityValue(Self.clock(at))
                 .accessibilityAdjustableAction { direction in
-                    hover = max(0, min(duration - 0.1, at + (direction == .increment ? 10 : -10)))
+                    hover = nil
+                    selection = max(0, min(duration - 0.1, at + (direction == .increment ? 10 : -10)))
                 }
-                .accessibilityAction { play(useWeb, min(at, max(0, duration - 0.1))) }
         }
     }
 }
@@ -2547,11 +2692,15 @@ private extension FormBody {
         let refresh = page.field("watch-refresh")
         let mode = refresh?.facts?["mode"] ?? "drive"
         let cloud = mode == "drive"
-        let path = f.label.components(separatedBy: " › ")
         let drive = tr("Google Диск", "Google Drive")
         let downloads = tr("Папка загрузок", "Downloads folder")
-        let title = cloud ? drive : mode == "downloads" ? downloads : tr("Папка на Mac", "Mac folder")
-        return VStack(alignment: .leading, spacing: 9) {
+        let folder = refresh?.facts?["folder"] ?? ""
+        let root = refresh?.facts?["root"] ?? ""
+        let base = cloud ? drive : mode == "downloads" ? downloads : tr("Папка на Mac", "Mac folder")
+        let title = root.isEmpty ? base : mode == "custom" ? root : base + " · " + root
+        let start = root.isEmpty ? tr("Мой диск", "My Drive") : root
+        let path = ([start] + folder.components(separatedBy: "/")).joined(separator: "  /  ")
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
                 if let refresh {
                     Menu {
@@ -2571,25 +2720,21 @@ private extension FormBody {
                     }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
+                    if !folder.isEmpty, let home = page.field("watch-home") { action(home) }
                     action(refresh)
                     if cloud, let more = page.field("watch-tools") { action(more) }
                 }
             }
-            HStack(spacing: 8) {
-                if let up, !up.disabled { action(up) }
-                VStack(alignment: .leading, spacing: 2) {
-                    if path.count > 2 {
-                        Text(path.dropFirst().dropLast().joined(separator: " › "))
-                            .font(.system(size: 11)).foregroundStyle(secondaryInk)
-                    }
-                    Text(path.last ?? f.label).font(.system(size: 14, weight: .medium))
-                }.lineLimit(1).truncationMode(.middle).help(f.label)
-                    .accessibilityElement(children: .ignore).accessibilityLabel(f.label)
-                    .id(f.label).transition(.opacity)
-                Spacer(minLength: 0)
-                if up?.disabled == false, let home = page.field("watch-home") { action(home) }
-            }.animation(reduced ? nil : .easeInOut(duration: 0.2), value: f.label)
-        }
+            if !folder.isEmpty {
+                HStack(spacing: 8) {
+                    if let up { action(up) }
+                    Text(path).font(.system(size: 12)).foregroundStyle(secondaryInk)
+                        .lineLimit(1).truncationMode(.middle).help(path)
+                        .id(path).transition(.opacity)
+                    Spacer(minLength: 0)
+                }.transition(.opacity)
+            }
+        }.animation(reduced ? nil : .easeInOut(duration: 0.19), value: path)
     }
 
     func librarySummary(_ facts: [String: String]) -> some View {
@@ -2656,12 +2801,7 @@ private extension FormBody {
                 if !caption.isEmpty { Text(caption).font(.system(size: 12)).foregroundStyle(secondaryInk) }
                 if monitor == nil, let duration = entry.duration, duration > 0 {
                     MovieTimeline(duration: duration, progress: entry.fraction ?? 0, tint: tint, ink: ink,
-                                  browserAvailable: page.field("play-web") != nil,
-                                  preferWeb: field.facts?["defaultPlayer"] == "web", english: model.data.en) { web, at in
-                        if let target = page.field(web ? "play-web" : "play-iina") {
-                            hub.send("press", id: target.id, value: at, from: page)
-                        }
-                    }
+                                  english: model.data.en, selection: $startTime)
                 } else if monitor == nil, let time = entry.position, !time.isEmpty {
                     Text(tr("Продолжить с ", "Resume at ") + time).font(.system(size: 12)).foregroundStyle(tint)
                 }
@@ -2683,7 +2823,13 @@ private extension FormBody {
     @ViewBuilder func playerAction(_ key: String, _ icon: String, _ label: String,
                                    active: Bool = false, minor: Bool = false) -> some View {
         if let f = page.field(key) {
-            Button { hub.send("press", id: f.id, from: page) } label: {
+            Button {
+                if key.hasPrefix("play-"), page.field("playback-status") == nil, let startTime {
+                    hub.send("press", id: f.id, value: startTime, from: page)
+                } else {
+                    hub.send("press", id: f.id, from: page)
+                }
+            } label: {
                 HStack(spacing: 6) {
                     Image(systemName: icon)
                     Text(label)
@@ -2692,7 +2838,7 @@ private extension FormBody {
                     .frame(maxWidth: .infinity, minHeight: minor ? 24 : 34)
                     .contentShape(Capsule())
                     .background { if !minor { Color.clear.glass() } }
-            }.buttonStyle(Press()).disabled(f.disabled).accessibilityAddTraits(active ? .isSelected : [])
+            }.buttonStyle(Press()).disabled(f.disabled || active).accessibilityAddTraits(active ? .isSelected : [])
                 .help(f.label)
         }
     }
@@ -2730,46 +2876,58 @@ private extension FormBody {
     @ViewBuilder func playback(_ f: Field) -> some View {
         let info = f.facts ?? [:]
         Divider().padding(.vertical, 3)
-        HStack {
-            if page.loading == "player" || info["waiting"] == "1" { ProgressView().controlSize(.small) }
-            Text(info["status"] ?? "").foregroundStyle(tint)
-            Spacer()
-            RollingRate(value: info["time"] ?? "").foregroundStyle(secondaryInk)
-        }.font(.system(size: 12))
-        if let fraction = f.progress {
-            TransferBar(fraction: fraction, tint: tint).frame(height: 5)
-                .background {
-                    if let buffered = f.buffered {
-                        GeometryReader { area in
-                            Capsule().fill(Color.primary.opacity(0.38))
-                                .frame(width: area.size.width * min(1, max(fraction, buffered)))
-                                .animation(reduced ? nil : .easeOut(duration: 0.23), value: buffered)
+        let layout = model.prefs.viewing
+        let source = info["source"]
+        ForEach(layout.sections.filter { !layout.hidden.contains($0) }, id: \.self) { key in
+            switch key {
+            case "playhead":
+                HStack {
+                    if page.loading == "player" || info["waiting"] == "1" { ProgressView().controlSize(.small) }
+                    Text(info["status"] ?? "").foregroundStyle(tint)
+                    Spacer()
+                    RollingRate(value: info["time"] ?? "").foregroundStyle(secondaryInk)
+                }.font(.system(size: 12))
+                if let fraction = f.progress {
+                    TransferBar(fraction: fraction, tint: tint).frame(height: 5)
+                        .background {
+                            if let buffered = f.buffered {
+                                GeometryReader { area in
+                                    Capsule().fill(Color.primary.opacity(0.38))
+                                        .frame(width: area.size.width * min(1, max(fraction, buffered)))
+                                        .animation(reduced ? nil : .easeOut(duration: 0.23), value: buffered)
+                                }
+                            }
                         }
+                }
+            case "readGraph":
+                if let source {
+                    if f.samples?.isEmpty == false {
+                        plot(f, title: tr("Чтение · ", "Reading · ") + source, height: 87)
+                    } else {
+                        Text(source == "Mac" ? tr("Плеер не сообщил скорость чтения", "No read speed reported") :
+                                tr("Ждём замеры скорости…", "Waiting for speed samples…"))
+                            .font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 64)
                     }
                 }
-        }
-        if let source = info["source"] {
-            if f.samples?.isEmpty == false {
-                plot(f, title: tr("Чтение · ", "Reading · ") + source, height: 87)
-            } else {
-                Text(source == "Mac" ? tr("Копия на Mac", "Local copy on Mac") :
-                        tr("Ждём замеры скорости…", "Waiting for speed samples…"))
-                    .font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 64)
+            case "measurements":
+                if source != nil {
+                    HStack(spacing: 6) {
+                        metric(tr("Сейчас", "Now"), info["speed"] ?? "—", .leading)
+                        metric(tr("Запас", "Buffered"), info["reserve"] ?? "—", .center)
+                        let quality = info["quality"] ?? ""
+                        metric(tr("В плеере", "Resolution"), quality.isEmpty ? "—" : quality, .trailing)
+                    }.lineLimit(1).minimumScaleFactor(0.84).monospacedDigit()
+                }
+            default:
+                FlowFold(value: showPlaybackDetails ? info : nil) { facts in
+                    playbackDetails(facts)
+                }.background(FoldAnchor(id: f.id, target: scrollTarget).allowsHitTesting(false))
+                    .onChange(of: showPlaybackDetails) { open in
+                        if open { scrollTarget.reveal(f.id, inset: 12, reduced: reduced, minimal: true, canGrow: true) }
+                        else { scrollTarget.stop() }
+                    }
             }
-            HStack(spacing: 6) {
-                metric(tr("Сейчас", "Now"), info["speed"] ?? "—", .leading)
-                metric(tr("Запас", "Buffered"), info["reserve"] ?? "—", .center)
-                let quality = info["quality"] ?? ""
-                metric(tr("В плеере", "Resolution"), quality.isEmpty ? "—" : quality, .trailing)
-            }.lineLimit(1).minimumScaleFactor(0.84).monospacedDigit()
         }
-        FlowFold(value: showPlaybackDetails ? info : nil) { facts in
-            playbackDetails(facts)
-        }.background(FoldAnchor(id: f.id, target: scrollTarget).allowsHitTesting(false))
-            .onChange(of: showPlaybackDetails) { open in
-                if open { scrollTarget.reveal(f.id, inset: 12, reduced: reduced, minimal: true, canGrow: true) }
-                else { scrollTarget.stop() }
-            }
     }
 
     private func playbackDetails(_ facts: [String: String]) -> some View {
@@ -2780,7 +2938,9 @@ private extension FormBody {
                       ("bufferBytes", tr("В буфере", "In buffer")),
                       ("average", tr("Средняя", "Average")),
                       ("reservePeak", tr("Макс. запас", "Max buffer")),
-                      ("stalls", tr("Буферизаций", "Rebuffers"))]
+                      ("stalls", tr("Буферизаций", "Rebuffers")),
+                      ("dropped", tr("Пропущено кадров", "Dropped frames")),
+                      ("decoder_dropped", tr("При декодировании", "Decoder drops"))]
         let readings = labels.filter { facts[$0.0] != nil }
         return VStack(alignment: .leading, spacing: 9) {
             Divider().padding(.top, 3)
@@ -3090,6 +3250,53 @@ private extension FormBody {
     }
 }
 
+private struct ViewingPill: View {
+    let movie: Playing
+    let tint: Color
+    let open: () -> Void
+    @State private var start = Date()
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Image(systemName: movie.paused ? "pause.fill" : "play.fill")
+                    .font(.system(size: 9)).frame(width: 10).id(movie.paused).transition(.opacity)
+                VStack(alignment: .leading, spacing: 0) {
+                    movingTitle
+                    if let time = movie.time {
+                        Text(time).monospacedDigit().font(.system(size: 9))
+                            .lineLimit(1).minimumScaleFactor(0.78).opacity(0.87)
+                    }
+                }
+            }.foregroundStyle(tint).padding(.horizontal, 9).frame(height: 26)
+                .background(tint.opacity(0.14), in: Capsule()).contentShape(Capsule())
+        }.buttonStyle(Press()).help(movie.title)
+            .accessibilityLabel(movie.title).accessibilityValue(movie.time ?? "")
+            .animation(reduced ? nil : .easeInOut(duration: 0.18), value: movie.paused)
+    }
+
+    private var movingTitle: some View {
+        let title = Text(movie.title).lineLimit(1).font(.system(size: 10.5, weight: .medium))
+        let w = ceil((movie.title as NSString).size(withAttributes:
+            [.font: NSFont.systemFont(ofSize: 10.5, weight: .medium)]).width)
+        return GeometryReader { area in
+            if reduced || w <= area.size.width {
+                title.frame(width: area.size.width, alignment: .leading)
+            } else {
+                TimelineView(.animation(minimumInterval: 1/30)) { clock in
+                    let cycle = (w + 20) / 24
+                    let t = clock.date.timeIntervalSince(start).truncatingRemainder(dividingBy: cycle + 1.5)
+                    HStack(spacing: 20) { title.frame(width: w); title.frame(width: w) }
+                        .fixedSize().offset(x: -max(0, t - 1.5) * 24)
+                }.frame(width: area.size.width, alignment: .leading)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.87),
+                                                .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
+            }
+        }.frame(height: 13)
+    }
+}
+
 struct HeaderActions: View {
     @ObservedObject var model: Model
     @ObservedObject var hub: Workspace
@@ -3098,6 +3305,10 @@ struct HeaderActions: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            if let movie = hub.playing {
+                ViewingPill(movie: movie, tint: tint) { hub.returnToMovie(movie.id) }
+                    .frame(maxWidth: 128).id(movie.id).transition(.opacity)
+            }
             if let tag = model.data.release, !tag.isEmpty {
                 button("arrow.down.circle", model.tr("Установить и перезапустить Flow ", "Install and relaunch Flow ") + tag, true) {
                     hub.show("settings", section: "release")
@@ -3114,6 +3325,7 @@ struct HeaderActions: View {
                 hub.show("help")
             }
         }.animation(reduced ? nil : .easeInOut(duration: 0.2), value: model.data.release)
+            .animation(reduced ? nil : .easeInOut(duration: 0.18), value: hub.playing?.id)
     }
 
     func button(_ icon: String, _ title: String, _ selected: Bool, action: @escaping () -> Void) -> some View {

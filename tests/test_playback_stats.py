@@ -3,7 +3,6 @@ import threading
 from flow.playback_stats import PlaybackStats
 from flow.playback_view import presentation
 from flow.player_sync import PlayerSync
-from flow.safety import FlowError
 
 
 def test_actual_bytes_window_zero_when_idle_and_bounded_history():
@@ -63,12 +62,14 @@ def manager_with_properties():
     values = {'path': 'owned-url', 'time-pos': 120, 'duration': 600,
               'demuxer-cache-state': {'cache-duration': 90, 'fw-bytes': 1000000,
                                       'raw-input-rate': 5000000, 'idle': False, 'eof-cached': False},
+              'frame-drop-count': 3, 'decoder-frame-drop-count': 1,
               'video-params': {'w': 3840, 'h': 2160}, 'pause': False, 'paused-for-cache': False}
     calls = []
-    def request(command):
-        calls.append(command)
-        return values[command[-1]]
-    manager.request = request
+    def exchange(commands):
+        calls.extend(commands)
+        return [dict(error='success', data=values[name]) if name in values else dict(error='missing')
+                for _, name in commands]
+    manager.exchange = exchange
     return manager, values, calls
 
 
@@ -84,6 +85,7 @@ def test_player_sampling_is_opt_in_read_only_and_snapshot_never_polls():
     calls.clear()
     value = manager.playback_snapshot('cloud:', 'own.mp4')
     assert value['reserve'] == 90 and value['input_speed'] == 5000000
+    assert value['dropped'] == 3 and value['decoder_dropped'] == 1
     assert value['width'] == 3840 and value['fresh'] and value['stalls'] == 0
     assert not calls
     props['time-pos'] = 121
@@ -114,12 +116,9 @@ def test_player_sampling_is_opt_in_read_only_and_snapshot_never_polls():
 def test_missing_optional_properties_preserve_connection_and_unknowns():
     manager, props, calls = manager_with_properties()
     manager.playback_snapshot('cloud:', 'own.mp4')
-    original = manager.request
-    def request(command):
-        if command[-1] in ('path', 'time-pos', 'duration'):
-            return original(command)
-        raise FlowError('property unavailable')
-    manager.request = request
+    for name in list(props):
+        if name not in ('path', 'time-pos', 'duration'):
+            del props[name]
     manager.sample()
     value = manager.playback_snapshot('cloud:', 'own.mp4')
     assert manager.sock is not None and value['reserve'] is None and value['input_speed'] is None
@@ -211,3 +210,34 @@ def test_readings_accumulate_while_menu_hidden_without_polling():
     value = stats.snapshot("file")
     assert value["received"] == 22500
     assert value["samples"] == [(i, 2500) for i in range(1, 10)]
+
+
+def test_paused_position_is_not_rewritten_and_disconnect_expires_readings(monkeypatch):
+    manager, values, _ = manager_with_properties()
+    saves = []
+    monkeypatch.setattr('flow.watch.watch_positions', lambda *args: saves.append(args))
+    values['pause'] = True
+    manager.playback_snapshot('cloud:', 'own.mp4')
+    manager.sample()
+    manager.sample()
+    assert len(saves) == 1
+    assert manager.playback_snapshot('cloud:', 'own.mp4')['paused']
+    values['time-pos'] = 61
+    manager.sample()
+    assert len(saves) == 2
+    from types import SimpleNamespace
+    manager.sock = SimpleNamespace(close=lambda: None)
+    manager.disconnect()
+    assert manager.playback_snapshot('cloud:', 'own.mp4')['state'] == 'inactive'
+
+
+def test_optional_measurements_use_one_packet_and_match_reordered_replies():
+    import io
+    from types import SimpleNamespace
+    manager = PlayerSync(local=True)
+    writes = []
+    manager.sock = SimpleNamespace(sendall=writes.append)
+    manager.reader = io.BytesIO(b'{"event":"pause"}\n{"request_id":2,"data":17}\n{"request_id":1,"data":false}\n')
+    pause, drops = manager.exchange([['get_property', 'pause'], ['get_property', 'frame-drop-count']])
+    assert len(writes) == 1 and len(writes[0].splitlines()) == 2
+    assert pause['data'] is False and drops['data'] == 17

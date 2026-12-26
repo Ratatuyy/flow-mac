@@ -45,6 +45,9 @@ def activate_player(pid):
 class PlayerSync:
     def __init__(self, *, local=False):
         # A Finder selection stays entirely inside the desktop process.
+        self.local = local
+        self.saved_position = None
+        self.on_sample = None
         self.socket_key = 'watch_local_socket' if local else 'watch_player_socket'
         self.lock = threading.RLock()
         self.sock = None
@@ -62,18 +65,31 @@ class PlayerSync:
         saved = Database().setting(self.socket_key, 'iina-' + secrets.token_hex(8) + '.sock' if local else 'iina.sock')
         self.socket_path = HOME / (saved if isinstance(saved, str) and re.fullmatch(r'iina(?:-[a-f0-9]{16})?\.sock', saved) else 'iina.sock')
 
-    def request(self, command):
-        self.serial += 1
-        self.sock.sendall((json.dumps({'command': command, 'request_id': self.serial}) + '\n').encode())
-        while True:
+    def exchange(self, commands):
+        """The caller holds self.lock. Send one packet and match replies by ID."""
+        pending = {}
+        lines = []
+        for index, command in enumerate(commands):
+            self.serial += 1
+            pending[self.serial] = index
+            lines.append(json.dumps({'command': command, 'request_id': self.serial}) + '\n')
+        self.sock.sendall(''.join(lines).encode())
+        replies = [None] * len(lines)
+        while pending:
             line = self.reader.readline(1024 * 1024)
             if not line:
                 raise OSError('Player closed')
             value = json.loads(line)
-            if value.get('request_id') == self.serial:
-                if value.get('error') != 'success':
-                    raise FlowError('IINA: ' + str(value.get('error')))
-                return value.get('data')
+            index = pending.pop(value.get('request_id'), None)
+            if index is not None:
+                replies[index] = value
+        return replies
+
+    def request(self, command):
+        value, = self.exchange([command])
+        if value.get('error') != 'success':
+            raise FlowError('IINA: ' + str(value.get('error')))
+        return value.get('data')
 
     def disconnect(self):
         reader, sock = self.reader, self.sock
@@ -85,6 +101,13 @@ class PlayerSync:
                 pass
         if sock:
             sock.close()
+            self.inactive()
+
+    def inactive(self):
+        if self.current:
+            with self.metrics_lock:
+                self.metrics_key = self.current[:2]
+                self.metrics = {'sampled': time.monotonic(), 'state': 'inactive'}
 
     def connect(self):
         self.disconnect()
@@ -104,10 +127,7 @@ class PlayerSync:
         root, rel, expected = self.current
         try:
             if self.request(['get_property', 'path']) != expected:
-                with self.metrics_lock:
-                    if self.metrics_target == (root, rel):
-                        self.metrics_key = (root, rel)
-                        self.metrics = {'sampled': time.monotonic(), 'state': 'inactive'}
+                self.inactive()
                 return  # Never attribute unrelated files opened in IINA to this movie.
             pos = self.request(['get_property', 'time-pos'])
         except FlowError:
@@ -117,12 +137,13 @@ class PlayerSync:
             duration = self.request(['get_property', 'duration'])
         except FlowError:
             duration = None
-        if isinstance(pos, (float, int)) and math.isfinite(pos) and pos >= 0:
+        # Keep resume precision, but never rewrite the entire map each second
+        # on pause. Duration is already available from the current player.
+        if (isinstance(pos, (float, int)) and math.isfinite(pos) and pos >= 0
+                and self.saved_position != (root, rel, pos)):
             from .watch import watch_positions
             watch_positions(root, rel, pos)
-            if duration and math.isfinite(duration):
-                from .db import Database
-                Database().set_setting('watch-duration:' + root + '/' + rel, duration)
+            self.saved_position = root, rel, pos
         self.sample_metrics(root, rel, pos, duration)
 
     def playback_snapshot(self, root, rel):
@@ -144,13 +165,15 @@ class PlayerSync:
             if self.metrics_target != key or now > self.metrics_until:
                 return
             previous = dict(self.metrics) if self.metrics_key == key else {}
-        # Optional local properties are queried only while the monitor is visible.
+        # Read optional properties only while the UI subscribes.
         # Missing properties do not disconnect the player or affect playback.
-        def get(name):
-            try:
-                return self.request(['get_property', name])
-            except FlowError:
-                return None
+        names = ['demuxer-cache-state', 'video-params', 'pause', 'paused-for-cache',
+                 'frame-drop-count', 'decoder-frame-drop-count']
+        if number(position) is None:
+            names.append('idle-active')
+        replies = self.exchange([['get_property', name] for name in names])
+        get = {name: reply.get('data') for name, reply in zip(names, replies, strict=True)
+               if reply.get('error') == 'success'}.get
         cache = get('demuxer-cache-state')
         cache = cache if isinstance(cache, dict) else {}
         video = get('video-params')
@@ -176,7 +199,10 @@ class PlayerSync:
                 if start is not None and end is not None and start <= current_position + .1 and end >= duration - 1:
                     remaining_cached = True
                     break
-        value = {'sampled': now, 'state': 'inactive' if inactive else 'playing' if number(position) is not None else 'loading',
+        # Optional mpv counters. A cache stall and a missed frame are
+        # different problems. Do not estimate either from the transfer speed.
+        value = {'sampled': now, 'dropped': number(get('frame-drop-count')),
+                 'decoder_dropped': number(get('decoder-frame-drop-count')), 'state': 'inactive' if inactive else 'playing' if number(position) is not None else 'loading',
                  'position': number(position), 'duration': number(duration), 'reserve': reserve,
                  'reserve_peak': peak, 'buffer_bytes': number(cache.get('fw-bytes')),
                  'input_speed': number(cache.get('raw-input-rate')), 'idle': cache.get('idle'),
@@ -190,17 +216,24 @@ class PlayerSync:
     def poll(self):
         while not self.closed.wait(1):
             with self.lock:
+                if not self.sock:
+                    continue
                 try:
-                    if self.sock:
-                        self.sample()
+                    self.sample()
                 except (OSError, ValueError, FlowError):
                     self.disconnect()
+            if self.on_sample is not None:
+                self.on_sample()
 
     def open(self, root, rel, url, position, *, seek=False):
         cli = iina_cli()
         if not cli:
             raise FlowError(_t('Установите IINA для просмотра с общей позицией.'))
-        options = {**PLAYBACK_OPTIONS, 'force-media-title': PurePosixPath(rel).name}
+        # IINA normally reads local files directly. Do not force the cloud
+        # read-ahead, disk pressure and initial buffering policy on a Mac file.
+        options = {'resume-playback': 'no', 'force-media-title': PurePosixPath(rel).name}
+        if not self.local:
+            options.update(PLAYBACK_OPTIONS)
         with self.lock:
             if not self.sock:
                 try:
@@ -274,6 +307,9 @@ class PlayerSync:
                 if old_socket != self.socket_path:
                     old_socket.unlink(missing_ok=True)
             self.current = (root, rel, url)
+            self.saved_position = None
+            with self.metrics_lock:
+                self.metrics_key, self.metrics = None, {}
             if self.thread is None:
                 self.thread = threading.Thread(target=self.poll, daemon=True)
                 self.thread.start()

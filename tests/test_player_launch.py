@@ -89,3 +89,21 @@ def test_focus_helper_is_bounded_and_does_not_load_cocoa_in_server(monkeypatch):
         raise subprocess.TimeoutExpired('focus', 5)
     monkeypatch.setattr(p.subprocess, 'run', timeout)
     assert not p.activate_player(12345)
+
+
+def test_local_movie_uses_direct_iina_defaults(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, 'HOME', tmp_path)
+    monkeypatch.setattr(p, 'iina_cli', lambda: Path('test-iina'))
+    movie = str(tmp_path / 'Own.mp4')
+    calls = []
+    monkeypatch.setattr(p.subprocess, 'run', lambda args, **kw: calls.append(args) or subprocess.CompletedProcess([], 0))
+    manager = p.PlayerSync(local=True)
+    manager.thread = object()
+    manager.focus = lambda: None
+    manager.connect = lambda: None
+    manager.request = lambda cmd: movie
+    manager.open(str(tmp_path), 'Own.mp4', movie, 7)
+    assert calls[0][-1] == movie
+    assert '--mpv-start=7' in calls[0]
+    assert '--mpv-resume-playback=no' in calls[0]
+    assert not any(arg.startswith(('--mpv-cache', '--mpv-network-', '--mpv-demuxer-')) for arg in calls[0])

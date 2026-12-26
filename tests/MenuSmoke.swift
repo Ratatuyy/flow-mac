@@ -41,6 +41,10 @@ import SwiftUI
     list.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 600))
     list.contentView.scroll(to: .zero)
     target.view = list
+    let handle = MenuScrollHandle(list)
+    precondition(MenuScrollHandle.length(300, document: 302) == 76)
+    precondition(MenuScrollHandle.length(300, document: 300) == 0)
+    precondition(handle.alphaValue == 0)
     var routes = [Int]()
     let view = NSHostingView(rootView: FlowSegments(labels: ["A", "B", "C", "D"], selected: 0,
                                                    target: target, liftsOnDrag: false) { routes.append($0) })
@@ -56,6 +60,8 @@ import SwiftUI
     let surface = panel.contentView!.hitTest(point(33))!
     surface.scrollWheel(with: NSEvent(cgEvent: wheel)!)
     precondition(list.contentView.bounds.origin.y == 52, "Scroll lost at selector")
+    handle.scrolled()
+    precondition(handle.alphaValue == 1 && handle.frame.height <= 76)
     func mouse(_ type: NSEvent.EventType, _ x: CGFloat) {
         panel.sendEvent(NSEvent.mouseEvent(with: type, location: point(x), modifierFlags: [],
                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
@@ -73,10 +79,9 @@ import SwiftUI
 @MainActor private func verifyTimeline(_ panel: NSPanel) async {
     var clicks: [Double] = []
     let view = MovieTimeline(duration: 600, progress: 0.3, tint: .green, ink: .white,
-                             browserAvailable: true, preferWeb: true, english: true) { web, at in
-        precondition(web)
-        clicks.append(at)
-    }
+                             english: true, selection: Binding(get: { clicks.last }, set: { value in
+        if let value, value != clicks.last { clicks.append(value) }
+    }))
     let host = NSHostingView(rootView: view.frame(width: 300, height: 40))
     host.frame = NSRect(x: 8, y: 35, width: 300, height: 40)
     panel.contentView!.addSubview(host)
@@ -608,6 +613,33 @@ import SwiftUI
         toggleFacts()
         try? await Task.sleep(nanoseconds: 600_000_000)
         precondition(panel.frame.height == movieHeight && panel.frame.maxY == top)
+        mouse(.leftMouseDown, 251, movieHeight - 33)
+        mouse(.leftMouseUp, 251, movieHeight - 33)
+        try? await Task.sleep(nanoseconds: 440_000_000)
+        precondition(model.settings && model.editingViewing)
+        let transfer = model.prefs.hidden
+        mouse(.leftMouseDown, 53, 140)
+        mouse(.leftMouseUp, 53, 140)
+        try? await Task.sleep(nanoseconds: 230_000_000)
+        precondition(model.prefs.hidden == transfer && model.prefs.viewing.active == ["readRate", "position"])
+        let saved = try! JSONDecoder().decode(Preferences.self, from: Data(contentsOf: model.file))
+        precondition(saved.viewing.active == ["readRate", "position"])
+        let old = #"{"indicators":["percent","speed","time","direction"],"sections":["progress","chart","details","upcoming","controls"],"hidden":["speed","time","direction"]}"#
+        let legacy = try! JSONDecoder().decode(Preferences.self, from: Data(old.utf8))
+        precondition(legacy.valid && legacy.viewing.active == ["readRate"])
+        model.settings = false
+        model.prefs.playback = nil
+        let event = #"{"playing":{"id":"a","title":"Test","paused":false,"values":{"readRate":"0 MB/s"}}}"#
+        for paused in [false, true, false] {
+            let value = event.replacingOccurrences(of: "false", with: String(paused))
+            guard case .playback(let playing) = try! JSONDecoder().decode(WorkspaceEvent.self, from: Data(value.utf8)) else {
+                preconditionFailure("Lost playback event")
+            }
+            model.hub.playing = playing
+            precondition(app.displayedTitle == (paused ? "Ⅱ" : "0 MB/s"))
+            try? await Task.sleep(nanoseconds: 285_000_000)
+        }
+        model.hub.playing = nil
         model.hub.route = "queue"
         model.hub.page = closedQueue!
         try? await Task.sleep(nanoseconds: 520_000_000)

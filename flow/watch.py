@@ -82,8 +82,14 @@ def watch_positions(root, path=None, position=None):
     """Positions belong to a library root; atomic writes avoid losing other tabs' updates."""
     db = Database()
     with db.connect() as c:
+        read = "SELECT value FROM settings WHERE key='watch_positions_v2'"
+        if path is None:
+            row = c.execute(read).fetchone()
+            if row:
+                return json.loads(row[0]).get(root, {})
+        # Serialize legacy migration and updates, not routine reads.
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT value FROM settings WHERE key='watch_positions_v2'").fetchone()
+        row = c.execute(read).fetchone()
         if row:
             libraries = json.loads(row[0])
         else:

@@ -78,6 +78,15 @@ def presentation(data, entry):
             'right': right, 'detail': detail, 'note': note, 'local': local, 'speed': displayed}
 
 
+def add_local_sample(samples, player):
+    if player.get('fresh') and number(player.get('input_speed')) is not None:
+        at = player.get('sampled', time.monotonic())
+        if samples and at - samples[-1][0] > 5:
+            samples.clear()
+        if not samples or at > samples[-1][0]:
+            samples.append((at, player['input_speed']))
+
+
 class PlaybackGraph(Static):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -87,12 +96,7 @@ class PlaybackGraph(Static):
     def show(self, data, local=False):
         if local:
             player = data.get('player', {})
-            if player.get('fresh') and number(player.get('input_speed')) is not None:
-                at = player.get('sampled', time.monotonic())
-                if self.local and at - self.local[-1][0] > 5:
-                    self.local.clear()
-                if not self.local or at > self.local[-1][0]:
-                    self.local.append((at, player['input_speed']))
+            add_local_sample(self.local, player)
             self.points = list(self.local)
         else:
             self.points = data.get('transfer', {}).get('samples', [])

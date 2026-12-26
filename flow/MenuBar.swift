@@ -83,7 +83,34 @@ struct Snapshot: Decodable {
     var theme: MenuTheme? = nil
 }
 
+struct PlaybackLayout: Codable {
+    var indicators = ["readRate", "position", "remaining", "watched", "reserve"]
+    var sections = ["playhead", "readGraph", "measurements", "extra"]
+    var hidden: Set<String> = ["position", "remaining", "watched", "reserve"]
+
+    var valid: Bool {
+        let standard = Self()
+        return indicators.sorted() == standard.indicators.sorted()
+            && sections.sorted() == standard.sections.sorted()
+            && indicators.contains { !hidden.contains($0) }
+    }
+
+    var active: [String] { indicators.filter { !hidden.contains($0) } }
+    func title(_ values: [String: String]) -> String {
+        let text = active.compactMap { values[$0] }.joined(separator: "  ")
+        return text.isEmpty ? "▶" : text
+    }
+}
+
 struct Preferences: Codable {
+    var playback: PlaybackLayout?
+    var viewing: PlaybackLayout {
+        get {
+            if let playback, playback.valid { return playback }
+            return PlaybackLayout()
+        }
+        set { playback = newValue }
+    }
     static let indicators = ["percent", "speed", "time", "direction"]
     static let sections = ["progress", "chart", "details", "upcoming", "controls"]
     var indicators = Self.indicators
@@ -102,7 +129,28 @@ struct Preferences: Codable {
     let requestFit = PassthroughSubject<Void, Never>()
     @Published var data = Snapshot()
     @Published var prefs = Preferences()
-    @Published var settings = false
+    @Published var settings = false {
+        didSet { if !settings && editingViewing { editingViewing = false } }
+    }
+    @Published var editingViewing = false
+    var layout: PlaybackLayout {
+        get {
+            editingViewing ? prefs.viewing : PlaybackLayout(indicators: prefs.indicators, sections: prefs.sections,
+                                                            hidden: prefs.hidden)
+        }
+        set {
+            if editingViewing { prefs.viewing = newValue }
+            else {
+                prefs = Preferences(playback: prefs.playback, indicators: newValue.indicators,
+                                    sections: newValue.sections, hidden: newValue.hidden)
+            }
+        }
+    }
+    var example: String {
+        if !editingViewing { return title(for: nil) }
+        return prefs.viewing.title(["readRate": indicator("speed", nil), "position": "24:32",
+                                    "remaining": "56:13", "watched": "30%", "reserve": "3:12"])
+    }
     @Published var selected: String?
     @Published var chartAge: Double?
     @Published var failure = false
@@ -155,6 +203,15 @@ struct Preferences: Codable {
     }
     func label(_ key: String) -> String {
         switch key {
+        case "readRate": return tr("Скорость чтения", "Read speed")
+        case "position": return tr("Время просмотра", "Position")
+        case "remaining": return tr("До конца", "Time left")
+        case "watched": return tr("Просмотрено, %", "Watched, %")
+        case "reserve": return tr("Запас видео", "Buffered time")
+        case "playhead": return tr("Время и шкала", "Time and timeline")
+        case "readGraph": return tr("График чтения", "Read speed graph")
+        case "measurements": return tr("Скорость, запас и качество", "Speed, buffer and resolution")
+        case "extra": return tr("Подробные сведения", "Playback details")
         case "percent": return tr("Процент", "Percent")
         case "speed": return tr("Скорость", "Speed")
         case "time": return tr("Осталось", "Time left")
@@ -798,19 +855,20 @@ private struct Editor: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(model.tr("Строка меню", "Menu bar")).font(.system(size: 12, weight: .medium))
             HStack {
-                Text(model.tr("При загрузке", "During transfer")).foregroundStyle(.secondary)
+                Text(model.editingViewing ? model.tr("При просмотре", "While watching") : model.tr("При загрузке", "During transfer")).foregroundStyle(.secondary)
                 Spacer()
-                Text(model.title(for: nil)).monospacedDigit().fontWeight(.medium)
+                Text(model.example).monospacedDigit().fontWeight(.medium)
             }.font(.callout).lineLimit(1).minimumScaleFactor(0.75)
-            rows($model.prefs.indicators, top: true)
+            rows($model.layout.indicators, top: true)
             Text(model.tr("В окне Flow", "In the popover")).font(.system(size: 12, weight: .medium))
-            rows($model.prefs.sections, top: false)
+            rows($model.layout.sections, top: false)
             Text(model.tr("Перетащите строки или используйте стрелки.", "Drag rows or use the arrows."))
                 .foregroundStyle(.secondary).font(.caption)
             if model.failure { Text(model.tr("Не удалось сохранить", "Could not save")).foregroundStyle(.red) }
             HStack(spacing: 15) {
                 Button(model.tr("Сбросить", "Reset")) {
-                    model.prefs = Preferences()
+                    if model.editingViewing { model.prefs.viewing = PlaybackLayout() }
+                    else { model.prefs = Preferences(playback: model.prefs.playback) }
                     model.persist()
                 }
                 Button(model.tr("Закрыть Flow", "Quit Flow")) { model.send("quit") }
@@ -833,11 +891,11 @@ private struct Editor: View {
                 let raised = active?.from == index
                 let position = active?.position(index) ?? CGSize(width: 0, height: CGFloat(index) * RowMove.height)
                 HStack(spacing: 6) {
-                    let visible = !model.prefs.hidden.contains(key)
-                    let required = top && visible && keys.filter { !model.prefs.hidden.contains($0) }.count == 1
-                    let check = Binding(get: { !model.prefs.hidden.contains(key) }, set: { on in
+                    let visible = !model.layout.hidden.contains(key)
+                    let required = top && visible && keys.filter { !model.layout.hidden.contains($0) }.count == 1
+                    let check = Binding(get: { !model.layout.hidden.contains(key) }, set: { on in
                         guard !required else { return }
-                        if on { model.prefs.hidden.remove(key) } else { model.prefs.hidden.insert(key) }
+                        if on { model.layout.hidden.remove(key) } else { model.layout.hidden.insert(key) }
                         model.persist()
                     })
                     HStack(spacing: 6) {
@@ -960,6 +1018,7 @@ struct SettingsHeader: View {
 
     private var settingsSections: [(String, String)] {
         [("menu", model.tr("Меню и окно Flow", "Menu bar and window")),
+         ("viewing", model.tr("Просмотр", "Playback")),
          ("look", model.tr("Оформление", "Appearance")), ("downloads", model.tr("Загрузки", "Downloads")),
          ("video", model.tr("Видео и звук", "Video and audio")), ("folders", model.tr("Папки и имена", "Folders and names")),
          ("space", model.tr("Место на диске", "Storage")), ("system", model.tr("Фоновая работа", "Background")),
@@ -967,7 +1026,7 @@ struct SettingsHeader: View {
     }
 
     private var selection: String {
-        if model.settings { return "menu" }
+        if model.settings { return model.editingViewing ? "viewing" : "menu" }
         return hub.openingSection ?? hub.page?.field("prefs-picker")?.facts?["section"] ?? "look"
     }
 
@@ -982,8 +1041,9 @@ struct SettingsHeader: View {
                     if section.0 == "downloads" || section.0 == "updates" { Divider() }
                     Button {
                         guard selection != section.0 else { return }
-                        if section.0 == "menu" {
-                            hub.goBack()
+                        if section.0 == "menu" || section.0 == "viewing" {
+                            if !model.settings { hub.goBack() }
+                            model.editingViewing = section.0 == "viewing"
                             model.settings = true
                         } else {
                             hub.show("settings", section: section.0)
@@ -1073,7 +1133,7 @@ private struct Dashboard: View {
                 HStack(spacing: 8) {
                     FlowBrand()
                     Spacer()
-                    if let job = model.current {
+                    if let job = model.current, hub.playing == nil {
                         Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
                     }
                     HeaderActions(model: model, hub: hub, tint: tint)
@@ -1081,7 +1141,7 @@ private struct Dashboard: View {
             }
             ZStack(alignment: .topLeading) {
                 if model.settings {
-                    Editor(tint: tint, model: model).transition(pageTransition)
+                    Editor(tint: tint, model: model).id(model.editingViewing).transition(pageTransition)
                 } else {
                     monitor.transition(pageTransition)
                 }
@@ -1564,6 +1624,7 @@ private struct Dashboard: View {
             model.$settings.removeDuplicates().handleEvents(receiveOutput: { [weak self] _ in
                 self?.panel.freezeHeight()
             }).map { _ in () }.eraseToAnyPublisher(),
+            model.$editingViewing.map { _ in () }.eraseToAnyPublisher(),
             model.$selected.map { _ in () }.eraseToAnyPublisher(),
             model.requestFit.eraseToAnyPublisher(),
             model.$prefs.map { _ in () }.eraseToAnyPublisher(),
@@ -1707,8 +1768,17 @@ private struct Dashboard: View {
                         x += space
                     }
                 } else {
-                    if blend < 1 { old.draw(at: point) }
-                    next.draw(at: point)
+                    func draw(_ value: NSAttributedString, opacity: CGFloat) {
+                        guard value.string == "Ⅱ" else { value.draw(at: point); return }
+                        NSColor.black.withAlphaComponent(opacity).setFill()
+                        let x = point.x + (value.size().width - 9) / 2
+                        for edge in [x, x + 6] {
+                            NSBezierPath(roundedRect: NSRect(x: edge, y: 4.5, width: 3, height: 11),
+                                         xRadius: 1, yRadius: 1).fill()
+                        }
+                    }
+                    if blend < 1 { draw(old, opacity: 1-blend) }
+                    draw(next, opacity: blend)
                 }
             }
             return true
@@ -1726,21 +1796,34 @@ private struct Dashboard: View {
         guard let button = status.button else { return }
         let first = model.data.items.first
         let activity = model.data.packages
-        let title = activity?.percentage ?? first.map { model.title(for: $0) } ?? ""
-        let tip = activity.map { "Flow · \($0.name) · \($0.done)/\($0.total)" } ?? first.map { "Flow · " + $0.stage + " · " + model.indicator("percent", $0) } ?? "Flow"
+        let movie = activity == nil ? model.hub.playing : nil
+        let layout = model.prefs.viewing
+        let title = activity?.percentage ?? movie.map { $0.paused ? "Ⅱ" : layout.title($0.values) }
+            ?? first.map { model.title(for: $0) } ?? ""
+        let tip: String
+        if let movie {
+            tip = "Flow · " + (movie.paused ? model.tr("Пауза", "Paused") : model.tr("Просмотр", "Playing"))
+        } else if let activity {
+            tip = "Flow · \(activity.name) · \(activity.done)/\(activity.total)"
+        } else if let first {
+            tip = "Flow · " + first.stage + " · " + model.indicator("percent", first)
+        } else { tip = "Flow" }
         if button.toolTip != tip {
             button.toolTip = tip
             button.setAccessibilityLabel(tip)
         }
-        let active = model.prefs.indicators.filter { !model.prefs.hidden.contains($0) }
+        let active = movie.map { playing in
+            playing.paused ? ["pause"] : layout.active.filter { playing.values[$0] != nil }
+        } ?? model.prefs.indicators.filter { !model.prefs.hidden.contains($0) }
         guard displayedTitle != title || visibleIndicators != active else { return }
         let last = displayedTitle
         let morph = active != visibleIndicators && last?.isEmpty == false && !title.isEmpty
         let previousRate = displayedRate
-        displayedRate = active.contains("speed") ? first?.rate : nil
+        displayedRate = active.contains("readRate") ? movie?.values["readRate"]
+            : active.contains("speed") ? first?.rate : nil
         let roll = !morph && previousRate != displayedRate &&
             previousRate?.contains(where: \.isNumber) == true && displayedRate?.contains(where: \.isNumber) == true
-        let prior = roll ? active.map { $0 == "speed" ? (previousRate ?? "") : model.indicator($0, first) }
+        let prior = roll && movie == nil ? active.map { $0 == "speed" ? (previousRate ?? "") : model.indicator($0, first) }
             .joined(separator: "  ") : last
         visibleIndicators = active
         displayedTitle = title

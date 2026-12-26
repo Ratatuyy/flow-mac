@@ -1,5 +1,9 @@
 """Compact cloud folder browser inside the terminal app."""
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
+import secrets
+import time
 import subprocess
 from urllib.parse import urlencode
 import webbrowser
@@ -16,18 +20,47 @@ from .safety import FlowError, join
 from .storage import entry_order
 from .watch_catalog import file_label
 from .watch_library import FolderCache, download_root, local_entries, local_info, local_item, media_kind
-from .playback_view import PlaybackGraph, presentation
+from .playback_view import PlaybackGraph, add_local_sample, presentation
 from .i18n import translate as _t
+
+
+@dataclass
+class Viewing:
+    """One native viewing session. Its identity never follows folder navigation."""
+    root: str
+    entry: dict
+    local: bool
+    web: bool
+    key: str = field(default_factory=lambda: secrets.token_hex(8))
+    data: dict | None = None
+    samples: deque = field(default_factory=lambda: deque(maxlen=120))
+    started: float = field(default_factory=time.monotonic)
+    seen: float = 0
+    reading: bool = False
+
+    def update(self, data):
+        now = time.monotonic()
+        player = (data or {}).get('player', {})
+        if player.get('ended') or player.get('state') == 'inactive':
+            return not self.seen and now - self.started < 4
+        if not player.get('fresh'):
+            return now - self.seen < 4 if self.seen else now - self.started < 30
+        self.data, self.seen = data, now
+        if data.get('transfer', {}).get('source') == 'local':
+            add_local_sample(self.samples, player)
+        return True
 
 
 class WatchActions(ModalScreen):
     BINDINGS = [('escape', 'dismiss', _t('Закрыть'))]
 
-    def __init__(self, browser, entry, *, monitoring=False):
+    def __init__(self, browser, entry, *, monitoring=False, session=None):
         super().__init__()
         self.browser, self.entry = browser, entry
-        self.monitoring = monitoring
-        self.web = False
+        self.session = session
+        self.other_root = session is not None and browser.root != session.root
+        self.monitoring = monitoring or session is not None
+        self.web = bool(session and session.web)
         self.playback = None
         self.player_generation = 0
         self.playable = media_kind(entry) in ('video', 'audio')
@@ -38,7 +71,7 @@ class WatchActions(ModalScreen):
             with VerticalScroll(id='watch-actions-body'):
                 yield Static(Text(self.entry['Name'], style='bold'), id='watch-item')
                 yield Static(Text(file_label(self.entry, self.entry.get('Info'),
-                                        self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
+                                        0 if self.other_root else self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
                 if self.playable:
                     yield Static(_t('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.'), id='watch-resume-hint', classes='muted')
                     with Horizontal(classes='buttons'):
@@ -65,10 +98,13 @@ class WatchActions(ModalScreen):
             yield Button(_t('Закрыть'), id='watch-dismiss')
 
     def on_mount(self):
+        if self.other_root:
+            for widget in self.query('.buttons'):
+                widget.display = False
         self.show_monitor(self.monitoring)
-        if self.browser.local and self.playable and not self.entry.get('Info'):
+        if self.session is None and self.browser.local and self.playable and not self.entry.get('Info'):
             self.call_after_refresh(self.read_local_info, self.browser.generation)
-        if self.playable:
+        if self.playable and not getattr(self.app, 'companion', False):
             self.set_interval(1, self.refresh_playback)
 
     @work(thread=True)
@@ -86,12 +122,20 @@ class WatchActions(ModalScreen):
         self.query_one('#dialog').set_class(active, 'monitoring')
         self.query_one('#watch-playback').display = active
         if active:
+            if self.session and self.session.data:
+                self.show_playback(self.session.data)
             self.refresh_playback()
             if not was_active and self.app.size.height < 35:
                 self.call_after_refresh(self.query_one('#watch-playback').scroll_visible, animate=False, top=True)
 
-    @work(thread=True, group='playback-statistics', exclusive=True)
     def refresh_playback(self):
+        if self.session:
+            self.browser.sample_viewing()
+        else:
+            self.refresh_terminal()
+
+    @work(thread=True, group='playback-statistics', exclusive=True)
+    def refresh_terminal(self):
         if (not self.monitoring or not self.is_mounted or self.app.screen is not self
                 or not getattr(self.app, "visible_panel", True)):
             return
@@ -110,12 +154,23 @@ class WatchActions(ModalScreen):
             self.app.call_from_thread(self.show_playback, data, serial)
 
     def show_playback(self, data, serial=None):
-        if not self.is_mounted or (serial is not None and serial != self.player_generation):
+        # on_mount restores a live session before is_mounted flips. Only
+        # asynchronous terminal callbacks need the late-result guard.
+        if serial is not None and (not self.is_mounted or serial != self.player_generation):
             return
         self.playback = data
         if not data:
             self.query_one('#playback-status', Static).update(
                 _t('Статистика пока недоступна. Само воспроизведение работает независимо от этого окна.'))
+            return
+        if getattr(self.app, 'companion', False):
+            # The native panel draws its own graph and text. Avoid rendering
+            # a second, invisible terminal graph every time a sample arrives.
+            graph = self.query_one(PlaybackGraph)
+            if data.get('transfer', {}).get('source') == 'local' and self.session:
+                graph.points = list(self.session.samples)
+            else:
+                graph.points = data.get('transfer', {}).get('samples', [])
             return
         view = presentation(data, self.entry)
         for key, widget in (('state', 'status'), ('heading', 'rate'), ('left', 'left'),
@@ -124,7 +179,7 @@ class WatchActions(ModalScreen):
         self.query_one('#playback-graph', PlaybackGraph).show(data, view['local'])
 
     def launch(self, web, start_at=None, *, restart=False):
-        if self.browser.opening or not self.playable or (web and self.browser.local):
+        if self.other_root or self.browser.opening or not self.playable or (web and self.browser.local):
             return
         if start_at is not None and not self.browser.local and self.browser.legacy_server and not restart:
             # Upgrading the app does not end an existing stream. Ask only on
@@ -136,8 +191,9 @@ class WatchActions(ModalScreen):
         self.player_generation += 1
         self.playback = None
         self.web = web
-        if not self.browser.local:
-            self.browser.default_player = 'web' if web else 'iina'
+        if getattr(self.app, 'companion', False):
+            self.session = self.browser.viewing = Viewing(self.browser.root, self.entry, self.browser.local, web)
+            self.app.viewing_changed(self.browser)
         self.query_one('#playback-graph', PlaybackGraph).local.clear()
         self.show_monitor()
         self.browser.open_video(self.entry['rel'], web=web, monitor=False, start_at=start_at, restart=restart)
@@ -294,9 +350,9 @@ class WatchBrowser(Vertical):
         self.root = None
         self.source_mode = 'drive'
         self.local_player = None
+        self.viewing = None
         self.pending_probe = None
         self.legacy_server = False
-        self.default_player = "iina"
         self.cache = FolderCache()
         self.entries = []
         self.shown = []
@@ -325,6 +381,74 @@ class WatchBrowser(Vertical):
     def on_mount(self):
         self.query_one('#watch-files', DataTable).add_column(_t('Файл'), key='file')
         self.set_interval(2, self.refresh_positions)
+        if getattr(self.app, 'companion', False):
+            self.set_interval(1, self.sample_viewing)
+
+    def local_sample_ready(self):
+        # Posted by the IPC reader after releasing its lock. Do not add a
+        # second timer interval to a pause, resume or close notification.
+        if self.is_mounted:
+            self.call_later(self.update_local)
+
+    def update_local(self):
+        if self.viewing and self.viewing.local:
+            self.sample_viewing()
+
+    def sample_viewing(self):
+        current = self.viewing
+        if current is None or current.reading or self.opening:
+            return
+        if current.local:
+            # playback_snapshot only takes the small metrics lock. All IINA
+            # IPC, media reads and database work stay off the controller loop.
+            player = self.local_player.playback_snapshot(current.root, current.entry['rel']) if self.local_player else {}
+            if current.data and player.get('fresh') and current.data['player'] == player:
+                return
+            self.receive_viewing(current, dict(player=player, transfer=dict(source='local', size=current.entry['Size'])))
+        else:
+            current.reading = True
+            self.read_viewing(current)
+
+    @work(thread=True)
+    def read_viewing(self, session):
+        # Only cached observations from our own player or authenticated
+        # loopback service. Never reopen the file or poll Drive for the pill.
+        rel = session.entry['rel']
+        try:
+            if session.root != config()['watch_root']:
+                data = dict(player=dict(state='inactive'))
+            else:
+                params = {'player': 'browser'} if session.web else {}
+                data = self.request('/api/playback-status', path=rel, **params)
+        except Exception:
+            data = None
+        if self.is_mounted:
+            self.app.call_from_thread(self.receive_viewing, session, data)
+
+    def receive_viewing(self, session, data, *, failed=False):
+        session.reading = False
+        if self.viewing is not session:
+            return
+        screen = self.app.screen
+        here = isinstance(screen, WatchActions) and screen.is_mounted and screen.session is session
+        if failed or not session.update(data):
+            self.viewing = None
+            if here:
+                if screen.other_root:
+                    screen.dismiss()
+                else:
+                    screen.session = None
+                    screen.show_monitor(False)
+        elif here and self.app.visible_panel:
+            screen.show_playback(session.data or data)
+        self.app.viewing_changed(self)
+
+    def return_to_viewing(self, key):
+        session = self.viewing
+        if not session or session.key != key or not session.seen:
+            return False
+        self.app.push_screen(WatchActions(self, session.entry, session=session))
+        return True
 
     @property
     def local(self):
@@ -592,6 +716,9 @@ class WatchBrowser(Vertical):
             return
         if entry['IsDir']:
             self.load_folder(entry['rel'])
+        elif (self.viewing and self.root == self.viewing.root and self.local == self.viewing.local
+              and entry['rel'] == self.viewing.entry['rel'] and self.return_to_viewing(self.viewing.key)):
+            return
         else:
             self.pending_probe = entry['rel']
             self.app.push_screen(WatchActions(self, entry))
@@ -653,6 +780,8 @@ class WatchBrowser(Vertical):
                     raise FlowError(_t('Выберите видео'))
                 if self.local_player is None:
                     self.local_player = PlayerSync(local=True)
+                    if getattr(self.app, 'companion', False):
+                        self.local_player.on_sample = self.local_sample_ready
                 at = start_at if start_at is not None else watch_positions(self.root).get(rel, 0)
                 self.local_player.open(self.root, rel, str(path), 0 if from_start else at, seek=start_at is not None)
                 return
@@ -673,9 +802,12 @@ class WatchBrowser(Vertical):
                 webbrowser.open(url, new=1)
             else:
                 self.request('/api/open-player', body={'path': rel, 'from_start': from_start, **selection})
-            self.app.call_from_thread(self.app.notify,
-                                      _t('Открыто в браузере') if web else _t('Открыто в IINA · позиция сохраняется'))
+            if not getattr(self.app, 'companion', False):
+                self.app.call_from_thread(self.app.notify,
+                                          _t('Открыто в браузере') if web else _t('Открыто в IINA · позиция сохраняется'))
         except Exception as error:
+            if self.viewing:
+                self.app.call_from_thread(self.receive_viewing, self.viewing, None, failed=True)
             self.app.call_from_thread(self.app.notify, str(error), severity='error')
         finally:
             self.app.call_from_thread(self.end_open)
@@ -695,17 +827,23 @@ class WatchBrowser(Vertical):
             return False
         self.opening = True
         self.update_buttons()
-        self.app.notify(_t('Открываем браузер…') if web else _t('Открываем IINA. Перед просмотром подготавливается запас видео.'), timeout=8)
+        if not getattr(self.app, 'companion', False):
+            self.app.notify(_t('Открываем браузер…') if web else _t('Открываем IINA. Перед просмотром подготавливается запас видео.'), timeout=8)
         return True
 
     def end_open(self):
         self.opening = False
+        self.sample_viewing()
         if self.is_mounted:
             self.update_buttons()
 
     def refresh_positions(self):
         if self.loading_folder or not self.loaded or not self.is_mounted or not getattr(self.app, "visible_panel", True):
             return
+        if getattr(self.app, 'companion', False):
+            from textual.widgets import TabbedContent
+            if len(self.app.screen_stack) > 1 or self.app.query_one(TabbedContent).active != 'library':
+                return
         from .watch import watch_positions
         positions = watch_positions(self.root)
         cfg = config()

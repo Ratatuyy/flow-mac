@@ -2952,6 +2952,11 @@ class FlowApp(App):
                 self.query_one("#" + name).value = changes[key]
         if "destination" in changes and not remote(changes["destination"]):
             self.cloud_destination = changes["destination"]
+        if "watch_show_progress" in changes:
+            browser = self.query_one("#watch-browser", WatchBrowser)
+            browser.show_progress = changes["watch_show_progress"]
+            if self.companion:
+                self.viewing_changed(browser)
         if "watch_root" in changes:
             self.query_one("#library-summary", Static).update(Text(destination_label(changes["watch_root"])))
             self.query_one("#watch-browser", WatchBrowser).loaded = False
