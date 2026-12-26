@@ -264,6 +264,7 @@ def item(db, conn, job, now):
     if not progress and not job["bytes_total"]:
         progress = None
     rate, peak, graph = "—", "—", []
+    phase = state
     eta = transfer_eta(job, now) if current else None
     amount = byte_progress(job)
     label = title(job)
@@ -291,11 +292,19 @@ def item(db, conn, job, now):
         graph = points(conn, job["id"], state, now)
         if graph:
             peak = pretty_bytes(max(p["value"] for p in graph)) + _t("/с")
+    elif state == "paused":
+        last = conn.execute("SELECT phase, at FROM transfer_samples WHERE job_id=? "
+                            "ORDER BY at DESC, phase='encoding' DESC LIMIT 1", (job["id"],)).fetchone()
+        if last:
+            phase, end = last
+            graph = points(conn, job["id"], phase, end)
+            if graph:
+                peak = max(graph, key=lambda p: p["value"])["rate"]
     if progress is not None:
         progress = min(1.0, max(0.0, progress))
     return dict(id=job["id"], title=name[:240], stage=stage, state=state, fraction=progress, at=job["progress_at"] or 0,
                 amount=amount, rate=rate, eta=time_text(eta, i18n.LANGUAGE == "en"), graph=graph,
-                peak=peak, action=action_for(job), encoding=encoding.is_encoding(job))
+                peak=peak, action=action_for(job), encoding=encoding.is_encoding(job) or phase == "encoding")
 
 
 def menu_theme(name):

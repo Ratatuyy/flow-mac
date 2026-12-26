@@ -1,5 +1,4 @@
 """Compact cloud folder browser inside the terminal app."""
-from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 import secrets
@@ -20,7 +19,8 @@ from .safety import FlowError, join
 from .storage import entry_order
 from .watch_catalog import file_label
 from .watch_library import FolderCache, download_root, local_entries, local_info, local_item, media_kind
-from .playback_view import PlaybackGraph, add_local_sample, presentation
+from .playback_view import PlaybackGraph, presentation
+from .viewing_trace import ViewingTrace
 from .i18n import translate as _t
 
 
@@ -33,7 +33,7 @@ class Viewing:
     web: bool
     key: str = field(default_factory=lambda: secrets.token_hex(8))
     data: dict | None = None
-    samples: deque = field(default_factory=lambda: deque(maxlen=120))
+    trace: ViewingTrace = field(default_factory=ViewingTrace)
     started: float = field(default_factory=time.monotonic)
     seen: float = 0
     reading: bool = False
@@ -46,8 +46,7 @@ class Viewing:
         if not player.get('fresh'):
             return now - self.seen < 4 if self.seen else now - self.started < 30
         self.data, self.seen = data, now
-        if data.get('transfer', {}).get('source') == 'local':
-            add_local_sample(self.samples, player)
+        self.trace.observe(player, data.get('transfer', {}), now)
         return True
 
 
@@ -167,9 +166,7 @@ class WatchActions(ModalScreen):
             # The native panel draws its own graph and text. Avoid rendering
             # a second, invisible terminal graph every time a sample arrives.
             graph = self.query_one(PlaybackGraph)
-            if data.get('transfer', {}).get('source') == 'local' and self.session:
-                graph.points = list(self.session.samples)
-            else:
+            if not self.session:
                 graph.points = data.get('transfer', {}).get('samples', [])
             return
         view = presentation(data, self.entry)

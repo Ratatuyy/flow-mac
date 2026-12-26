@@ -1,4 +1,4 @@
-# Flow 1.23.0 · User guide
+# Flow 1.24.0 · User guide
 
 ## Get started
 
@@ -75,6 +75,8 @@ The DMG includes the menu helper. Source installations build the helper locally 
 In the menu bar, open **Watch**. Choose **Google Drive**, **Downloads folder** or **Choose folder…** next to Refresh. If the download destination is in the cloud, Downloads opens your Mac’s Downloads folder. Local videos open in IINA. Other local files can be revealed in Finder. Your folder stays private to the desktop app.
 
 Once the duration is known, hover over the timeline to preview a time. Click or drag to choose a time, then click **IINA** or **Browser**. If you skip the timeline, the player resumes from the saved position. Browser autoplay rules may require another click on ▶.
+
+The playback graph starts with the entire session. After a minute it switches to the last minute unless you select a range yourself. The 10-minute and one-hour ranges appear as you watch. Pausing freezes the graph with a Ⅱ marker. Resuming keeps the earlier readings and excludes time spent paused.
 
 Use the back arrow to browse while the video plays. Click the title at the top of the panel or select the same file again to return to the live graph. The menu bar shows read speed during playback and a pause symbol when the player is paused. Open **Settings → Playback** to choose or rearrange indicators and sections.
 

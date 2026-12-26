@@ -45,6 +45,22 @@ def test_measurements_are_recent_phase_specific_and_private():
     assert stale["rate"] == stale["eta"] == "—"
 
 
+def test_explicit_pause_freezes_both_charts_but_zero_speed_does_not():
+    from flow.menu_ui import queue_chart
+
+    db = Database()
+    jid = add(db, "downloading")
+    now = time.time()
+    db.update(jid, speed=3000, bytes_total=120000, progress_at=now - 5)
+    db.update(jid, speed=0, progress_at=now - 1)
+    assert not queue_chart(jid, None)["paused"]
+    db.update(jid, state="paused")
+    assert queue_chart(jid, None)["paused"]
+    job = menubar.snapshot(db, now + 1000)["items"][0]
+    assert job["state"] == "paused" and [s["value"] for s in job["graph"]] == [3000, 0]
+    assert job["graph"][-1]["age"] == 0
+
+
 def test_companion_rechecks_pause_and_resume_inside_transaction(monkeypatch):
     db = Database()
     jid = add(db, "downloading")

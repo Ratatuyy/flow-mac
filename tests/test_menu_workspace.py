@@ -1341,12 +1341,19 @@ async def test_watch_play_button_uses_selected_second_without_overwriting_resume
             assert status["buffered"] == .4 and status["progress"] == .15
             assert status["facts"]["stalls"] == "2" and status["facts"]["received"].startswith("500")
             assert len(status["samples"]) == 2
+            assert status["automatic"] and status["period"] == 0
+            assert find(app.view(), "playback-status")["samples"] == status["samples"]
+            for bad in (True, 600, 3600, -1, "0"):
+                assert not app.apply(request(app.view(), "playback-status", "playback-plot", bad))
+            view = await act(app, pilot, "playback-status", "playback-plot", 60)
+            assert find(view, "playback-status")["period"] == 60
             await act(app, pilot, "watch-dismiss")
             # A second visit returns to the existing session. Once the player
             # has actually closed, the normal time chooser is available again.
             count = len(launches)
             view = await act(app, pilot, "watch-files", "choose", 0)
             assert find(view, "playback-status")["progress"] == .15
+            assert find(view, "playback-status")["period"] == 60
             assert len(launches) == count
             browser = app.query_one(WatchBrowser)
             browser.receive_viewing(browser.viewing, dict(player=dict(state="inactive")))
@@ -1436,6 +1443,7 @@ async def test_return_to_local_viewing_from_another_root_or_tab_and_pause_when_h
         view = app.view()
         assert find(view, "playback-status")["facts"]["dropped"] == "4"
         assert find(view, "playback-status")["facts"]["status"] == "Пауза"
+        assert find(view, "playback-status")["paused"]
         assert not {f["key"] for f in view["fields"]} & {"play-web", "download-video", "show-in-finder"}
         assert not app.apply(dict(op="return-viewing", value=session.key))
         await act(app, pilot, "watch-dismiss")

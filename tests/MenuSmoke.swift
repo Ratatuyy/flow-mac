@@ -60,7 +60,6 @@ import SwiftUI
     let surface = panel.contentView!.hitTest(point(33))!
     surface.scrollWheel(with: NSEvent(cgEvent: wheel)!)
     precondition(list.contentView.bounds.origin.y == 52, "Scroll lost at selector")
-    handle.scrolled()
     precondition(handle.alphaValue == 1 && handle.frame.height <= 76)
     func mouse(_ type: NSEvent.EventType, _ x: CGFloat) {
         panel.sendEvent(NSEvent.mouseEvent(with: type, location: point(x), modifierFlags: [],
@@ -183,6 +182,9 @@ import SwiftUI
     let moved = [GraphPoint(age: 5, value: 6, at: 16), GraphPoint(age: 4, value: 4, at: 17),
                  GraphPoint(age: 3, value: 12, at: 18)]
     let curve = GraphFrame(line: old, top: 8)
+    let stopped = curve.stopped()
+    precondition(stopped.line.count == old.count + 2 && stopped.line.last?.value == 0)
+    precondition(stopped.line.last?.at == old.last?.at && stopped.line.last!.age > 0)
     let short = GraphFrame(line: [.init(age: 60, value: 4, at: 1), .init(age: 0, value: 8, at: 2)], top: 8)
     let longer = GraphFrame(line: [short.line[0], .init(age: 30, value: 8, at: 2),
                                    .init(age: 0, value: 3, at: 3)], top: 8)
@@ -271,7 +273,7 @@ import SwiftUI
     Task { @MainActor in
         try? await Task.sleep(nanoseconds: 600_000_000)
         print("Menu", app.status.isVisible, app.status.button?.window?.frame ?? .zero)
-        app.show(settings: false)
+        _ = app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
         // Feedback belongs to the status button. A second capsule baked
         // into the image used to flash on release even at a constant width.
         for _ in 0..<24 {
@@ -287,6 +289,12 @@ import SwiftUI
         let buttonWindow = button.window!
         let top = app.panel.frame.maxY
         let left = app.panel.frame.minX
+        if let (screen, rect) = MenuPanel.statusAnchor(button) {
+            let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+            let width = app.panel.frame.width
+            let expected = min(max(visible.minX, (rect.midX - width / 2).rounded()), visible.maxX - width)
+            precondition(abs(left - expected) <= 1 && top < rect.minY, "Launcher missed status button")
+        }
         let curve = app.panel.contentView!.layer?.cornerRadius
         precondition(curve == 26 && button.image != nil && app.displayedTitle == "74,0%")
         precondition(button.image === idleImage)
@@ -389,7 +397,8 @@ import SwiftUI
                                 folder: false, position: "3:17", kind: "video", fraction: 0.5, duration: 394)
         precondition(MovieTimeline.seconds(-10, width: 200, duration: 600) == 0)
         precondition(MovieTimeline.seconds(40, width: 200, duration: 600) == 120)
-        precondition(MovieTimeline.seconds(201, width: 200, duration: 600) == 599)
+        precondition(MovieTimeline.seconds(201, width: 200, duration: 600) == 599.9)
+        precondition(MovieTimeline.seconds(95, width: 200, duration: 10) == 4.75)
         precondition(MovieTimeline.clock(3671) == "1:01:11")
         precondition(short.titleAllowance == 0 && long.titleAllowance >= 20)
         @MainActor func fixture(_ modal: String) -> WorkspacePage {
@@ -444,9 +453,15 @@ import SwiftUI
         let gap = resultClip.bounds.maxY - result.convert(result.bounds, to: resultClip).maxY
         precondition(gap >= 16 && gap <= 20, "Size outside the viewport or too much scrolling: \(gap)")
         let position = resultClip.bounds.origin
+        let thumb = result.enclosingScrollView!.subviews.compactMap { $0 as? MenuScrollHandle }.first!
+        precondition(thumb.alphaValue == 0, "An automatic reveal flashed the scroll indicator")
         model.hub.page = analysis(false)
         try? await Task.sleep(nanoseconds: 320_000_000)
         precondition(resultClip.bounds.origin == position)
+        resultClip.scroll(to: .zero)
+        result.enclosingScrollView!.reflectScrolledClipView(resultClip)
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        precondition(thumb.alphaValue == 1 && thumb.frame.height <= 76, "First scroll did not reveal the handle")
         // Send only to the fixture panel. Do not move the pointer or click the desktop.
         let panel = app.panel
         @MainActor func mouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
@@ -588,6 +603,7 @@ import SwiftUI
           {"id":"monitor","key":"playback-status","kind":"viewing","style":"iina","depth":0,"disabled":false,
            "facts":{"source":"Cloud","speed":"2 MB/s","time":"0:15 / 2:00","status":"Playing","size":"500 MB",
                     "bufferBytes":"70 MB","received":"90 MB","reserve":"0:25","stalls":"0","average":"2 MB/s"},
+           "automatic":true,"period":0,"span":1,"paused":false,
            "progress":0.125,"buffered":0.33,"samples":[
             {"at":10,"wall":110,"age":60,"value":1500000,"clock":"0:10","rate":"1.5 MB/s"},
             {"at":11,"wall":111,"age":0,"value":2000000,"clock":"0:11","rate":"2 MB/s"}]},

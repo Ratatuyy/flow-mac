@@ -25,6 +25,7 @@ from textual.widgets import (
 
 from . import dialogs, encoding_status, i18n
 from .appearance import PALETTES
+from .viewing_trace import reading_rate
 from .components import PACKAGES
 from .config import pretty_bytes
 from .db import Database
@@ -184,7 +185,7 @@ def viewing_indicator(session, show_progress):
     if not session or not session.data:
         return None
     player, transfer = session.data["player"], session.data.get("transfer", {})
-    speed = player.get("input_speed") if transfer.get("source") == "local" else transfer.get("speed")
+    speed = reading_rate(player, transfer)
     at, reserve = player.get("position"), player.get("reserve")
     duration = player.get("duration") or (session.entry.get("Info") or {}).get("duration")
     values = {}
@@ -222,7 +223,7 @@ def playback_field(screen, graph):
     elif p.get("idle") or p.get("remaining_cached"):
         status = "Buffered" if en else "Запас набран"
     local = transfer.get("source") == "local"
-    speed = p.get("input_speed") if local else transfer.get("speed")
+    speed = reading_rate(p, transfer)
     duration = p.get("duration") or (screen.entry.get("Info") or {}).get("duration")
     at, reserve = p.get("position"), p.get("reserve")
     facts = dict(status=status, quality=picture(p), source="Mac" if local else ("Cloud" if en else "Облако"),
@@ -250,7 +251,24 @@ def playback_field(screen, graph):
         facts["stalls"] = str(p["stalls"])
     if p.get("reserve_peak") is not None:
         facts["reservePeak"] = video_clock(p["reserve_peak"])
-    plot = chart(graph)
+    session = getattr(screen, "session", None)
+    if session:
+        trace = session.trace
+        period, start, readings = trace.window()
+        result.update(period=period, automatic=trace.period is None, span=trace.span, paused=trace.paused)
+        plot = {}
+        if readings:
+            # A refresh between observations must not shift the wall clocks
+            # or reformat the entire chart (including while paused).
+            if getattr(graph, "_menu_readings", None) is not readings:
+                plot = chart_data([(r.at, r.rate) for r in readings], readings[0].at, readings[-1].at,
+                                  wall_offset=time.time() - time.monotonic())
+                for sample, r in zip(plot["samples"], readings, strict=True):
+                    sample["age"] = 60 * (trace.span - r.elapsed) / max(.001, trace.span - start)
+                graph._menu_readings, graph._menu_plot = readings, plot
+            plot = graph._menu_plot
+    else:
+        plot = chart(graph)
     return result | dict(facts=facts, text=quantity(plot.get("text", "")), samples=plot.get("samples", []))
 
 
@@ -322,7 +340,7 @@ def queue_chart(jid, period):
         return dict(period=period, style=phase, samples=[], span=window["last"] - window["first"] if window else 0)
     data = recorded_chart(window, phase)
     data.pop("kind")
-    return dict(period=period, style=phase, **data)
+    return dict(period=period, style=phase, paused=job["state"] == "paused", **data)
 
 
 def queue_summary(t):
@@ -538,6 +556,8 @@ class Workspace(FlowApp):
                 return
         opts = None
         if name == "watch-playback":
+            if self.screen.session:
+                self.actions[uid] = widget, (self.screen.session.key,)
             yield base | playback_field(self.screen, widget.query_one(PlaybackGraph))
             return
         if isinstance(widget, Collapsible):
@@ -921,6 +941,13 @@ class Workspace(FlowApp):
                     or value.get("draft") != widget.text or self.cloud_adding):
                 return False
             self.analyze_sources(only=value["index"])
+        elif op == "playback-plot":
+            session = getattr(self.screen, "session", None)
+            if (widget.id != "watch-playback" or not session or before[1] != (session.key,)
+                    or request.get("choices") != current["choices"] or type(value) is not int
+                    or value not in (0, 60, 600, 3600) or (value > 60 and value > session.trace.span)):
+                return False
+            session.trace.period = value
         elif op == "queue-plot":
             if (widget.id != "jobs" or request.get("revision") != current["revision"]
                     or not options or not 0 <= widget.cursor_row < len(options)

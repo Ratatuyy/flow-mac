@@ -326,6 +326,16 @@ struct GraphFrame: Equatable {
         return prefix.isEmpty ? self : Self(line: prefix.reversed() + line, top: top)
     }
 
+    // Keep this short stop on the display side: it is a state marker,
+    // never a speed sample or a made-up timestamp in the saved history.
+    func stopped() -> Self {
+        guard let end = line.last else { return self }
+        var points = line.map { GraphPoint(age: 6 + ($0.age - end.age) * 0.9, value: $0.value, at: $0.at) }
+        points.append(GraphPoint(age: 3.8, value: 0, at: end.at))
+        points.append(GraphPoint(age: 1.2, value: 0, at: end.at))
+        return Self(line: points, top: top)
+    }
+
     // Early all-time plots stretch a few real seconds across 60 drawing units.
     // Keep adjacent measurements connected even between animation frames.
     var queueGap: Double {
@@ -357,10 +367,10 @@ struct GraphFrame: Equatable {
     // A growing all-time window rebuckets the entire series on every tick.
     // Use the same screen coordinates on both sides of the animation. This
     // runs once per reading, never in the display link or hover path.
-    func fittedTimeline() -> Self {
+    func fittedTimeline(minimumGap: Double = 0) -> Self {
         guard line.count >= 2, let first = line.first, let last = line.last,
               first.age > last.age else { return self }
-        let gap = queueGap
+        let gap = max(minimumGap, queueGap)
         var points = [GraphPoint]()
         for i in 0...240 {
             let age = first.age + (last.age - first.age) * Double(i) / 240
@@ -525,14 +535,16 @@ struct SpeedGraph: View {
 
     var body: some View {
         let samples = job.graph
-        let frame = GraphFrame(line: trend ?? samples.map(\.point), top: max(0.001, samples.map(\.value).max() ?? 0))
+        let raw = GraphFrame(line: trend ?? samples.map(\.point), top: max(0.001, samples.map(\.value).max() ?? 0))
+        let paused = job.state == "paused"
+        let frame = paused ? raw.stopped() : raw
         let wallOffset = (samples.first?.wall ?? samples.first?.at ?? 0) - (samples.first?.at ?? 0)
         let mean = (average ?? localMean).map { model.tr("Средняя  ", "Average  ") + $0 }
         TimelineView(.animation(paused: started == nil || reduced)) { tick in
             let phase = started.map { min(1, max(0, tick.date.timeIntervalSince($0) / duration)) } ?? 1
             let t = reduced ? 1 : phase * phase * (3 - 2 * phase)
             let plot = draw(target ?? frame, t)
-            let gap = queueTrace ? plot.queueGap : allowedGap
+            let gap = queueTrace ? max(allowedGap, plot.queueGap) : allowedGap
             let selected = plot.reading(hover ?? model.chartAge, allowedGap: gap)
             let time = selected.map { Self.clock.string(from: Date(timeIntervalSince1970: $0.at + wallOffset)) }
             let estimate = selected.map { p in
@@ -558,7 +570,18 @@ struct SpeedGraph: View {
                                 Path(ellipseIn: CGRect(x: point.x-r, y: point.y-r, width: r*2, height: r*2))
                             }
                             if selected == nil {
-                                ctx.fill(dot(2), with: .color(tint))
+                                if paused {
+                                    let center = CGPoint(x: min(point.x, size.width - 7), y: min(point.y, size.height - 7))
+                                    ctx.fill(Path(ellipseIn: CGRect(x: center.x-6, y: center.y-6, width: 12, height: 12)),
+                                             with: .color(tint))
+                                    for dx: CGFloat in [-2.5, 0.75] {
+                                        ctx.fill(Path(roundedRect: CGRect(x: center.x+dx, y: center.y-2.8,
+                                                                          width: 1.75, height: 5.6), cornerRadius: 0.6),
+                                                 with: .color(scheme == .dark ? .black : .white))
+                                    }
+                                } else {
+                                    ctx.fill(dot(2), with: .color(tint))
+                                }
                                 return
                             }
                             var marker = Path()
@@ -584,7 +607,7 @@ struct SpeedGraph: View {
             }
         }
         .task(id: TraceKey(frame: frame, viewport: history)) {
-            let frame = allTime ? frame.fittedTimeline() : frame
+            let frame = allTime ? frame.fittedTimeline(minimumGap: allowedGap) : frame
             let prior = viewport
             viewport = history
             guard !reduced, let old = target, !old.line.isEmpty, !frame.line.isEmpty else {
@@ -1131,8 +1154,8 @@ private struct Dashboard: View {
                 SettingsHeader(model: model, hub: hub)
             } else {
                 HStack(spacing: 8) {
-                    FlowBrand()
-                    Spacer()
+                    FlowBrand().fixedSize()
+                    Spacer(minLength: 0)
                     if let job = model.current, hub.playing == nil {
                         Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
                     }
@@ -1351,6 +1374,7 @@ private struct Dashboard: View {
         let notify = presented
         freezeHeight()
         super.orderOut(sender)
+        contentView?.layer?.removeAnimation(forKey: "panel")
         closing = nil
         if notify { onDismiss() }
     }
@@ -1363,8 +1387,9 @@ private struct Dashboard: View {
         ignoresMouseEvents = true
         freezeHeight()
         onDismiss()
+        animateSurface(opening: false, duration: 0.145)
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.11
+            context.duration = 0.145
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             animator().alphaValue = 0
         } completionHandler: { [weak self] in
@@ -1429,43 +1454,79 @@ private struct Dashboard: View {
         setFrame(NSRect(x: frame.minX, y: frame.maxY-h, width: frame.width, height: h), display: false)
     }
 
-    func present(_ size: CGSize, below button: NSStatusBarButton) {
-        // The menu bar host can temporarily park its button offscreen in
-        // a fullscreen Space. A click must still open on the current display.
-        let pointer = NSEvent.mouseLocation
-        let clicked = NSScreen.screens.first {
-            $0.frame.contains(pointer) && $0.frame.maxY - pointer.y <= NSStatusBar.system.thickness + $0.safeAreaInsets.top + 2
-        }
-        guard size.height > 0, let screen = clicked ?? button.window?.screen
-            ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else { return }
-        var anchor = NSRect(x: pointer.x, y: min(screen.visibleFrame.maxY, screen.frame.maxY - NSStatusBar.system.thickness),
-                            width: 0, height: 0)
-        if let window = button.window {
-            let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
-            if screen.frame.contains(NSPoint(x: rect.midX, y: rect.midY)),
-               abs(rect.maxY - screen.frame.maxY) < 10,
-               clicked == nil || rect.insetBy(dx: -6, dy: -6).contains(pointer) { anchor = rect }
-        }
+    // The host may not have placed a newly created status item yet. Only
+    // an actual click tells us which copy of the menu bar was used.
+    static func statusAnchor(_ button: NSStatusBarButton) -> (NSScreen, NSRect)? {
+        guard let window = button.window, !button.bounds.isEmpty else { return nil }
+        let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
+        guard let screen = NSScreen.screens.first(where: {
+            $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) &&
+            abs($0.frame.maxY - rect.maxY) <= max(10, $0.safeAreaInsets.top)
+        }) else { return nil }
+        return (screen, rect)
+    }
+
+    private var pivotX: CGFloat = 0
+
+    private func place(_ size: CGSize, on screen: NSScreen, below anchor: NSRect) {
         let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
         let x = min(max(visible.minX, (anchor.midX - size.width/2).rounded()), visible.maxX - size.width)
+        let y = max(visible.minY, min(visible.maxY, anchor.minY - 5) - size.height)
+        pivotX = anchor.midX - x
+        let next = NSRect(origin: NSPoint(x: x, y: y), size: size)
+        if frame != next { setFrame(next, display: true) }
+    }
+
+    func alignToStatus(_ button: NSStatusBarButton) {
+        guard presented, !choosing, attachedSheet == nil, let (screen, rect) = Self.statusAnchor(button) else { return }
+        place(frame.size, on: screen, below: rect)
+    }
+
+    // Scale the whole glass layer around its top edge. The window itself
+    // keeps its final layout and hit area throughout both animations.
+    private func animateSurface(opening: Bool, duration: Double) {
+        guard let layer = contentView?.layer else { return }
+        let x = pivotX - layer.bounds.width * layer.anchorPoint.x
+        let y = layer.bounds.height * ((layer.superlayer?.isGeometryFlipped == true ? 0 : 1) - layer.anchorPoint.y)
+        let scale: CGFloat = opening ? 0.32 : 0.38
+        var small = CATransform3DMakeScale(scale, scale, 1)
+        small.m41 = x * (1 - scale)
+        small.m42 = y * (1 - scale)
+        let motion = CABasicAnimation(keyPath: "transform")
+        let current = layer.animation(forKey: "panel") == nil ? nil : layer.presentation()?.transform
+        motion.fromValue = NSValue(caTransform3D: current ?? (opening ? small : CATransform3DIdentity))
+        motion.toValue = NSValue(caTransform3D: opening ? CATransform3DIdentity : small)
+        motion.duration = duration
+        motion.timingFunction = opening ? CAMediaTimingFunction(controlPoints: 0.16, 0.83, 0.24, 1)
+                                        : CAMediaTimingFunction(controlPoints: 0.45, 0, 0.86, 0.55)
+        motion.isRemovedOnCompletion = opening
+        motion.fillMode = .forwards
+        layer.add(motion, forKey: "panel")
+    }
+
+    func present(_ size: CGSize, below button: NSStatusBarButton, fromClick: Bool = false) {
+        let pointer = NSEvent.mouseLocation
+        let clicked = fromClick ? NSScreen.screens.first {
+            $0.frame.contains(pointer) && $0.frame.maxY - pointer.y <= NSStatusBar.system.thickness + $0.safeAreaInsets.top + 2
+        } : nil
+        let known = Self.statusAnchor(button)
+        guard size.height > 0, let screen = clicked ?? known?.0 ?? NSScreen.main else { return }
+        let fallbackX = clicked == nil ? screen.visibleFrame.maxX - size.width / 2 - 6 : pointer.x
+        var anchor = NSRect(x: fallbackX, y: min(screen.visibleFrame.maxY, screen.frame.maxY - NSStatusBar.system.thickness),
+                            width: 0, height: 0)
+        if let (_, rect) = known, clicked == nil || rect.insetBy(dx: -6, dy: -6).contains(pointer) { anchor = rect }
         endHeight = ceil(size.height)
-        let y = max(visible.minY, min(visible.maxY, anchor.minY - 5) - endHeight)
-        setFrame(NSRect(x: x, y: y, width: size.width, height: endHeight), display: true)
+        place(CGSize(width: size.width, height: endHeight), on: screen, below: anchor)
+        let reversing = closing != nil
         closing = nil
         ignoresMouseEvents = false
         let animate = !reduced
-        alphaValue = animate ? 0 : 1
+        if !reversing || !animate { alphaValue = animate ? 0 : 1 }
         makeKeyAndOrderFront(button)
         if animate {
-            // Move the entire surface, preserving its radius and the resize anchor.
-            let slide = CABasicAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = 8
-            slide.toValue = 0
-            slide.duration = 0.18
-            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            contentView?.layer?.add(slide, forKey: "arrival")
+            animateSurface(opening: true, duration: 0.27)
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
+                context.duration = 0.15
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 animator().alphaValue = 1
             }
@@ -1556,15 +1617,36 @@ private struct Dashboard: View {
         return false
     }
 
+    private var launchPlacement: Task<Void, Never>?
+
     private func showFromLauncher() {
         guard !panel.choosing, panel.attachedSheet == nil else { return }
         NSApp.unhideWithoutActivation()
         if panel.presented {
             _ = restoreIfMissing()
+            if let button = status.button { panel.alignToStatus(button) }
             panel.makeKeyAndOrderFront(nil)
             panel.orderFrontRegardless()
-        } else {
-            show(settings: false)
+            return
+        }
+        launchPlacement?.cancel()
+        launchPlacement = Task { @MainActor [weak self] in
+            var previous: NSRect?
+            for _ in 0..<18 {
+                let rect = self?.status.button.flatMap { MenuPanel.statusAnchor($0)?.1 }
+                if let rect, rect == previous { break }
+                previous = rect
+                do { try await Task.sleep(nanoseconds: 20_000_000) } catch { return }
+            }
+            guard let self, !self.panel.presented else { return }
+            self.show(settings: false, fromLauncher: true)
+            // A late layout pass after relaunch can move the entire status
+            // cluster. Stop tracking once the launch has settled.
+            for delay in [120, 250, 500] {
+                do { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000) } catch { return }
+                if let button = self.status.button { self.panel.alignToStatus(button) }
+            }
+            self.launchPlacement = nil
         }
     }
 
@@ -1852,7 +1934,8 @@ private struct Dashboard: View {
             }
         }
     }
-    func show(settings: Bool) {
+    func show(settings: Bool, fromLauncher: Bool = false) {
+        if !fromLauncher { launchPlacement?.cancel(); launchPlacement = nil }
         guard let button = status.button else { return }
         guard !panel.choosing, panel.attachedSheet == nil else { return }
         if panel.presented {
@@ -1872,7 +1955,7 @@ private struct Dashboard: View {
         #if !FLOW_SMOKE
         let openedAt = ProcessInfo.processInfo.systemUptime
         #endif
-        panel.present(measuredSize(), below: button)
+        panel.present(measuredSize(), below: button, fromClick: !fromLauncher)
         guard panel.presented else { scheduleRecovery(); return }
         checkPresentation()
         #if !FLOW_SMOKE
@@ -1927,6 +2010,8 @@ private struct Dashboard: View {
     }
 
     private func didClose() {
+        launchPlacement?.cancel()
+        launchPlacement = nil
         visibilityCheck?.cancel()
         visibilityCheck = nil
         #if compiler(>=6.4)
