@@ -209,12 +209,21 @@ def _download_video(source, stage, options, guard, progress, *, intermediate=Fal
         args += ["--limit-rate", str(options["rate_limit"])]
     args += ["--", url(source)]
 
+    from .handoff import checkpoint
+
     parts = {}
+    browser_session = False
 
     def on_line(line):
         if line.startswith("FLOW:"):
             try:
                 d = json.loads(line[5:])
+                # Only stop during a component download. A finished event may
+                # already have started FFmpeg. Browser access can change on
+                # app replacement, so let authenticated downloads finish.
+                if (not browser_session and d.get("status") == "downloading"
+                        and 0 < (d.get("downloaded_bytes") or 0) < (d.get("total_bytes") or 0)):
+                    checkpoint()
                 parts[d.get("filename", "media")] = d
                 downloaded = sum(p.get("downloaded_bytes") or 0 for p in parts.values())
                 known = sum(p.get("total_bytes") or p.get("total_bytes_estimate") or 0 for p in parts.values())
@@ -232,8 +241,10 @@ def _download_video(source, stage, options, guard, progress, *, intermediate=Fal
                 return
 
     def fetch(cookie_args):
+        nonlocal browser_session
         command = args.copy()
-        if "--cookies-from-browser" in cookie_args:
+        browser_session = "--cookies-from-browser" in cookie_args
+        if browser_session:
             if "--write-info-json" in command:
                 command.remove("--write-info-json")
             # Omit info_dict (including per-format headers) from subprocess output.
@@ -311,6 +322,8 @@ def direct(source, stage, options, guard, progress):
     if target.is_file() and marker.is_file():
         return target
     part = stage / (name + ".part")
+    from .handoff import checkpoint
+
     resume = control / "resume.json"
     try:
         previous = json.loads(resume.read_text())
@@ -352,6 +365,9 @@ def direct(source, stage, options, guard, progress):
                         progress(current / total if total else 0, speed,
                                  (total - current) / speed if total and speed else 0,
                                  "downloading", downloaded=current, total=total or 0)
+                        if total and current < total and direct_validator(metadata) and (
+                                offset or response.headers.get("accept-ranges", "").lower() == "bytes"):
+                            checkpoint()
                         limit = str(options.get("rate_limit", "")).strip()
                         if limit:
                             match = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmMgG]?)", limit)

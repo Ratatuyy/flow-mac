@@ -307,6 +307,7 @@ def download_file(ex, source, info, target, offset, total):
 
 def receive(ex, source, info, target, offset, total):
     from .drive_stream import drive_ranges
+    from .handoff import checkpoint
 
     size = info['Size']
     root = target.parent / ('.flow-download-' + ex.job['id'])
@@ -334,6 +335,8 @@ def receive(ex, source, info, target, offset, total):
             if status['state'] == 'verifying' and phase != 'verifying':
                 phase = 'verifying'
                 report = phase_progress(ex, phase, size, offset, total)
+            if phase == 'downloading':
+                checkpoint()
             report(status.get('verified', 0) if phase == 'verifying' else status['received'])
             time.sleep(.1)
         ex.guard()

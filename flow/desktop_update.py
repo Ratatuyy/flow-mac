@@ -1,4 +1,4 @@
-"""Install an authenticated DMG only for the active, idle desktop installation."""
+"""Install an authenticated DMG only for the active desktop installation."""
 import ctypes
 import fcntl
 import os
@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from . import __version__, desktop, mac_agent
+from . import __version__, desktop, handoff, mac_agent
 from .installation import InstallError, idle_queue, location
 from .i18n import translate as _t
 
@@ -43,11 +43,16 @@ def check_bundle(candidate, version):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(candidate))
 
 
-def switch_and_launch(base, app, candidate, version):
+def switch_and_launch(base, app, candidate, version, report=lambda message: None):
+    with handoff.switch_window(base, version, report):
+        _switch_and_launch(base, app, candidate, version)
+
+
+def _switch_and_launch(base, app, candidate, version):
     marker = base / "desktop-version"
     with (base / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with idle_queue(base):
+        with idle_queue(base, switching=True):
             if (mac_agent.installed_bundle(strict=True) != app or marker.is_symlink()
                     or marker.read_text().strip() != __version__):
                 raise InstallError(_t("Установка Flow изменилась. Откройте приложение заново."))
@@ -67,7 +72,7 @@ def switch_and_launch(base, app, candidate, version):
         if marker.read_text().strip() == version:
             return
         if marker.read_text().strip() == __version__:
-            with idle_queue(base):
+            with idle_queue(base, switching=True):
                 check_bundle(app, version)
                 swap(app, candidate)
     raise InstallError(_t("macOS не подтвердила запуск новой версии. Откройте Flow из «Программ» и проверьте обновления."))
@@ -98,6 +103,5 @@ def install_image(file, version, report):
             check_bundle(candidate, version)
         finally:
             run("/usr/bin/hdiutil", "detach", str(mount))
-    report(_t("Перезапускаем Flow…"))
-    switch_and_launch(base, app, candidate, version)
+    switch_and_launch(base, app, candidate, version, report)
     return True

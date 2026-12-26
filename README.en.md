@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.24.1</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.25.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Install
 
-**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.24.1/Flow-1.24.1-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.24.1/Flow-1.24.1-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
+**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.25.0/Flow-1.25.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.25.0/Flow-1.25.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 or later, Apple silicon.** This test build is signed locally and has no Apple Developer ID or notarization. The DMG includes Python. You can install it without Git or Terminal. For Intel Macs, expand the source installation instructions below.
 
@@ -36,7 +36,7 @@ Choose one installation method. Both share the queue, history and settings. The 
 You need Git and Python 3.11–3.13. No GitHub account is required. Open Terminal in a folder that does not already contain `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.24.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.25.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 Run `~/.local/bin/flow` for the Terminal interface. The menu bar requires macOS 13+ and Apple Command Line Tools. The installer adds a shortcut in `~/Applications` if the name is free. If you switch methods, check which app the old shortcut opens.
@@ -141,7 +141,11 @@ To hide the icon on future launches, open **Settings → Background**, turn off 
 
 ## Updates
 
-When a **down arrow** appears next to Settings, finish or pause your downloads. Click the arrow once. Flow verifies the signature, installs the update and restarts. If macOS prevents replacement, Flow opens the verified disk image so you can replace the app manually.
+Click the **down arrow** next to Settings. If you are running 1.24.1 or earlier, let downloads finish or pause them first. Resume them manually after that upgrade.
+
+**Once 1.25.0 is installed**, you can update while working. Flow verifies the signature and prepares the release. Torrents and resumable downloads briefly stop and continue automatically after restart. Manual pauses stay in place. The player stays open.
+
+Flow waits for processing, verification and transfers that cannot be safely interrupted, including videos using browser sign-in. Choose Later to postpone the update while waiting. If macOS requires manual replacement, finish transfers, quit Flow and replace the app from the verified disk image.
 
 Use **Settings → Updates** to check manually. Since 1.21.1, Flow checks GitHub about once a minute while open. Network problems delay checks. The ↻ icon means there is no recent check. For versions before 1.21, [update manually](https://github.com/Ratatuyy/flow-mac/releases/latest). macOS may ask for permissions again after an update.
 

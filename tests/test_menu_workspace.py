@@ -1463,3 +1463,36 @@ async def test_return_to_local_viewing_from_another_root_or_tab_and_pause_when_h
         assert app.apply(dict(op="tab", value="settings", id="downloads", screen=preview["screen"]))
         await pilot.pause(.2)
         assert find(app.view(), "prefs-picker")["facts"]["section"] == "downloads"
+
+
+@pytest.mark.asyncio
+async def test_update_can_be_postponed_during_protected_stage(app, monkeypatch, tmp_path):
+    from flow import handoff, updates
+
+    def apply(tag, report, *, image):
+        with handoff.switch_window(tmp_path, "9.0.0", report):
+            pytest.fail("Switched during a protected transfer")
+
+    monkeypatch.setattr(updates, "apply_release", apply)
+    monkeypatch.setattr(updates, "frozen", lambda: True)
+    updates.remember(Database(), "v9.0.0")
+    with handoff.QueueLease(tmp_path, threading.Event()) as worker:
+        assert worker.ready()
+        async with app.run_test(size=(102, 44)) as pilot:
+            await pilot.pause(.3)
+            assert app.apply(dict(op="tab", id="release", value="settings"))
+            try:
+                for _ in range(65):
+                    await pilot.pause(.08)
+                    if getattr(app.screen, "waiting", False):
+                        break
+                view = app.view()
+                assert find(view, "install-progress").get("progress") is None
+                assert find(view, "install-no")["text"] == "Позже"
+                await act(app, pilot, "install-no")
+                await pilot.pause(.3)
+                assert not handoff.pending(tmp_path)
+                assert app.view()["modal"] != "InstallDialog"
+            finally:
+                if hasattr(app.screen, "postponed"):
+                    app.screen.postponed.set()

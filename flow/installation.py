@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import tomllib
+from . import __version__, handoff
 from .i18n import translate as _t
 
 
@@ -41,7 +42,8 @@ def current_target(base, launcher):
 
 
 @contextlib.contextmanager
-def idle_queue(base):
+def idle_queue(base, *, switching=False):
+    """Lock the final check. Only a drained worker may carry pending jobs."""
     database = base / "flow.sqlite3"
     if not database.exists():
         yield
@@ -51,7 +53,11 @@ def idle_queue(base):
             conn.execute("BEGIN IMMEDIATE")
         except sqlite3.Error:
             raise InstallError(_t("Очередь занята. Повторите установку позже.")) from None
-        if conn.execute("SELECT 1 FROM jobs WHERE state NOT IN ('done','cancelled','error','paused') LIMIT 1").fetchone():
+        allowed = ("done", "cancelled", "error", "paused")
+        if switching:
+            allowed += ("queued", "waiting_network", "waiting_disk", "waiting_space")
+        slots = ",".join("?" for _ in allowed)
+        if conn.execute(f"SELECT 1 FROM jobs WHERE state NOT IN ({slots}) LIMIT 1", allowed).fetchone():
             raise InstallError(_t("Дождитесь завершения очереди или приостановите загрузки. Затем повторите обновление."))
         yield
 
@@ -66,8 +72,13 @@ def switch_link(launcher, target):
 
 def activate(target):
     """Runs under the new environment, including for the very first installation."""
-    from . import services
     base, launcher = location()
+    with handoff.activation(base, __version__) as switching:
+        _activate(base, launcher, target, switching)
+
+
+def _activate(base, launcher, target, switching):
+    from . import services
     previous = current_target(base, launcher)
     from .mac_agent import prepare, link_application
     prepare(target)
@@ -78,7 +89,7 @@ def activate(target):
     stopped = False
     switched = False
     try:
-        with idle_queue(base):
+        with idle_queue(base, switching=switching):
             if worker:
                 stopped = True
                 services.stop_service("worker")
@@ -142,8 +153,9 @@ def install(source, *, expected=None, report=lambda message: None):
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise InstallError(_t("Установка Flow уже запущена.")) from None
-        with idle_queue(base):
-            pass
+        if not expected:
+            with idle_queue(base):
+                pass
         versions = base / "versions"
         versions.mkdir(mode=0o700, exist_ok=True)
         # Virtualenv shebangs contain absolute paths. Never rename a built environment.
@@ -176,11 +188,18 @@ def install(source, *, expected=None, report=lambda message: None):
                  "sys.exit(flow.__version__ != sys.argv[1])", version], 30, _t("Новая версия не прошла проверку запуска."))
             if not target.is_file():
                 raise InstallError(_t("В сборке нет команды flow."))
-            with idle_queue(base):
-                pass
-            run([python, "-I", "-c", "from flow.installation import activate; "
-                 "from pathlib import Path; import sys; activate(Path(sys.argv[1]))", str(target)], 90,
-                _t("Не удалось переключить версию. Убедитесь, что очередь свободна, и повторите."))
+            if expected and sys.platform == "darwin":
+                # Even the native launcher can be compiled while the queue runs.
+                run([python, "-I", "-c", "from flow.mac_agent import prepare; "
+                     "from pathlib import Path; import sys; prepare(Path(sys.argv[1]))", str(target)], 90,
+                    _t("Не удалось собрать панель Flow. Проверьте Command Line Tools."))
+            window = handoff.switch_window(base, version, report) if expected else contextlib.nullcontext()
+            with window:
+                with idle_queue(base, switching=bool(expected)):
+                    pass
+                run([python, "-I", "-c", "from flow.installation import activate; "
+                     "from pathlib import Path; import sys; activate(Path(sys.argv[1]))", str(target)], 90,
+                    _t("Не удалось переключить версию. Проверьте очередь и повторите обновление."))
         except BaseException:
             if launcher.resolve() != target:
                 shutil.rmtree(env, ignore_errors=True)

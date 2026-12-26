@@ -715,7 +715,7 @@ class Workspace(FlowApp):
             data.update(facts=info, progress=self.screen.menu_fraction)
         if name == "detail-current-speed" and not data["text"].endswith("—"):
             data["text"] = quantity(data["text"])
-        if name == "install-progress" and getattr(self.screen, "installing", False):
+        if name == "install-progress" and getattr(self.screen, "installing", False) and not self.screen.waiting:
             match = re.search(r"· (\d+)%$", value)
             data["progress"] = int(match[1]) / 100 if match else -1
         if name == "setup-live":

@@ -114,16 +114,21 @@ def test_auto_check_rejects_bad_redirect_and_backs_off(monkeypatch, response):
     assert updates.cached_tag(db) == "v9.0.1" and not db.setting("release_retry_after")
 
 
-def test_update_never_interferes_with_queue(tmp_path, monkeypatch):
+def test_release_verification_during_download_is_read_only(tmp_path, monkeypatch):
     db = Database()
     jid = db.add("direct", "https://example.org/test", "example", str(tmp_path), {})
-    monkeypatch.setattr(updates, "location", lambda: (db.path.parent, tmp_path / "flow"))
     monkeypatch.setattr(updates, "installed", lambda: True)
-    monkeypatch.setattr(updates, "latest", lambda: pytest.fail("Network while busy"))
+    monkeypatch.setattr(updates, "latest", lambda: "v2.0.0")
+    monkeypatch.setattr(updates, "checkout", lambda *_: pytest.fail("Changed tag"))
     for state in ("queued", "uploading", "downloading", "processing", "waiting_network", "verifying"):
         db.update(jid, state=state)
-        with pytest.raises(InstallError, match="завершения"):
-            updates.apply_release("v2.0.0", lambda _: None)
+        previous = db.get(jid)
+        with pytest.raises(InstallError, match="Список выпусков"):
+            updates.apply_release("v3.0.0", lambda _: None)
+        assert db.get(jid) == previous
+        # Manual installation, uninstall and tool updates still require idle.
+        with pytest.raises(InstallError, match="завершения"), installation.idle_queue(db.path.parent):
+            pytest.fail("Live job")
     db.update(jid, state="paused")
     with installation.idle_queue(db.path.parent):
         assert db.get(jid)["state"] == "paused"

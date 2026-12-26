@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 import httpx
-from . import engines
+from . import __version__, engines, handoff
 from .catalog import output_name
 from .config import HOME, GIB, config
 from .db import ACTIVE, Database
@@ -630,6 +630,7 @@ class Executor:
                 )
                 if info["percentDone"] >= 1:
                     break
+                handoff.checkpoint()
                 if info.get("status") == 0:
                     self.guard()  # An explicit pause/cancel always takes precedence.
                     raise TorrentRetry(_t("Transmission остановил торрент. Скачанные части сохранены."))
@@ -703,17 +704,8 @@ def perform(job):
     try:
         with active_transfer():
             Executor(job).execute()
-    except Interrupted:
-        current = db.get(job["id"])
-        if current:
-            state = (
-                "cancelled"
-                if current["control"] == "cancel"
-                else "paused"
-                if current["control"] == "pause" or job["kind"] == "torrent"
-                else "queued"
-            )
-            db.update(job["id"], state=state, control="", speed=0, eta=0)
+    except Interrupted as exc:
+        db.interrupted(job["id"], updating=isinstance(exc, handoff.Checkpoint))
     except Exception as e:
         from .safety import redacted
 
@@ -806,12 +798,16 @@ def worker():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    with Lock(HOME / "worker.lock"), worker_owns_daemon():
+    with Lock(HOME / "worker.lock"), handoff.QueueLease(HOME, STOP) as lease, worker_owns_daemon():
+        replacing = handoff.pending(HOME) == __version__
+        if not lease.ready():
+            return
         from .menubar import MenuSupervisor
         menu = MenuSupervisor()
         menu.poll()
         for j in db.jobs():
-            if j["kind"] == "torrent" and j["state"] in (*ACTIVE, "waiting_network", "waiting_disk", "waiting_space"):
+            if j["kind"] == "torrent" and (j["state"] in ACTIVE or (
+                    not replacing and j["state"] in ("waiting_network", "waiting_disk", "waiting_space"))):
                 db.update(j["id"], state="paused", control="", run_requested=0, speed=0, eta=0,
                           error=_t("Торрент приостановлен после перезапуска Flow"))
                 continue
@@ -834,9 +830,12 @@ def worker():
         with QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             futures = {}
             while not STOP.is_set():
+                futures = {f: job for f, job in futures.items() if not f.done()}
+                if not lease.ready(bool(futures)):
+                    STOP.wait(.1)
+                    continue
                 menu.poll()
                 poll_daemon_request(db)
-                futures = {f: job for f, job in futures.items() if not f.done()}
                 from .removal import drain
                 drain(db, {j["id"] for j in futures.values()})
                 cfg = config()

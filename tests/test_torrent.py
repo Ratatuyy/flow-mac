@@ -574,3 +574,36 @@ def test_service_connection_and_pause_during_limit_check(monkeypatch):
     with pytest.raises(Interrupted):
         tr.start("fixture", guard=pause)
     assert "torrent-start" not in calls
+
+
+def test_update_resumes_same_torrent_and_selection(transmission, monkeypatch, tmp_path):
+    import threading
+    from flow import handoff
+
+    db, jid = add(tmp_path)
+    requested = threading.Event()
+    monkeypatch.setattr(handoff, "_requested", requested)
+    original = transmission.info
+
+    def info(tid, *, with_peers=False):
+        result = original(tid, with_peers=with_peers)
+        if requested.is_set() and transmission.started:
+            result["percentDone"] = 1 / 3
+            result["files"][1]["bytesCompleted"] = 1
+        return result
+
+    monkeypatch.setattr(transmission, "info", info)
+    requested.set()
+    perform(db.claim_next())
+    pending = db.get(jid)
+    assert pending["state"] == "queued", pending["error"]
+    assert pending["meta"]["torrent_id"] == "fixture"
+    assert pending["bytes_done"] == 1 and pending["bytes_total"] == 3
+    assert "torrent-remove" not in transmission.calls and not transmission.running
+    requested.clear()
+    transmission.started = False
+    perform(db.claim_next())
+    assert db.get(jid)["state"] == "done", db.get(jid)["error"]
+    assert transmission.selected == [1]
+    assert transmission.calls.count("start") == 2
+    assert transmission.calls.count("torrent-remove") == 1

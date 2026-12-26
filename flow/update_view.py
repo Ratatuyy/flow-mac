@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 
+import threading
 import time
 
 from rich.text import Text
@@ -10,7 +11,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
-from . import __version__, updates
+from . import __version__, handoff, updates
 from .config import config
 from .db import Database
 from .installation import InstallError
@@ -25,13 +26,15 @@ class InstallDialog(ModalScreen):
         self.start_now = start
         self.tag = tag
         self.installing = False
+        self.waiting = False
+        self.postponed = threading.Event()
 
     def compose(self):
         with Vertical(id="dialog"):
             yield Static((_t("Скачать обновление Flow ") if updates.frozen() else _t("Установить Flow ")) + self.tag[1:] + "?", id="install-heading", classes="section")
-            yield Static(_t("Flow проверит подпись и перезапустится. Если macOS потребует заменить приложение вручную, откроется установщик.") if updates.frozen() else _t("Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. "
-                         "Сохраните изменения в настройках и форме добавления. История и файлы останутся на месте. "
-                         "Текущий просмотр не прервётся."), id="install-progress")
+            yield Static(_t("Flow проверит подпись и перезапустится. Загрузки с докачкой продолжатся автоматически. "
+                            "Остальные операции завершатся до перезапуска. Просмотр продолжится, ручные паузы сохранятся. "
+                            "Сохраните изменения в настройках и форме добавления."), id="install-progress")
             with Horizontal(classes="buttons"):
                 yield Button(_t("Скачать") if updates.frozen() else _t("Установить"), id="install-yes", variant="primary")
                 yield Button(_t("Позже"), id="install-no")
@@ -50,8 +53,17 @@ class InstallDialog(ModalScreen):
             self.execute()
 
     def action_close(self):
-        if not self.installing:
+        if self.waiting:
+            self.postponed.set()
+        elif not self.installing:
             self.dismiss()
+
+    def show_progress(self, text, waiting):
+        if self.waiting != waiting:
+            self.waiting = waiting
+            self.query_one("#install-yes").display = False
+            self.query_one(".buttons").display = waiting
+        self.query_one("#install-progress", Static).update(Text(text))
 
     @on(Button.Pressed)
     def act(self, event):
@@ -63,14 +75,18 @@ class InstallDialog(ModalScreen):
 
     @work(thread=True)
     def execute(self):
-        def report(text):
-            self.app.call_from_thread(self.query_one("#install-progress", Static).update, Text(text))
+        report = handoff.Progress(
+            lambda text, waiting: self.app.call_from_thread(self.show_progress, text, waiting),
+            self.postponed,
+        )
         try:
             if updates.frozen():
                 downloaded = updates.apply_release(self.tag, report, image=True)
             else:
                 downloaded = False
                 updates.apply_release(self.tag, report)
+        except handoff.Postponed:
+            self.app.call_from_thread(self.dismiss)
         except InstallError as exc:
             self.app.call_from_thread(self.failed, str(exc))
         except Exception:
@@ -79,11 +95,12 @@ class InstallDialog(ModalScreen):
             if downloaded == "installed":
                 self.app.call_from_thread(self.app.exit, "relaunch")
             elif updates.frozen():
-                self.app.call_from_thread(self.failed, _t("Образ проверен. Замените Flow в «Программах» и откройте заново.") if downloaded else updates.desktop_instructions())
+                self.app.call_from_thread(self.failed, updates.desktop_instructions())
             else:
                 self.app.call_from_thread(self.app.exit, "relaunch")
 
     def failed(self, message):
+        self.waiting = False
         self.installing = False
         self.query_one("#install-heading", Static).update("Flow " + self.tag[1:])
         self.query_one("#install-progress", Static).update(Text(message))

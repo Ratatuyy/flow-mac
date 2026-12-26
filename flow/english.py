@@ -1,6 +1,9 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Flow проверит подпись и перезапустится. Загрузки с докачкой продолжатся автоматически. Остальные операции завершатся до перезапуска. Просмотр продолжится, ручные паузы сохранятся. Сохраните изменения в настройках и форме добавления.': 'Flow will verify the signature and restart. Resumable downloads will continue automatically. Other operations will finish before restart. Playback will continue and manually paused jobs will stay paused. Save edits in Settings and Add first.',
+    'Не удалось переключить версию. Проверьте очередь и повторите обновление.': 'Could not switch versions. Check the queue and retry the update.',
+    'Ждём завершения обработки или передачи, которую нельзя прерывать. Flow перезапустится сам. Можно отложить обновление.': 'Waiting for processing or a transfer that must finish first. Flow will restart automatically. You can postpone the update.',
     '\n\nFlow остановит незавершённый торрент и удалит его данные, включая уже скачанные файлы этой раздачи. Исходный .torrent останется. Отменить удаление нельзя.': '\n\nFlow will stop this unfinished torrent and remove its data, including files already downloaded in this torrent. The original .torrent stays. This cannot be undone.',
     'Не найден transmission-daemon. Установите Transmission в быстрой настройке Flow.': 'Missing transmission-daemon. Install Transmission in Flow’s quick setup.',
     'Ждём первого ответа от трекеров.': 'Waiting for the first tracker response.',
@@ -30,7 +33,6 @@ EN = {
     'Показать Flow и открыть настройки доступа': 'Show Flow and open privacy settings',
     'Скачать обновление Flow ': 'Download Flow update ',
     'Не совпала контрольная сумма DMG. Образ не открыт.': 'DMG checksum mismatch. The image was not opened.',
-    'Образ проверен. Замените Flow в «Программах» и откройте заново.': 'Image verified. Replace Flow in Applications and reopen it.',
     'После изменения разрешений перезапустите Flow, когда очередь свободна. Проверьте ссылку в строке меню через «Размер и сведения». После обновления macOS может запросить разрешение снова.': 'After changing permissions, restart Flow when the queue is idle. Use Size and details in the menu bar to check your link. macOS may require permission again after an update.',
     'Отдельная Flow.app в этой установке недоступна. Не выдавайте доступ Python. Для сборки на Mac установите Command Line Tools и повторите установку Flow.': 'This installation has no separate Flow.app. Do not grant access to Python. Install Command Line Tools on your Mac and reinstall Flow.',
     'Не удалось проверить Flow.app или открыть окно. Перезапустите Flow. Не добавляйте в разрешения другие программы.': 'Could not verify Flow.app or open this window. Restart Flow. Do not add other programs to the permission list.',
@@ -392,7 +394,6 @@ EN = {
     'Не все зависимости установлены.': 'Some dependencies are missing.',
     'Новая версия не прошла проверку запуска.': 'New version failed the startup test.',
     'В сборке нет команды flow.': 'Build does not include the flow command.',
-    'Не удалось переключить версию. Убедитесь, что очередь свободна, и повторите.': 'Could not switch versions. Check that the queue is idle and retry.',
     # playback_view
     'Подключаем статистику IINA…': 'Connecting to IINA…',
     'В IINA сейчас нет открытого фильма': 'No video open in IINA',
@@ -1128,7 +1129,6 @@ EN = {
     'Проверка не завершена': 'Update status unknown',
     'Готовим панель Flow…': 'Preparing the Flow menu…',
     'Не удалось собрать панель Flow. Проверьте Command Line Tools.': 'Could not build the Flow menu. Check Command Line Tools.',
-    'Flow проверит новую сборку и перезапустит интерфейс и свободную очередь. Сохраните изменения в настройках и форме добавления. История и файлы останутся на месте. Текущий просмотр не прервётся.': 'Flow will verify the build and restart the interface and idle queue. Save edits in Settings and Add first. History and files will stay in place. Playback will continue.',
     'Не удалось установить Flow. Проверьте доступ к GitHub и место на Mac.': 'Flow installation failed. Check GitHub access and free space.',
     'Проверить обновления': 'Check for updates',
     'Установить…': 'Install…',
@@ -1386,7 +1386,6 @@ EN = {
     'Проверяем приложение…': 'Checking the application…',
     'Перезапускаем Flow…': 'Restarting Flow…',
     'Не удалось получить подпись выпуска. Повторите позже.': 'Could not retrieve the release signature. Try again later.',
-    'Flow проверит подпись и перезапустится. Если macOS потребует заменить приложение вручную, откроется установщик.': 'Flow will verify the signature and restart. If macOS requires manual replacement, the installer will open.',
     'Останавливается': 'Stopping',
     'Освободите ещё {}. Свободно {}, резерв {}.': 'Free up another {}. {} available, {} reserved.',
     'Полученные части сохранены. Для сборки видео и звука нужно место под итоговый файл. После освобождения места нажмите «Продолжить».': 'Downloaded parts are safe. Combining video and audio requires space for the final file. Free up space and click Resume.',

@@ -18,7 +18,7 @@ import httpx
 from . import __version__
 from .db import Database
 from .desktop import frozen
-from .installation import InstallError, current_target, idle_queue, install, location
+from .installation import InstallError, current_target, install, location
 from .i18n import translate as _t
 
 REPO = "Ratatuyy/flow-mac"
@@ -257,8 +257,6 @@ def apply_release(tag, report=print, *, image=False):
         raise InstallError(_t("Откройте установленный Flow через ~/.local/bin/flow."))
     version_tuple(tag)
     try:
-        with idle_queue(location()[0]):
-            pass
         report(_t("Проверяем выпуск на GitHub…"))
         if latest() != tag:
             raise InstallError(_t("Список выпусков изменился. Проверьте обновления заново."))

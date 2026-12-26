@@ -241,6 +241,21 @@ class Database:
                 meta.update(values)
                 c.execute("UPDATE jobs SET meta=? WHERE id=?", (json.dumps(meta), jid))
 
+    def interrupted(self, jid, *, updating=False):
+        """Return the same job to its lane. A simultaneous user command wins."""
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT kind,state,control FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not row or row["state"] not in ACTIVE:
+                return
+            state = "queued"
+            if row["control"] == "cancel":
+                state = "cancelled"
+            elif row["control"] == "pause" or (row["kind"] == "torrent" and not updating):
+                state = "paused"
+            c.execute("UPDATE jobs SET state=?,control='',speed=0,eta=0 WHERE id=?", (state, jid))
+            c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)", (jid, time.time(), state, ""))
+
     def fail_attempt(self, jid, state, message, next_try, retry):
         """Do not strand a pause/cancel that raced with the last I/O failure."""
         with self.connect() as c:
