@@ -41,7 +41,8 @@ class FakeTransmission:
         self.calls.append("pause")
         self.running = False
 
-    def start(self, tid):
+    def start(self, tid, *, guard):
+        guard()
         self.calls.append("start")
         self.started = True
         self.running = True
@@ -285,7 +286,7 @@ def test_multifile_upload_progress_is_cumulative(transmission, monkeypatch):
 
 
 @pytest.mark.parametrize("user_pause", [False, True])
-def test_stopped_engine_is_not_restarted(transmission, tmp_path, monkeypatch, user_pause):
+def test_stopped_engine_never_restarts_inline(transmission, tmp_path, monkeypatch, user_pause):
     executor = legacy_executor(tmp_path)
     jid = executor.job["id"]
     info = transmission.info
@@ -346,7 +347,8 @@ def test_remove_stops_torrent_and_only_removes_its_partial(transmission, monkeyp
     partial = tmp_path / 'series' / 'two.mp4.part'
     tr = transmission
     original_call = tr.call
-    def start(tid):
+    def start(tid, *, guard):
+        guard()
         partial.parent.mkdir(exist_ok=True)
         partial.write_bytes(b'ow')
         tr.running = True
@@ -385,7 +387,8 @@ def test_delete_waits_for_flush_and_cleans_unfinished_multifile_payload(transmis
     original_info, original_call = tr.info, tr.call
     polls = []
 
-    def start(tid):
+    def start(tid, *, guard):
+        guard()
         nested.mkdir()
         complete.write_bytes(b'own')
         tr.files[0]['bytesCompleted'] = 3
@@ -428,3 +431,146 @@ def test_delete_waits_for_flush_and_cleans_unfinished_multifile_payload(transmis
         assert complete.read_bytes() == b'replacement' and db.get(jid)['error']
     else:
         assert not nested.exists() and not db.get(jid)['error']
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_tracker_warning_never_stops_an_active_transfer(transmission, tmp_path, monkeypatch, code):
+    db, jid = add(tmp_path)
+    info = transmission.info
+    progress = iter([1, 3])
+
+    def observe(tid, *, with_peers=False):
+        result = info(tid)
+        if with_peers:
+            done = next(progress)
+            if done == 3:
+                assert db.get(jid)["bytes_done"] == 1
+            result.pop("files")
+            result.update(error=code, errorString="private tracker message", percentDone=done / 3,
+                          sizeWhenDone=3, leftUntilDone=3 - done)
+        return result
+
+    monkeypatch.setattr(transmission, "info", observe)
+    perform(db.claim_next())
+    job = db.get(jid)
+    assert job["state"] == "done" and job["bytes_done"] == job["bytes_total"] == 3
+    assert "private tracker" not in str(job)
+    assert transmission.calls.count("start") == 1
+
+
+@pytest.mark.parametrize("error, state", [("No space left on device", "waiting_space"), ("Permission denied", "error")])
+def test_local_failure_still_protects_payload(transmission, tmp_path, monkeypatch, error, state):
+    db, jid = add(tmp_path)
+    info = transmission.info
+
+    def observe(tid, *, with_peers=False):
+        result = info(tid)
+        return dict(result, error=3, errorString=error, status=0, percentDone=.5) if with_peers else result
+
+    monkeypatch.setattr(transmission, "info", observe)
+    perform(db.claim_next())
+    assert db.get(jid)["state"] == state
+    assert not transmission.running
+    assert (tmp_path / "series/two.mp4").read_bytes() == b"own"
+
+
+def test_lost_progress_reply_does_not_stop_download(transmission, tmp_path, monkeypatch):
+    from flow.torrent import TransmissionUnavailable
+
+    db, jid = add(tmp_path)
+    info = transmission.info
+    polls = []
+
+    def observe(tid, *, with_peers=False):
+        if with_peers:
+            polls.append(tid)
+            if len(polls) == 1:
+                raise TransmissionUnavailable("offline")
+            assert transmission.calls[-1] == "start"
+        return info(tid)
+
+    monkeypatch.setattr(transmission, "info", observe)
+    perform(db.claim_next())
+    assert db.get(jid)["state"] == "done" and len(polls) == 2
+    assert transmission.calls.count("start") == 1
+
+
+@pytest.mark.parametrize("action", [None, "pause", "cancel"])
+def test_service_loss_respects_queue_controls(transmission, tmp_path, monkeypatch, action):
+    import time
+    from flow.torrent import TransmissionUnavailable
+
+    db, jid = add(tmp_path)
+    info = transmission.info
+
+    def offline(tid, *, with_peers=False):
+        if with_peers:
+            raise TransmissionUnavailable("offline")
+        return info(tid)
+
+    monkeypatch.setattr(transmission, "info", offline)
+    perform(db.claim_next())
+    job = db.get(jid)
+    assert job["state"] == "waiting_network" and 0 < job["next_try"] - time.time() <= 1
+    assert db.claim_next() is None
+    if action:
+        db.control(jid, action)
+    db.update(jid, next_try=0)
+    monkeypatch.setattr(transmission, "info", info)
+    if action:
+        assert db.claim_next() is None
+        assert db.get(jid)["state"] == ("paused" if action == "pause" else "cancelled")
+    else:
+        perform(db.claim_next())
+        assert db.get(jid)["state"] == "done"
+    assert transmission.calls.count("start") == 1
+
+
+def test_stopped_transfer_retries_only_while_making_progress(transmission, tmp_path, monkeypatch):
+    db, jid = add(tmp_path)
+    db.update(jid, options={**db.get(jid)["options"], "retries": 1})
+    info = transmission.info
+    completed = iter([1, 2, 2])
+
+    def stopped(tid, *, with_peers=False):
+        result = info(tid)
+        if with_peers:
+            transmission.running = False
+            transmission.files[1]["bytesCompleted"] = next(completed)
+        done = transmission.files[1]["bytesCompleted"]
+        return dict(result, status=0, percentDone=done / 3)
+
+    monkeypatch.setattr(transmission, "info", stopped)
+    for state in ("waiting_network", "waiting_network", "error"):
+        db.update(jid, next_try=0)
+        perform(db.claim_next())
+        assert db.get(jid)["state"] == state
+    assert db.claim_next() is None and transmission.calls.count("start") == 3
+
+
+def test_service_connection_and_pause_during_limit_check(monkeypatch):
+    import httpx
+    from flow.torrent import Transmission, TransmissionUnavailable
+
+    tr = Transmission()
+    def lost(*args, **kwargs):
+        raise httpx.ReadTimeout("local timeout")
+    monkeypatch.setattr(httpx, "post", lost)
+    with pytest.raises(TransmissionUnavailable):
+        tr.call("session-get")
+
+    calls, applied = [], {}
+    def rpc(method, args):
+        calls.append(method)
+        if method in ("session-set", "torrent-set"):
+            applied[method] = args
+        if method == "session-get":
+            return applied["session-set"]
+        if method == "torrent-get":
+            return {"torrents": [applied["torrent-set"]]}
+    def pause():
+        raise Interrupted("pause")
+    monkeypatch.setattr(tr, "call", rpc)
+    with pytest.raises(Interrupted):
+        tr.start("fixture", guard=pause)
+    assert "torrent-start" not in calls

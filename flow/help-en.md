@@ -1,4 +1,4 @@
-# Flow 1.24.0 · User guide
+# Flow 1.24.1 · User guide
 
 ## Get started
 
@@ -38,6 +38,8 @@ To download from Drive, select Google Drive as the source in Add, choose the fil
 Choose the versions for this download and check where each should be saved. Keep the original selected if you want it as well. A smaller file can help when the network cannot keep up with playback. Encoding uses CPU and disk space. Its size and remaining time are estimates. Flow can group the versions in a folder named after the film.
 
 ## Torrents
+
+**Lost connection?** Transmission keeps looking for peers while the torrent is running. If Transmission itself stops responding, Flow checks the connection and retries up to the configured limit. With retries set to zero, resume manually. If the transfer has already stopped with an error, choose Resume. If it fails again, check Transmission in Diagnostics. A manual pause stays in effect.
 
 **Stuck at 0%?** Open Queue → Details and check the connected peers. Zero means no connections yet, not that the entire swarm is empty. If the download does not start after a couple of minutes, compare with another permitted torrent. If both stall, check Transmission in Diagnostics and confirm the network allows P2P.
 

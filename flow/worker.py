@@ -36,6 +36,7 @@ from .services import notify
 from .storage import remove_original, transfer, verify
 from .power import active_transfer
 from .queue_sizes import QueueSizes
+from .torrent import TorrentRetry, poll_download
 from . import i18n
 from .i18n import translate as _t
 
@@ -592,22 +593,16 @@ class Executor:
                 space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
             elif shutil.disk_usage(directory).free < expected + self.cfg["min_free_gib"] * GIB:
                 raise WaitSpace(_t("Торрент не помещается с учётом резерва; выберите другой накопитель"))
-            self.state("downloading")
+            self.state("downloading", progress=info["percentDone"], bytes_done=total_size - expected,
+                       bytes_total=total_size)
             self.writing_stage = remote(self.job["dest"]) and info["percentDone"] < 1
             if info["percentDone"] < 1:
                 self.guard()
                 self.db.update_meta(self.job["id"], incomplete_torrent_inventory=True)
-                tr.start(tid)
+                tr.start(tid, guard=self.guard)
             stats = meta.get("torrent_stats", {})
             while True:
-                self.guard()
-                info = tr.info(tid, with_peers=True)
-                if info.get("errorString"):
-                    raise FlowError(info["errorString"])
-                if info.get("status") == 0 and info["percentDone"] < 1:
-                    # Honor an explicit pause even if it arrived during the RPC.
-                    self.guard()
-                    raise FlowError(_t("Transmission остановил торрент. Данные сохранены; запустите вручную."))
+                info = poll_download(tr, tid, self.guard)
                 stats = snapshot(info, stats)
                 if info["percentDone"] >= 1:
                     tr.pause(tid)
@@ -623,15 +618,21 @@ class Executor:
                     if info["status"] != 0:
                         raise FlowError(_t("Transmission не подтвердил остановку. Файлы сохранены."))
                     stats = snapshot(info, stats)
-                current = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
-                total = sum(f["length"] for f in current)
-                done = total if info["percentDone"] >= 1 else sum(f.get("bytesCompleted", 0) for f in current)
+                if info["percentDone"] >= 1:
+                    done = total_size
+                elif info.get("sizeWhenDone") == total_size and "leftUntilDone" in info:
+                    done = max(0, min(total_size, total_size - info["leftUntilDone"]))
+                else:
+                    done = round(total_size * info["percentDone"])
                 self.progress(
                     info["percentDone"], info.get("rateDownload", 0), info.get("eta", 0),
-                    downloaded=done, total=total, torrent_stats=stats,
+                    downloaded=done, total=total_size, torrent_stats=stats,
                 )
                 if info["percentDone"] >= 1:
                     break
+                if info.get("status") == 0:
+                    self.guard()  # An explicit pause/cancel always takes precedence.
+                    raise TorrentRetry(_t("Transmission остановил торрент. Скачанные части сохранены."))
                 time.sleep(1)
             self.writing_stage = False
             meta = {
@@ -728,6 +729,11 @@ def perform(job):
         completed = meta.get('cloud_completed', 0)
         if completed > retry.get('completed', 0):
             retry = {'completed': completed}
+        if isinstance(e, TorrentRetry) and current["state"] == "downloading":
+            # Independent dropouts after new pieces arrived are not a failing
+            # restart loop. No progress means the configured retry limit applies.
+            if current["bytes_done"] > retry.get("torrent_bytes", 0):
+                retry = {"torrent_bytes": current["bytes_done"]}
         attempts = retry.get('failures', 0)
         limit = int(job["options"].get("retries", config()["retries"]))
         code = getattr(e, 'errno', None)
@@ -745,7 +751,10 @@ def perform(job):
             attempts += 1
             retry['failures'] = attempts
             state = "waiting_network" if attempts <= limit else "error"
-            if job['kind'] == 'cloud':
+            if isinstance(e, TorrentRetry):
+                message += " " + (_t("Flow повторит попытку автоматически.") if state == "waiting_network"
+                                  else _t("Проверьте Transmission в диагностике и нажмите «Продолжить»."))
+            elif job['kind'] == 'cloud':
                 message = (_t("Прервалась связь с Google Диском. Проверенные данные сохранены. ")
                            + (_t("Flow продолжит автоматически.") if state == 'waiting_network'
                               else _t("Попытки закончились. Проверьте сеть и нажмите «Продолжить».")))
@@ -770,7 +779,8 @@ def perform(job):
         delay = 60
         if state == 'waiting_network':
             limited = any(s in technical.lower() for s in ('429', 'quota', 'ratelimit', 'rate_limit', 'rate limit', 'ограничил'))
-            delay = min(900, (60 if limited else 15) * 2 ** min(attempts - 1, 6))
+            base = 60 if limited else 1 if isinstance(e, TorrentRetry) else 15
+            delay = min(900, base * 2 ** min(attempts - 1, 6))
         if not db.fail_attempt(job['id'], state, message, time.time() + delay, retry):
             return
         if state != 'waiting_network' and job["options"].get("notifications", True):

@@ -5,8 +5,40 @@ import time
 from pathlib import Path
 import httpx
 from .config import config
-from .safety import FlowError
+from .safety import FlowError, NetworkInterruption, WaitSpace
 from .i18n import translate as _t
+
+
+class TorrentRetry(NetworkInterruption):
+    """Only the active Flow transfer can be retried by the queue."""
+
+
+class TransmissionUnavailable(TorrentRetry):
+    """Communication with the local Transmission process was interrupted."""
+
+
+def poll_download(tr, tid, guard):
+    # A missed read must not stop a healthy transfer. Retry only read-only
+    # polls here. The queue owns restarts and serializes pause/cancel with them.
+    for retry_in in (0.25, 0.75, None):
+        guard()
+        try:
+            info = tr.info(tid, with_peers=True)
+            break
+        except TransmissionUnavailable:
+            if retry_in is None:
+                raise
+            time.sleep(retry_in)
+
+    # Transmission tr_stat: 1/2 describe one tracker, not the torrent.
+    # Other trackers, DHT, web seeds and connected peers may still work.
+    # Do not copy tracker messages (which can include private URLs) to the DB.
+    code, text = info.get("error"), info.get("errorString") or ""
+    if code not in (0, 1, 2) and (text or code):
+        if "no space left" in text.lower() or "disk quota exceeded" in text.lower():
+            raise WaitSpace(_t("Не хватает места для записи. Освободите место на накопителе."))
+        raise FlowError(text or _t("Transmission не смог записать данные. Проверьте папку и свободное место."))
+    return info
 
 
 class Transmission:
@@ -18,20 +50,25 @@ class Transmission:
         self._tracker_state = None
 
     def call(self, method, args=None):
+        # Bound the time until a lost service can be recovered. Large metadata
+        # reads and operations that flush files keep the longer timeout.
+        poll = method == "session-get" or (method == "torrent-get" and "peers" in (args or {}).get("fields", []))
         for _ in range(2):
             try:
                 r = httpx.post(
                     self.address,
                     json={"method": method, "arguments": args or {}},
                     headers={"X-Transmission-Session-Id": self.session},
-                    timeout=15,
+                    timeout=3 if poll else 15,
                     trust_env=False,
                 )
             except httpx.HTTPError:
-                raise FlowError(_t("Transmission Flow недоступен.")) from None
+                raise TransmissionUnavailable(_t("Transmission Flow недоступен.")) from None
             if r.status_code == 409:
                 self.session = r.headers.get("X-Transmission-Session-Id", "")
                 continue
+            if r.status_code in (408, 429) or 500 <= r.status_code < 600:
+                raise TransmissionUnavailable(_t('Transmission: ошибка связи {}').format(r.status_code))
             if r.status_code != 200:
                 raise FlowError(_t('Transmission: ошибка связи {}').format(r.status_code))
             data = r.json()
@@ -43,19 +80,20 @@ class Transmission:
     def ensure(self):
         try:
             session = self.call("session-get")
-        except FlowError:
+        except TransmissionUnavailable:
             from .torrent_supervisor import request_daemon
 
             request_daemon()
-            for _ in range(30):
+            deadline = time.monotonic() + 9
+            while time.monotonic() < deadline:
                 time.sleep(0.3)
                 try:
                     session = self.call("session-get")
                     break
-                except FlowError:
+                except TransmissionUnavailable:
                     continue
             else:
-                raise FlowError(_t("Transmission не запустился")) from None
+                raise TransmissionUnavailable(_t("Transmission не запустился")) from None
         return self.prefer_transport(session)
 
     def prefer_transport(self, session):
@@ -94,8 +132,11 @@ class Transmission:
     def info(self, tid, *, with_peers=False):
         # Only the worker's existing progress poll needs the peer list.
         # Previews can become persistent job metadata, so never add peers there.
-        extra = ["peers", "peersConnected", "peersSendingToUs", "peersGettingFromUs",
-                 "webseedsSendingToUs", "uploadLimit", "uploadLimited"] if with_peers else []
+        # A transfer can have thousands of files. Fetch their names and
+        # individual counters only at setup, stop or inventory time.
+        extra = (["peers", "peersConnected", "peersSendingToUs", "peersGettingFromUs",
+                  "webseedsSendingToUs", "uploadLimit", "uploadLimited", "sizeWhenDone", "leftUntilDone"]
+                 if with_peers else ["name", "files", "totalSize"])
         # Include tracker results only when a worker has been waiting for peers.
         # This reads the local daemon's last reply, never triggers an announce.
         now = time.monotonic()
@@ -109,9 +150,7 @@ class Transmission:
                 "fields": [
                     "id",
                     "hashString",
-                    "name",
-                    "files",
-                    "totalSize",
+                    "error",
                     "percentDone",
                     "rateDownload",
                     "rateUpload",
@@ -155,7 +194,7 @@ class Transmission:
             "torrent-set", {"ids": [tid], "files-wanted": sorted(chosen), "files-unwanted": sorted(all_ids - chosen)}
         )
 
-    def start(self, tid, *, metadata_only=False):
+    def start(self, tid, *, metadata_only=False, guard=None):
         session_limits = {
             "speed-limit-down-enabled": False,
             "speed-limit-up": 1,
@@ -181,6 +220,8 @@ class Transmission:
                 or len(torrents) != 1
                 or any(torrents[0].get(key) != value for key, value in torrent_limits.items())):
             raise FlowError(_t("Transmission не подтвердил настройки скорости. Торрент не запущен."))
+        if guard:
+            guard()  # Pause or deletion may have arrived while confirming the limits.
         self.call("torrent-start", {"ids": [tid]})
 
     def pause(self, tid):

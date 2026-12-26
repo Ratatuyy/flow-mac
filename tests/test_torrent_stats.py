@@ -38,7 +38,8 @@ def test_peer_fields_only_requested_in_worker_poll(monkeypatch):
     tr.info("fixture")
     tr.info("fixture", with_peers=True)
     ordinary, live = requests
-    assert "peers" not in ordinary
+    assert "peers" not in ordinary and "files" in ordinary
+    assert "files" not in live and {"error", "sizeWhenDone", "leftUntilDone"} <= live
     assert {"peers", "peersSendingToUs", "peersGettingFromUs", "peersConnected"} <= live
     assert "trackerStats" not in live
 
