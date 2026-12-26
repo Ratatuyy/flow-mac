@@ -43,7 +43,7 @@ import SwiftUI
     target.view = list
     var routes = [Int]()
     let view = NSHostingView(rootView: FlowSegments(labels: ["A", "B", "C", "D"], selected: 0,
-                                                   target: target) { routes.append($0) })
+                                                   target: target, liftsOnDrag: false) { routes.append($0) })
     view.frame = NSRect(x: 8, y: 65, width: 300, height: WorkspaceControls.height)
     panel.contentView!.addSubview(list)
     panel.contentView!.addSubview(view)
@@ -588,6 +588,27 @@ import SwiftUI
         precondition(app.status.button?.image != nil && app.status.button?.title.isEmpty == true)
         await verifyTransition(growing: false)
         capture(host, "empty")
+        // The menu editor and the other categories share an upper-right Back
+        // button. A short form must fit without reserving the four-tab strip.
+        let settings = """
+        {"page":"settings","modal":"","screen":"prefs.system","seq":1,"revision":"1","choices":"1",
+         "warning":false,"notice":"","fields":[
+           {"id":"1","key":"prefs-picker","kind":"select","text":"Select","facts":{"section":"system"},
+            "depth":0,"disabled":false,"index":0,"options":["Фоновая работа"]},
+           {"id":"2","key":"setting-menu_bar","kind":"toggle","on":true,"depth":0,"disabled":false,
+            "facts":{"preference":"Показывать Flow в строке меню"}},
+           {"id":"3","key":"prefs-undo","kind":"button","disabled":true,"depth":0},
+           {"id":"4","key":"save-settings","kind":"button","disabled":false,"depth":0}]}
+        """
+        model.hub.route = "settings"
+        model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(settings.utf8))
+        try? await Task.sleep(nanoseconds: 520_000_000)
+        capture(host, "preferences")
+        precondition(panel.frame.height < 240, "Short settings grew to the full tab height")
+        mouse(.leftMouseDown,304,29)
+        mouse(.leftMouseUp,304,29)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        precondition(model.hub.route.isEmpty)
         model.hub.page = nil
         model.hub.route = "queue"
         await verifyTransition(growing: true)

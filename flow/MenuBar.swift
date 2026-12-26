@@ -814,7 +814,6 @@ private struct Editor: View {
                     model.persist()
                 }
                 Button(model.tr("Закрыть Flow", "Quit Flow")) { model.send("quit") }
-                    .foregroundStyle(.secondary)
                     .disabled(model.hub.page?.installation != nil)
                     .help(model.tr("Чтобы вернуться, откройте Flow из «Программ»", "Reopen Flow from Applications"))
                 Spacer()
@@ -929,6 +928,86 @@ enum LocalDrop {
     }
 }
 
+private struct FlowBrand: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Mark().frame(width: 26, height: 19)
+            Text("Flow").font(.system(size: 14, weight: .medium))
+        }.fixedSize()
+    }
+}
+
+struct MenuChoiceLabel: View {
+    let title: String
+    var lines = 1
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Text(title).lineLimit(lines).minimumScaleFactor(lines == 1 ? 0.9 : 1)
+                .truncationMode(.middle).multilineTextAlignment(.leading)
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.8))
+        }.padding(.horizontal, 11).frame(minHeight: 28).contentShape(Capsule())
+            .background(.primary.opacity(0.085), in: Capsule())
+    }
+}
+
+// The native indicator editor and the controller-backed forms share one level
+// of navigation. Changing a category must not add another Back destination.
+struct SettingsHeader: View {
+    @ObservedObject var model: Model
+    @ObservedObject var hub: Workspace
+
+    private var settingsSections: [(String, String)] {
+        [("menu", model.tr("Меню и окно Flow", "Menu bar and window")),
+         ("look", model.tr("Оформление", "Appearance")), ("downloads", model.tr("Загрузки", "Downloads")),
+         ("video", model.tr("Видео и звук", "Video and audio")), ("folders", model.tr("Папки и имена", "Folders and names")),
+         ("space", model.tr("Место на диске", "Storage")), ("system", model.tr("Фоновая работа", "Background")),
+         ("updates", model.tr("Обновления", "Updates")), ("tools", model.tr("Диагностика", "Diagnostics"))]
+    }
+
+    private var selection: String {
+        if model.settings { return "menu" }
+        return hub.openingSection ?? hub.page?.field("prefs-picker")?.facts?["section"] ?? "look"
+    }
+
+    var body: some View {
+        let sections = settingsSections
+        let title = sections.first { $0.0 == selection }?.1 ?? model.tr("Настройки", "Settings")
+        HStack(spacing: 8) {
+            FlowBrand()
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(sections, id: \.0) { section in
+                    if section.0 == "downloads" || section.0 == "updates" { Divider() }
+                    Button {
+                        guard selection != section.0 else { return }
+                        if section.0 == "menu" {
+                            hub.goBack()
+                            model.settings = true
+                        } else {
+                            hub.show("settings", section: section.0)
+                            model.settings = false
+                        }
+                    } label: {
+                        if selection == section.0 { Label(section.1, systemImage: "checkmark") }
+                        else { Text(section.1) }
+                    }
+                }
+            } label: {
+                MenuChoiceLabel(title: title)
+            }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden)
+                .accessibilityLabel(model.tr("Раздел настроек", "Settings category")).accessibilityValue(title)
+            Button {
+                if model.settings { model.settings = false } else { hub.goBack() }
+            } label: {
+                Image(systemName: "chevron.backward").frame(width: 26, height: 26).contentShape(Circle())
+            }.buttonStyle(Press()).glass().help(model.tr("Назад", "Back"))
+                .accessibilityLabel(model.tr("Назад", "Back"))
+        }
+    }
+}
+
 private struct Dashboard: View {
     @ObservedObject var hub: Workspace
     @ObservedObject var model: Model
@@ -986,35 +1065,14 @@ private struct Dashboard: View {
         }
     }
 
-    private var settingsSections: [(String, String)] {
-        [("look", model.tr("Оформление", "Appearance")), ("downloads", model.tr("Загрузки", "Downloads")),
-         ("video", model.tr("Видео и звук", "Video and audio")), ("folders", model.tr("Папки и имена", "Folders and names")),
-         ("space", model.tr("Место на диске", "Storage")), ("system", model.tr("Фоновая работа", "Background")),
-         ("updates", model.tr("Обновления", "Updates")), ("tools", model.tr("Диагностика", "Diagnostics"))]
-    }
-
     var compact: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Mark().frame(width: 26, height: 19)
-                Text("Flow").font(.system(size: 14, weight: .medium))
-                Spacer()
-                if model.settings {
-                    Menu {
-                        ForEach(settingsSections, id: \.0) { section in
-                            Button(section.1) {
-                                hub.show("settings", section: section.0)
-                                model.settings = false
-                            }
-                        }
-                    } label: {
-                        Label(model.tr("Все настройки", "All settings"), systemImage: "slider.horizontal.3")
-                            .foregroundStyle(tint).lineLimit(1)
-                    }.menuStyle(.button).buttonStyle(Press()).fixedSize()
-                    Button { model.settings = false } label: {
-                        Image(systemName: "chevron.backward").frame(width: 26, height: 26)
-                    }.buttonStyle(Press()).glass().help(model.tr("Назад", "Back"))
-                } else {
+            if model.settings {
+                SettingsHeader(model: model, hub: hub)
+            } else {
+                HStack(spacing: 8) {
+                    FlowBrand()
+                    Spacer()
                     if let job = model.current {
                         Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
                     }

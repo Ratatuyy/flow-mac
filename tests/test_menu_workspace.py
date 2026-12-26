@@ -1156,3 +1156,59 @@ async def test_menu_queue_clicks_stay_with_the_selected_job(app, tmp_path, monke
         assert db.get(second)["state"] == "cancelled"
         assert db.get(first)["state"] == "done" and db.get(third)["state"] == "downloading"
         assert not db.job_control(third)
+
+
+@pytest.mark.asyncio
+async def test_settings_categories_keep_drafts_and_reject_late_save(app):
+    from flow.settings_view import GROUPS
+
+    original = config()
+    async with app.run_test(size=(120, 45)) as pilot:
+        look = await tab(app, pilot, "settings")
+        assert find(look, "prefs-language")
+        screens = set()
+        for category in GROUPS:
+            assert app.apply(dict(op="tab", value="settings", id=category))
+            await pilot.pause(.04)
+            view = app.view()
+            assert find(view, "prefs-picker")["facts"]["section"] == category
+            assert view["screen"] not in screens
+            screens.add(view["screen"])
+            if category != "look":
+                assert not {"prefs-language", "setup-open"} & {f["key"] for f in view["fields"]}
+            if category == "downloads":
+                changed = await act(app, pilot, "setting-parallelism", "edit", "3")
+                save = request(changed, "save-settings")
+            if category == "video":
+                assert not app.apply(save)
+                assert not find(view, "prefs-undo")["disabled"]
+                assert find(view, "setting-subtitles")["facts"]["preference"]
+            if category == "space":
+                assert find(view, "setting-min_free_gib")["value"] == "1,074"
+                assert find(view, "setting-temp_limit_gib")["value"] == "2,147"
+        assert config()["parallelism"] == original["parallelism"]
+        await act(app, pilot, "save-settings")
+        assert config()["parallelism"] == 3
+        for key in ("min_free_gib", "temp_limit_gib"):
+            assert config()[key] == original[key]
+
+
+@pytest.mark.asyncio
+async def test_recent_folder_is_one_picker_and_respects_local_only_source(app, tmp_path):
+    local = str(tmp_path / "Film [2026]")
+    cloud = "test-drive:Video"
+    save_config(dict(favorites=[local, cloud], recent=[local]))
+    async with app.run_test(size=(120, 45)) as pilot:
+        view = await tab(app, pilot, "new")
+        assert not any(f["key"] == "location-options" for f in view["fields"])
+        picker = find(view, "favorite")
+        assert picker["text"] == "Избранное и недавние папки"
+        assert len(picker["options"]) == 2 and "Film [2026]" in picker["options"][0]
+        chosen = await act(app, pilot, "favorite", "choose", 0)
+        assert "Film [2026]" in find(chosen, "destination-summary")["text"]
+        assert find(chosen, "favorite")["index"] == -1
+        on_drive = await act(app, pilot, "source-kind", "choose", 3)
+        assert find(on_drive, "favorite")["options"] == picker["options"][:1]
+        save_config(dict(favorites=[cloud], recent=[]))
+        app.refresh_recent_destinations(local_only=True)
+        assert not any(f["key"] == "favorite" for f in app.view()["fields"])

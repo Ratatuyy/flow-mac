@@ -155,7 +155,6 @@ struct WorkspacePage: Decodable {
                 // Filtering the current folder should never move the search field or resize the panel.
                 return min(558, 220 + CGFloat(max(count, 2)) * 56)
             }
-            if page == "settings" && field("prefs-picker")?.index == 0 { return 526 }
             if let jobs = field("jobs"), let rows = jobs.rows {
                 if rows.isEmpty { return Self.emptyQueueHeight }
                 return min(558, CGFloat(233 + 77 * min(rows.count, 5) + (jobs.period == nil ? 0 : 160)))
@@ -175,6 +174,7 @@ struct WorkspacePage: Decodable {
     @Published var page: WorkspacePage?
     @Published var failed = false
     @Published var route = ""
+    @Published private(set) var openingSection: String?
     @Published private var drafts: [String: (Int, String)] = [:]
     @Published private var checks: [String: (Int, Bool)] = [:]
     weak var panel: MenuPanel?
@@ -194,6 +194,8 @@ struct WorkspacePage: Decodable {
         if child == nil { start(preparing: true) }
     }
 
+    var editInFlight: Bool { !drafts.isEmpty || !checks.isEmpty }
+
     func checked(_ field: Field) -> Bool { checks[field.id]?.1 ?? field.on ?? false }
 
     func show(_ tab: String, section: String = "") {
@@ -202,7 +204,10 @@ struct WorkspacePage: Decodable {
             if !first && route != tab { previousSections.append(route) }
         } else { previousSections.removeAll() }
         if first, let page, page.modal.isEmpty, page.page != tab { self.page = nil }
-        route = tab
+        if tab == "settings", !section.isEmpty {
+            openingSection = section == "release" ? "updates" : section
+        }
+        if route != tab { route = tab }
         if child == nil { start() }
         if first { visible(true) }
         if page?.modal.isEmpty != false { send("tab", id: section, value: tab) }
@@ -245,6 +250,7 @@ struct WorkspacePage: Decodable {
         pickerID = nil
         pendingFiles = nil
         previousSections = []
+        openingSection = nil
         busy = 0
     }
 
@@ -306,7 +312,7 @@ struct WorkspacePage: Decodable {
     }
 
     private func receive(_ view: WorkspacePage) {
-        if busy <= view.seq { busy = 0 }
+        if busy > 0 && busy <= view.seq { busy = 0 }
         // A stale response cannot clear an optimistic edit. Its replacement
         // has not arrived yet, so doing so would briefly restore old text.
         guard view.seq >= seq else { return }
@@ -314,6 +320,7 @@ struct WorkspacePage: Decodable {
         if !checks.isEmpty { checks = checks.filter { $0.value.0 > view.seq } }
         if !route.isEmpty && route != view.page { route = view.page }
         page = view
+        if openingSection != nil { openingSection = nil }
         if view.page == "queue" { progressChanged() }
         if let paths = pendingFiles {
             pendingFiles = nil
@@ -837,6 +844,7 @@ struct FlowSegments: View {
     let selected: Int?
     var icons: [String]? = nil
     var target: ScrollTarget? = nil
+    var liftsOnDrag = true
     let select: (Int) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
@@ -874,7 +882,7 @@ struct FlowSegments: View {
         GeometryReader { geo in
             let w = max(1, (geo.size.width - 6) / CGFloat(labels.count))
             let offset = held ?? CGFloat(pending ?? selected ?? 0)
-            let scale = held != nil && !reduced ? CGSize(width: 1.035, height: 1.08) : CGSize(width: 1, height: 1)
+            let scale = liftsOnDrag && held != nil && !reduced ? CGSize(width: 1.035, height: 1.08) : CGSize(width: 1, height: 1)
             let visible = held != nil || pending != nil || selected != nil
             ZStack(alignment: .leading) {
                 lens.frame(width: w).scaleEffect(scale).offset(x: w * offset)
@@ -1013,6 +1021,7 @@ private extension View {
 private extension WorkspacePage {
     var fitsContent: Bool {
         if modal.isEmpty {
+            if page == "settings" { return true }
             if page == "queue", let rows = field("jobs")?.rows { return (1...4).contains(rows.count) }
             return page == "history" && (field("history-table")?.rows?.count ?? 0) < 5
         }
@@ -1034,7 +1043,7 @@ struct WorkspaceView: View {
     }
 
     private var contentHeight: CGFloat {
-        guard let page = hub.page else { return loadingHeight }
+        guard let page = hub.page, page.page == hub.route else { return loadingHeight }
         if page.installation != nil && !hub.failed { return page.preferredHeight }
         if page.fitsContent {
             if let doc = sizes[page.screen + ".doc"], let footer = sizes[page.screen + ".foot"] {
@@ -1063,11 +1072,12 @@ struct WorkspaceView: View {
          MenuTab("help", "questionmark.circle", tr("Помощь", "Help"))]
     }
     private var modal: Bool { hub.page?.modal.isEmpty == false }
+    private var preferences: Bool { !modal && hub.route == "settings" }
     private var loadingHeight: CGFloat {
         if hub.route == "queue" {
             return model.data.count == 0 ? WorkspacePage.emptyQueueHeight : min(558, 393 + CGFloat(model.data.count) * 77)
         }
-        if model.data.count > 0, let panel = hub.panel, panel.presented { return panel.frame.height - 30 }
+        if preferences || model.data.count > 0, let panel = hub.panel, panel.presented { return panel.frame.height - 30 }
         // Without a first snapshot the idle queue would grow to full height
         // and immediately shrink again when the controller responds.
         return 558
@@ -1091,17 +1101,21 @@ struct WorkspaceView: View {
     }
     private var workspace: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
-                Button { hub.goBack() } label: {
-                    Image(systemName: "chevron.backward").foregroundStyle(Color(nsColor: .labelColor))
-                        .frame(width: 26, height: 26).contentShape(Circle())
-                }.buttonStyle(Press()).glass().help(modal ? tr("Назад", "Back") : tr("К сводке", "Back to summary"))
-                Text(!modal && ["queue", "new", "library", "history"].contains(hub.route) ? "Flow" : title).font(.system(size: 15, weight: .medium)).lineLimit(1)
-                Spacer()
-                if !modal {
-                    HeaderActions(model: model, hub: hub, tint: tint)
-                }
-            }.padding(.bottom, 11)
+            if preferences {
+                SettingsHeader(model: model, hub: hub).padding(.bottom, 9)
+            } else {
+                HStack(spacing: 9) {
+                    Button { hub.goBack() } label: {
+                        Image(systemName: "chevron.backward").foregroundStyle(Color(nsColor: .labelColor))
+                            .frame(width: 26, height: 26).contentShape(Circle())
+                    }.buttonStyle(Press()).glass().help(modal ? tr("Назад", "Back") : tr("К сводке", "Back to summary"))
+                    Text(!modal && ["queue", "new", "library", "history"].contains(hub.route) ? "Flow" : title).font(.system(size: 15, weight: .medium)).lineLimit(1)
+                    Spacer()
+                    if !modal {
+                        HeaderActions(model: model, hub: hub, tint: tint)
+                    }
+                }.padding(.bottom, 11)
+            }
             if hub.failed {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(tr("Не удалось открыть раздел. Проверьте очередь перед повторным запуском загрузки.",
@@ -1109,17 +1123,17 @@ struct WorkspaceView: View {
                     Button(tr("Повторить", "Retry")) { hub.show(hub.route) }
                     Button(tr("Открыть терминал", "Open Terminal")) { model.send(hub.route == "queue" ? "queue" : "add") }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let page = hub.page {
+            } else if let page = hub.page, page.page == hub.route || (!preferences && page.page != "settings") {
                 ZStack(alignment: .top) {
                     FormBody(hub: hub, model: model, page: page, tint: tint, scrollTarget: scrollTarget,
                              documentHeight: sizes[page.screen + ".doc"], availableHeight: heightLimit - 37)
                         .id(page.screen).allowsHitTesting(page.page == hub.route).transition(.opacity)
                         .opacity(page.page == hub.route ? 1 : 0.55)
                         .animation(transition, value: hub.route)
-                    if !modal {
+                    if !modal && !preferences {
                         let pages = Array(tabs.prefix(4))
                         FlowSegments(labels: pages.map(\.name), selected: pages.firstIndex { $0.id == hub.route },
-                                     target: scrollTarget) { index in
+                                     target: scrollTarget, liftsOnDrag: false) { index in
                             if pages[index].id != hub.route { hub.show(pages[index].id) }
                         }
                     }
@@ -1151,7 +1165,7 @@ struct WorkspaceView: View {
         }
         .animation(transition, value: hub.page?.screen)
         .onPreferenceChange(FormSize.self) { value in
-            guard let page = hub.page, page.fitsContent,
+            guard let page = hub.page, page.page == hub.route, page.fitsContent,
                   value[page.screen + ".doc"] != nil, value[page.screen + ".foot"] != nil else { return }
             // A longer title or expanded error belongs inside the scroll view.
             // Refit its document only for a different queue size or chart state.
@@ -1281,7 +1295,12 @@ private struct FormBody: View {
     let scrollTarget: ScrollTarget
     let documentHeight: CGFloat?
     let availableHeight: CGFloat
-    var underTabs: Bool { page.modal.isEmpty }
+    var underTabs: Bool { page.modal.isEmpty && page.page != "settings" }
+    var topInset: CGFloat {
+        if underTabs { return WorkspaceControls.height + 16 }
+        // The header already contributes 9–11 points above a sheet.
+        return page.modal == "QuickSetup" || page.modal.isEmpty ? 6 : 10
+    }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var showTotals = false
     @State private var showFile = false
@@ -1340,8 +1359,8 @@ private struct FormBody: View {
             if ["AudioPicker", "FilePreview"].contains(page.modal) && field.kind == "heading" { return false }
             if field.key.hasPrefix("palette-") { return field.key == "palette-flow-dark" }
             if page.modal == "DestinationPicker", field.id == page.fields.first?.id { return false }
-            if field.kind == "heading", field.label == page.field("prefs-picker")?.selectedTitle { return false }
             switch field.key {
+            case "prefs-picker", "prefs-state": return false
             case "version-plan", "watch-home", "detail-stats", "detail-chart-note", "detail-current-speed",
                     "setup-language": return false
             case "setup-tools-note": return page.field("setup-live") == nil
@@ -1364,7 +1383,6 @@ private struct FormBody: View {
                  "play-web", "download-video", "tp-none", "help-more", "cloud-source-picker":
                 return !pairedKeys.contains(field.key)
             case "job-summary": return false
-            case "prefs-state": return field.label != tr("Сохранено", "Saved")
             default: return !field.key.hasPrefix("variant-local-") && !field.key.hasPrefix("variant-dest-")
             }
         }
@@ -1416,7 +1434,14 @@ private struct FormBody: View {
                     // Keep SwiftUI from instantiating the entire tree of
                     // possible controls inside every scroll/layout modifier.
                     // The controller's field id above owns row identity.
-                    VStack(alignment: .leading, spacing: 9) { AnyView(line(field)) }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if page.page == "settings", page.modal.isEmpty, let heading = preferenceGroup(field.key) {
+                            if field.id != fields.first?.id { Divider().padding(.vertical, 2) }
+                            Text(heading).font(.system(size: 12, weight: .medium))
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        AnyView(line(field))
+                    }
                         .padding(.leading, field.depth > 0 ? 7 : 0).padding(.bottom, 9)
                         .fixedSize(horizontal: false, vertical: true)
                         .background {
@@ -1444,7 +1469,7 @@ private struct FormBody: View {
             ScrollViewReader { reader in
                 ScrollView {
                     rows(fields)
-                        .padding(.top, underTabs ? WorkspaceControls.height + 16 : 19).padding(.bottom, 8)
+                        .padding(.top, topInset).padding(.bottom, 8)
                         .padding(.trailing, 14)
                         .animation(unfold, value: fields.filter { $0.depth == 0 }.map(\.id))
                         .measured(for: page, part: ".doc")
@@ -1458,7 +1483,7 @@ private struct FormBody: View {
                             .init(color: .black.opacity(0.09), location: 0.56),
                             .init(color: .black.opacity(0.24), location: 0.71),
                             .init(color: .black, location: 1)
-                        ], startPoint: .top, endPoint: .bottom).frame(height: underTabs ? WorkspaceControls.height + 13 : 18)
+                        ], startPoint: .top, endPoint: .bottom).frame(height: topInset - (underTabs ? 3 : 1))
                         Color.black
                         LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 16)
                     }
@@ -1468,7 +1493,6 @@ private struct FormBody: View {
                 .onChange(of: page.field("library-summary")?.label) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("cloud-path")?.label) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("setup-step")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
-                .onChange(of: page.field("prefs-picker")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: showFile) { opened in
                     reveal(opened ? page.field("detail-file")?.id : nil)
                 }
@@ -1567,7 +1591,28 @@ private struct FormBody: View {
                 Divider().padding(.top, 5)
                 summary(totals).padding(.top, 5).padding(.bottom, 7)
             }
-            if !footer.isEmpty {
+            if page.page == "settings", page.modal.isEmpty,
+               let undo = page.field("prefs-undo"), let save = page.field("save-settings") {
+                Divider().padding(.top, 3).padding(.bottom, 10)
+                HStack {
+                    if undo.disabled {
+                        Label(tr("Сохранено", "Saved"), systemImage: "checkmark").foregroundStyle(.secondary)
+                    } else {
+                        Button(tr("Отменить изменения", "Discard changes")) {
+                            hub.send("press", id: undo.id, from: page)
+                        }.buttonStyle(Press())
+                    }
+                    Spacer()
+                    Button {
+                        if undo.disabled { hub.goBack() }
+                        else { hub.send("press", id: save.id, from: page) }
+                    } label: {
+                        Text(undo.disabled ? tr("Готово", "Done") : save.label)
+                            .padding(.horizontal, 14).frame(height: 27).contentShape(Capsule())
+                    }.buttonStyle(Press()).glass().disabled(save.disabled || hub.editInFlight)
+                        .keyboardShortcut(.defaultAction)
+                }.frame(height: 28)
+            } else if !footer.isEmpty {
                 if page.field("queue-totals") == nil {
                     Divider().padding(.top, 3).padding(.bottom, 11)
                 }
@@ -1818,10 +1863,7 @@ private struct FormBody: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 7) {
-                        Text(tr("Русский", "English"))
-                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10))
-                    }.padding(.horizontal, 11).frame(height: 28).background(.primary.opacity(0.085), in: Capsule())
+                    MenuChoiceLabel(title: tr("Русский", "English"))
                 }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).fixedSize()
             }
         } else if f.key == "setup-drive-note" && f.label.hasPrefix("✓") {
@@ -1849,8 +1891,10 @@ private struct FormBody: View {
             setupStep(f)
         } else if f.facts?["task"] != nil {
             toolLine(f)
+        } else if f.key == "prefs-layout" {
+            labeled(f, tr("Вид терминала", "Terminal layout"))
         } else if let name = f.facts?["preference"] {
-            labeled(f, name)
+            preference(f, name)
         } else if let key = pairs[f.key], let partner = page.field(key) {
             HStack(spacing: 8) {
                 action(f)
@@ -1885,7 +1929,7 @@ private struct FormBody: View {
         case 2: prompt = tr("Путь к файлу или папке", "File or folder path")
         default: prompt = tr("Вставьте одну или несколько ссылок", "Paste one or more links")
         }
-        return ["sources": prompt, "browser-path": tr("Путь", "Path")]
+        return ["sources": prompt, "browser-path": tr("Путь", "Path"), "setting-rate_limit": tr("Без лимита", "Unlimited")]
     }
 
     @ViewBuilder func control(_ f: Field) -> some View {
@@ -1921,13 +1965,7 @@ private struct FormBody: View {
                     }
                 }
             } label: {
-                HStack(spacing: 7) {
-                    Text(menuTitle(f))
-                        .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .medium)).foregroundStyle(secondaryInk)
-                }.padding(.horizontal, 11).frame(minHeight: 28).contentShape(Capsule())
-                    .background(.primary.opacity(0.085), in: Capsule())
+                MenuChoiceLabel(title: menuTitle(f), lines: 2)
             }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
         case "input":
             let prompt = placeholders[f.key] ?? (f.key == "help-search" ? tr("Поиск по вопросам", "Search questions") : f.label)
@@ -1941,7 +1979,7 @@ private struct FormBody: View {
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                     TextField("", text: value)
-                        .textFieldStyle(.plain).lineLimit(1...4).accessibilityLabel(prompt)
+                        .textFieldStyle(.plain).lineLimit(1...(f.key.hasPrefix("setting-") ? 1 : 4)).accessibilityLabel(prompt)
                 }
                 if f.key.contains("search"), !value.wrappedValue.isEmpty {
                     let clear = tr("Очистить поиск", "Clear search")
@@ -2216,6 +2254,49 @@ private struct FormBody: View {
 
 // Compact rows keep the actual selection visible when the editors are folded.
 private extension FormBody {
+    private func preferenceGroup(_ key: String) -> String? {
+        switch key {
+        case "setting-watch_show_progress": return tr("Вкладка «Смотреть»", "Watch tab")
+        case "setting-mode": return tr("Новые загрузки", "New downloads")
+        case "setting-rate_limit": return tr("Скорость и очистка", "Speed and cleanup")
+        case "setting-quality": return tr("Видео", "Video")
+        case "setting-audio_only": return tr("Звук и субтитры", "Audio and subtitles")
+        case "setting-metadata": return tr("Сведения о файле", "File details")
+        case "setting-destination": return tr("Расположение файлов", "File locations")
+        case "setting-movie_folders": return tr("Организация медиатеки", "Library organization")
+        case "setting-background": return tr("Работа приложения", "App behavior")
+        case "setting-notifications": return tr("Уведомления", "Notifications")
+        case "setting-youtube_chrome_flow": return tr("Вход в YouTube", "YouTube sign-in")
+        case "doctor": return tr("Состояние Flow", "Flow health")
+        case "setting-temp_dir": return tr("Временные файлы", "Temporary files")
+        case "video-versions": return tr("Компоненты", "Components")
+        default: return nil
+        }
+    }
+
+    @ViewBuilder private func preference(_ f: Field, _ label: String) -> some View {
+        let numeric = ["setting-parallelism", "setting-retries", "setting-min_free_gib", "setting-temp_limit_gib"].contains(f.key)
+        if f.kind == "input" && !numeric {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(label).font(.system(size: 12)).foregroundStyle(secondaryInk)
+                control(f).disabled(f.disabled).accessibilityLabel(label)
+            }
+        } else {
+            let title = f.key == "setting-background" ? tr("Продолжать загрузки после выхода из Flow", "Keep downloading after quitting Flow") : label
+            labeled(f, title)
+        }
+        if f.key == "setting-parallelism" {
+            Text(tr("Максимум одновременных загрузок.", "Maximum simultaneous downloads."))
+                .foregroundStyle(secondaryInk).font(.caption)
+        } else if f.key == "setting-rate_limit" {
+            Text(tr("Без лимита — пустое поле. 5M ≈ 5 МБ/с.", "Leave blank for full speed. 5M ≈ 5 MB/s."))
+                .foregroundStyle(secondaryInk).font(.caption)
+        } else if f.key == "setting-menu_bar" && !hub.checked(f) {
+            Text(tr("После сохранения вернуть значок можно через Терминал.", "After saving, use Terminal to restore the icon."))
+                .foregroundStyle(secondaryInk).font(.caption)
+        }
+    }
+
     func menuTitle(_ f: Field) -> String {
         switch f.key {
         case "container", "mode":
@@ -2231,7 +2312,8 @@ private extension FormBody {
             HStack(spacing: 5) {
                 Text(name).foregroundStyle(secondaryInk).font(.system(size: 12))
                 Spacer(minLength: 2)
-                AnyView(control(f)).frame(maxWidth: f.kind == "input" ? 62 : nil, alignment: .trailing)
+                AnyView(control(f)).frame(maxWidth: f.kind == "input" ? (f.key.hasSuffix("_gib") ? 118 : 62) : nil, alignment: .trailing)
+                    .accessibilityLabel(name)
                     .fixedSize(horizontal: false, vertical: true)
                     .disabled(f.disabled).opacity(f.disabled ? 0.52 : 1)
             }

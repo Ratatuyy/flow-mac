@@ -841,15 +841,12 @@ class FlowApp(App):
                     with Horizontal(classes="row", id="destination-row"):
                         yield Static(destination_label(cfg["destination"]), id="destination-summary")
                         yield Button(_t("Изменить папку…"), id="browse")
-                    with Collapsible(title=_t("Недавние папки"), id="location-options", collapsed=True):
-                        yield Input(
-                            cfg["destination"], id="destination", classes="hidden"
-                        )
-                        yield Select(
-                            [(x, x) for x in dict.fromkeys(cfg["favorites"] + cfg["recent"])],
-                            prompt=_t("Избранные и недавние папки"),
-                            id="favorite",
-                        )
+                    yield Input(cfg["destination"], id="destination", classes="hidden")
+                    paths = dict.fromkeys(cfg["favorites"] + cfg["recent"])
+                    recent = Select([(Text(destination_label(x)), x) for x in paths],
+                                    prompt=_t("Избранное и недавние папки"), id="favorite")
+                    recent.display = bool(paths)
+                    yield recent
                     yield Static(_t("3. Что сохранится"), id="save-heading", classes="section")
                     yield Static("", id="download-summary", classes="muted")
                     yield Static("", id="version-plan", classes="muted")
@@ -1897,9 +1894,7 @@ class FlowApp(App):
             self.query_one("#destination", Input).value = p
             self.query_one("#setting-destination", Input).value = p
             self.query_one(Preferences).remember(destination=p)
-            choices = list(dict.fromkeys(cfg["favorites"] + recent))
-            self.query_one("#favorite", Select).set_options([(x, x) for x in choices])
-            self.query_one("#location-options").display = True
+            self.refresh_recent_destinations(local_only=False)
 
     def pick_cloud_source(self):
         from .cloud_picker import CloudSourcePicker
@@ -1931,8 +1926,9 @@ class FlowApp(App):
         choices = list(dict.fromkeys(cfg["favorites"] + cfg["recent"]))
         if local_only:
             choices = [path for path in choices if not remote(path)]
-        self.query_one("#location-options").display = bool(choices)
-        self.query_one("#favorite", Select).set_options([(path, path) for path in choices])
+        picker = self.query_one("#favorite", Select)
+        picker.display = bool(choices)
+        picker.set_options([(Text(destination_label(path)), path) for path in choices])
 
     def cloud_destination_choice(self, choice):
         if choice:
@@ -2085,6 +2081,8 @@ class FlowApp(App):
     @on(Select.Changed, "#favorite")
     def favorite_changed(self, event):
         if self.is_running and self.screen_stack and event.value != Select.BLANK:
+            # The current destination is already shown above this shortcut.
+            event.select.value = Select.BLANK
             if self.query_one("#source-kind", Select).value == "cloud":
                 self.cloud_destination_chosen(str(event.value))
             else:
@@ -3035,14 +3033,12 @@ class FlowApp(App):
                 clouds = _t("Облака недоступны. Для Google Диска проверьте rclone в диагностике.")
             from .capacity import mounted_volumes
             disks = mounted_volumes()
-            text = (
-                _t("Облака: ")
-                + clouds
-                + _t("\n\nНакопители: ")
-                + ", ".join(disks)
-                + _t("\n\nИзбранное:\n")
-                + "\n".join(config()["favorites"])
-            )
+            favorites = config()["favorites"]
+            text = _t("Облака: ") + clouds
+            if disks:
+                text += _t("\n\nНакопители: ") + ", ".join(disks)
+            if favorites:
+                text += _t("\n\nИзбранное:\n") + "\n".join(favorites)
             self.app.call_from_thread(self.query_one("#storage-list", Static).update, Text(text))
         except Exception as e:
             self.app.call_from_thread(self.notify, str(e), severity="error")

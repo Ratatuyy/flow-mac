@@ -35,7 +35,7 @@ from .menubar import menu_theme, time_text
 from .playback_view import PlaybackGraph
 from .queue_view import QueueTotals
 from .safety import FlowError, redacted, remote
-from .settings_view import GROUPS, Preferences
+from .settings_view import GROUPS, SPACE, Preferences, displayed
 from .source_issues import explain
 from .ui import FlowApp, destination_label
 
@@ -561,8 +561,11 @@ class Workspace(FlowApp):
             page = self.query_one(HelpView).page
             data = dict(kind="manual", text=i18n.help_path("help-brief" if page == "brief" else "help").read_text(encoding="utf-8"))
         elif isinstance(widget, Static):
-            if "prefs-title" in widget.classes and widget.parent.id == "page-space":
-                yield base | dict(key="capacity", kind="capacity", rows=free_space(self.capacity_info))
+            if "prefs-title" in widget.classes:
+                if widget.parent.id == "page-space":
+                    yield base | dict(key="capacity", kind="capacity", rows=free_space(self.capacity_info))
+                return  # The native header already shows the current category.
+            if "layout-title" in widget.classes:
                 return
             value = text(widget)
             if not value:
@@ -586,7 +589,7 @@ class Workspace(FlowApp):
                 return
             if name == "detail-chart-note":
                 return
-            if "prefs-intro" in widget.classes and widget.parent.id in {"page-downloads", "page-system", "page-folders", "page-tools"}:
+            if "prefs-intro" in widget.classes and widget.parent.id not in {"page-look", "page-space", "page-updates"}:
                 return
             if "pref-label" in widget.classes and widget.parent.query("#setting-cookie_file"):
                 return
@@ -700,12 +703,27 @@ class Workspace(FlowApp):
         root = self.screen if modal else self.query_one("#" + tab)
         self.actions = {}
         fields = list(self.controls(root))
+        screen = self.handle(root)
         if tab == "settings" and not modal:
-            # One accessible row for each label and its setting.
+            preferences = root.query_one(Preferences)
+            section = preferences.page
+            # Give each category its own scroll position and measurement. A delayed
+            # Save or Choose from the previous screen must not target the next one.
+            screen += "." + section
             compact = []
             for f in fields:
-                if (compact and compact[-1]["kind"] == "label" and
-                        (f["kind"] in {"toggle", "select"} or f["key"] in {"setting-retries", "setting-parallelism"})):
+                if f["key"] in {"prefs-language", "setup-open"} and section != "look":
+                    self.actions.pop(f["id"], None)
+                    continue
+                if f["key"] == "prefs-picker":
+                    f["facts"] = {"section": section}
+                key = f["key"].removeprefix("setting-")
+                if key in SPACE and f["value"] == displayed(key, preferences.original[key]):
+                    # Format only untouched values. Saving a different field must
+                    # never round the actual byte limit or rewrite a partial edit.
+                    amount = f'{float(f["value"]):.3f}'.rstrip("0").rstrip(".")
+                    f["value"] = amount.replace(".", ",") if i18n.LANGUAGE == "ru" else amount
+                if compact and compact[-1]["kind"] == "label" and f["key"].startswith("setting-"):
                     f["facts"] = dict(preference=compact.pop()["text"])
                 compact.append(f)
             fields = compact
@@ -721,11 +739,11 @@ class Workspace(FlowApp):
             self.choice_revision = str(next(self.serial))
         # The view identity changes when a dialog opens or the selected item
         # changes. A late click must never act on the new selection.
-        signature = (self.handle(root), getattr(root, "step", None), target)
+        signature = (screen, getattr(root, "step", None), target)
         if signature != getattr(self, "_view_signature", None):
             self._view_signature = signature
             self.revision = str(next(self.serial))
-        return dict(page=tab, modal=type(root).__name__ if modal else "", screen=self.handle(root),
+        return dict(page=tab, modal=type(root).__name__ if modal else "", screen=screen,
                     revision=self.revision, choices=self.choice_revision, fields=fields, picker=self.picker,
                     notice=self.banner if time.monotonic() < self.expiry else "", warning=self.warning, problem=self.problem,
                     loading=self.loading(tab, modal), theme=menu_theme(self.theme))

@@ -1,4 +1,4 @@
-# Flow 1.21.3 · User guide
+# Flow 1.21.4 · User guide
 
 ## Get started
 
@@ -63,12 +63,12 @@ To start, click **Add**, choose the source, check the folder and start the trans
 
 Select a queue item to manage it or view details. Completed transfers are in History. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.
 
-Right-click the icon or use the gear to choose indicators and drag rows into the order you want.
+Right-click the icon or click the gear to open Menu bar and window. Drag rows to reorder them. Indicator changes take effect immediately. Click the category at the top to switch to Appearance, Downloads or other preferences. Click Save for these settings. The arrow on the right takes you back.
 
 - **Quit Flow** removes the icon until you reopen Flow.app from Applications. Downloads continue in the background by default.
-- To keep the icon hidden on future launches, open **All settings → Background**, turn off **Show Flow in the menu bar**, save and confirm. The shortcut will then open Terminal. Restore the icon in the same settings or run `~/.local/bin/flow menubar on` in Terminal.
+- To keep the icon hidden on future launches, open **Settings → Background**, turn off **Show Flow in the menu bar**, save and confirm. The shortcut will then open Terminal. Restore the icon in the same settings or run `~/.local/bin/flow menubar on` in Terminal.
 
-Flow builds the menu helper locally on first launch. It requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
+The DMG includes the menu helper. Source installations build the helper locally on first launch, which requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 
 ## Watch from Drive
 

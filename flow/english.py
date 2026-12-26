@@ -854,7 +854,7 @@ EN = {
     '2. Куда сохранить': '2. Save to',
     'Изменить папку…': 'Change folder…',
     'Недавние папки': 'Recent folders',
-    'Избранные и недавние папки': 'Favorite and recent folders',
+    'Избранное и недавние папки': 'Favorites and recent folders',
     '3. Что сохранится': '3. What to save',
     'Выбрать версии…': 'Choose versions…',
     'Аудиодорожки…': 'Audio tracks…',
