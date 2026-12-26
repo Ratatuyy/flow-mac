@@ -250,6 +250,7 @@ async def test_late_queue_events_after_table_is_removed_leave_job_intact(tmp_pat
 
 
 async def test_cloud_source_finder_uses_verified_remote_and_falls_back(tmp_path, monkeypatch):
+    import asyncio
     from textual.widgets import Button, Select
     from flow.cloud_picker import CloudSourcePicker
     from flow.config import save_config
@@ -269,7 +270,9 @@ async def test_cloud_source_finder_uses_verified_remote_and_falls_back(tmp_path,
         app.query_one("#source-kind", Select).value = "cloud"
         await pilot.pause()
         app.query_one("#native-file", Button).press()
-        await pilot.pause(.25)
+        async with asyncio.timeout(5):
+            while not app.cloud_source:
+                await pilot.pause(.03)
         assert app.cloud_source == ("cloud:Video.mp4", entry)
 
         def missing(remote):
@@ -277,6 +280,9 @@ async def test_cloud_source_finder_uses_verified_remote_and_falls_back(tmp_path,
 
         monkeypatch.setattr("flow.drive_folders.finder_root", missing)
         app.query_one("#native-source-folder", Button).press()
-        await pilot.pause(.25)
-        assert isinstance(app.screen, CloudSourcePicker)
+        # Opening the fallback screen and receiving its listing are separate
+        # worker callbacks. Wait for both, including on a busy CI runner.
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, CloudSourcePicker) or not app.screen.entries:
+                await pilot.pause(.03)
         assert app.screen.entries == [entry]
