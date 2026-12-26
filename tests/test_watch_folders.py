@@ -160,7 +160,8 @@ def test_new_watch_api_metadata_auth_resume_and_direct_4k(monkeypatch):
     params = {'token': token()}
     opens = []
     monkeypatch.setattr('flow.watch.external_player', lambda: 'IINA')
-    monkeypatch.setattr(server.player_sync, 'open', lambda *args: opens.append(args))
+    seeks = []
+    monkeypatch.setattr(server.player_sync, 'open', lambda *args, **kw: (opens.append(args), seeks.append(kw)))
     try:
         with httpx.Client(base_url=base, trust_env=False) as client:
             assert client.get('/player').status_code == 403
@@ -180,7 +181,13 @@ def test_new_watch_api_metadata_auth_resume_and_direct_4k(monkeypatch):
             assert client.post('/api/open-player', params=params, json={'path': 'own.mp4'}).json()['opened'] == 'IINA'
             assert opens[-1][0:2] == ('cloud:owned', 'own.mp4') and opens[-1][-1] == 123
             client.post('/api/open-player', params=params, json={'path': 'own.mp4', 'from_start': True})
-            assert opens[-1][-1] == 0
+            assert opens[-1][-1] == 0 and not seeks[-1]
+            for at in (0, 151):
+                response = client.post('/api/open-player', params=params, json={'path': 'own.mp4', 'start': at})
+                assert response.status_code == 200 and opens[-1][-1] == at and seeks[-1] == {'seek': True}
+            for invalid in (-1, True, '12', 10**8):
+                response = client.post('/api/open-player', params=params, json={'path': 'own.mp4', 'start': invalid})
+                assert response.status_code == 400
             response = client.post('/api/browser-resume', params=params, json={'path': 'own.mp4'})
             assert response.status_code == 200 and response.json()['positions']['own.mp4'] == 123
             assert client.post('/api/browser-resume', json={'path': 'own.mp4'}).status_code == 403
@@ -505,3 +512,85 @@ async def test_watch_download_cancelled_folder_picker_adds_nothing(monkeypatch):
         view.download_video({'Name':'own.mp4','rel':'own.mp4','Size':100})
         await pilot.pause(.2)
         assert not isinstance(app.screen,WatchDownload) and not Database().jobs()
+
+
+def test_watch_listing_does_not_block_media_or_duplicate_same_request():
+    from concurrent.futures import ThreadPoolExecutor
+    from flow.watch import MetadataCache
+    cache = MetadataCache()
+    ready, finish = threading.Event(), threading.Event()
+
+    def listing():
+        ready.set()
+        assert finish.wait(5)
+        return ["Clip"]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(cache.get, ("list", "folder"), listing)
+        try:
+            assert ready.wait(3)
+            other = pool.submit(cache.get, ("list", "folder"), lambda: pytest.fail("Repeated listing"))
+            cached = pool.submit(cache.get, ("stat", "Clip"), lambda: 100)
+            assert cached.result(timeout=2) == 100
+        finally:
+            finish.set()
+        assert first.result() == other.result() == ["Clip"]
+
+
+def test_watch_cache_expiry_and_local_folder_boundaries(monkeypatch, tmp_path):
+    from flow.watch_library import FolderCache, local_entries, local_item, local_info
+    from flow.safety import FlowError
+    from types import SimpleNamespace
+
+    cache = FolderCache()
+    cache.put("cloud:", "", [])
+    assert cache.get("cloud:", "") == [] and cache.get("other:", "") is None
+    cache.rows["cloud:", ""] = (-300, [])
+    assert cache.get("cloud:", "") is None
+
+    root = tmp_path.resolve() / "Library"
+    root.mkdir()
+    (root / "outside").symlink_to(tmp_path, target_is_directory=True)
+    (root / "Clip.mp4").write_bytes(b"test")
+    with pytest.raises(FlowError):
+        local_item(str(root), "outside/Library")
+    with pytest.raises(FlowError):
+        local_item(str(root), "../Library")
+    item, = local_entries(str(root), "")
+    assert not item["Info"]
+    monkeypatch.setattr("flow.watch_library.tool", lambda name: name)
+    def probe(args, **kwargs):
+        assert args[-1] == str(root / "Clip.mp4") and args[args.index("-protocol_whitelist") + 1] == "file"
+        return SimpleNamespace(stdout=json.dumps(dict(streams=[], format={"duration": 171})))
+    monkeypatch.setattr("flow.watch_library.subprocess.run", probe)
+    assert local_info(str(root), dict(item, rel=item["Path"]))["duration"] == 171
+    assert local_entries(str(root), "")[0]["Info"]["duration"] == 171
+    (root / "Clip.mp4").write_bytes(b"changed")
+    assert not local_entries(str(root), "")[0]["Info"]
+
+
+def test_browser_timeline_overrides_resume_even_at_zero():
+    import subprocess
+    from pathlib import Path
+
+    source = (Path(__file__).parents[1] / 'flow/watch.js').read_text()
+    play = source[source.index("async function play("):source.index("function adjacent(")]
+    initialize = source[source.index("async function initialize()"):source.rindex("initialize();")]
+    script = """
+    const location={origin:'',pathname:'/player'}, document={}, nodes={};
+    const $=id=>nodes[id]??={scrollIntoView(){}};
+    const video=nodes.video={pause(){},removeAttribute(){},load(){this.currentTime=0;},duration:600,style:{}};
+    const endpoint=path=>path, releaseBrowser=()=>{},savePosition=()=>{},showBuffer=()=>{},render=()=>{};
+    let playVersion=0,positions={},playlist=[],entries=[],hls=null,originalPlayback=false;
+    let fetch=async path=>({ok:true,json:async()=>path==='/api/positions'?{positions:{clip:333}}:{mode:'direct'}});
+    """ + play + initialize + """
+    (async()=>{
+        for (const [query, expected] of [['',333],['&start=0',0],['&start=45',45],['&start=599',599],['&start=-1',333]]) {
+            location.search='?path=clip'+query;
+            await initialize();
+            video.onloadedmetadata();
+            if(video.currentTime!==expected) throw Error('Wrong start: '+video.currentTime);
+        }
+    })().catch(e=>{console.error(e);process.exit(1);});
+    """
+    subprocess.run(["node", "-e", script], check=True, timeout=10)

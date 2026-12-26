@@ -29,6 +29,7 @@ class MetadataCache:
     def __init__(self):
         self.values = {}
         self.lock = threading.RLock()
+        self.loading = {}
 
     def put(self, key, value):
         with self.lock:
@@ -37,14 +38,26 @@ class MetadataCache:
                 self.values.pop(next(iter(self.values)))
 
     def get(self, key, loader):
-        with self.lock:
-            cached = self.values.get(key)
-            if cached and time.monotonic() - cached[0] < 30:
-                return cached[1]
+        # A slow Drive folder must not stall reads for the current video or
+        # another folder. Only callers asking for this same key wait together.
+        while True:
+            with self.lock:
+                cached = self.values.get(key)
+                if cached and time.monotonic() - cached[0] < 30:
+                    return cached[1]
+                pending = self.loading.get(key)
+                if pending is None:
+                    self.loading[key] = pending = threading.Event()
+                    break
+            pending.wait()
+        try:
             value = loader()
             if value is not None:
                 self.put(key, value)
             return value
+        finally:
+            with self.lock:
+                self.loading.pop(key).set()
 
 
 METADATA = MetadataCache()
@@ -75,7 +88,8 @@ def watch_positions(root, path=None, position=None):
             libraries = json.loads(row[0])
         else:
             old = c.execute("SELECT value FROM settings WHERE key='watch_positions'").fetchone()
-            libraries = {root: json.loads(old[0]) if old else {}}
+            legacy_root = config()['watch_root'] if root.startswith('/') else root
+            libraries = {legacy_root: json.loads(old[0]) if old else {}}
         values = libraries.setdefault(root, {})
         if path is not None:
             if not isinstance(position, (int, float)) or not math.isfinite(position) or not 0 <= position <= 1e7:
@@ -243,6 +257,7 @@ class Handler(BaseHTTPRequestHandler):
                         "show_progress": config()["watch_show_progress"],
                         "positions": watch_positions(root),
                         "player": external_player(),
+                        "timeline": True,
                     },
                 )
             elif parsed.path == "/media":
@@ -349,9 +364,15 @@ class Handler(BaseHTTPRequestHandler):
                     if info and self.server.prepared.ready(path, info):
                         from .watch_cache import identity
                         url += '&prepared=' + identity(path, info)
-                position = 0 if data.get('from_start') else watch_positions(config()['watch_root']).get(rel, 0)
+                root = config()['watch_root']
+                if 'start' in data:
+                    position = data['start']
+                    if type(position) not in (int, float) or not 0 <= position <= 7 * 86400:
+                        raise FlowError(_t('Неверная позиция просмотра'))
+                else:
+                    position = 0 if data.get('from_start') else watch_positions(root).get(rel, 0)
                 if player == 'IINA' and hasattr(self.server, 'player_sync'):
-                    self.server.player_sync.open(config()['watch_root'], rel, url, position)
+                    self.server.player_sync.open(root, rel, url, position, **({'seek': True} if 'start' in data else {}))
                     result = subprocess.CompletedProcess([], 0)
                 else:
                     result = subprocess.run(player_command(player, url, rel), capture_output=True, timeout=10)
@@ -397,10 +418,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": _t("Не удалось подготовить просмотр. Повторите или откройте оригинал в IINA.")})
 
     def entries(self, root, rel, refresh=False):
-        from .watch_catalog import cached
-        entries = folder_entries(join(root, rel) if rel else root, refresh=refresh)
-        return [{**f, 'Info': cached(join(root, join(rel, f['Path']) if rel else f['Path']), f.get('Size', 0))}
-                for f in entries]
+        from .watch_library import with_info
+        folder = join(root, rel) if rel else root
+        return with_info(folder, folder_entries(folder, refresh=refresh))
 
     def original(self, rel, start):
         import math

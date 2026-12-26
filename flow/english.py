@@ -827,6 +827,7 @@ EN = {
     'Остановить сервер просмотра': 'Stop playback server',
     'Файл': 'File',
     'Проверка': 'Check',
+    'Чтобы начать с выбранной секунды, нужно перезапустить службу просмотра. Текущий поток и подготовка видео прервутся. Очередь загрузок продолжит работу. Перезапустить?': 'Starting at a chosen time requires restarting the playback service. This interrupts current streams and video preparation. Downloads will continue. Restart now?',
     'Сервер просмотра остановлен. При открытии следующего видео он запустится снова.': 'Playback server stopped. Opening a video will restart it.',
     'Выберите плейлист': 'Choose a playlist',
     'Проверяем…': 'Checking…',

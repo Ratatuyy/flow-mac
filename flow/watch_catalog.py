@@ -6,7 +6,7 @@ from .config import pretty_bytes
 from .i18n import translate as _t
 
 
-def remember(location, size, info):
+def remember(location, size, info, *, mtime=None):
     if 'streams' in info:
         from .variants import video_stream
         stream = video_stream(info) or {}
@@ -16,7 +16,10 @@ def remember(location, size, info):
     duration = float(info.get('duration') or 0)
     if not math.isfinite(duration) or duration <= 0:
         return
+    if mtime is not None:
+        info = dict(info, mtime=mtime)
     Database().set_setting('watch-info:' + location, {'size': size, **info})
+    return info
 
 
 def cached(location, size):
@@ -35,9 +38,8 @@ def file_label(entry, info=None, position=0, show_progress=True):
     if entry['IsDir']:
         return _t('Папка · открыть')
     info = info or {}
-    suffix = PurePosixPath(entry['Name']).suffix.lower()
-    from .variants import VIDEO_SUFFIXES
-    timed = suffix in VIDEO_SUFFIXES or suffix in ('.mp3', '.m4a', '.flac', '.opus', '.ogg')
+    from .watch_library import media_kind
+    timed = media_kind(entry) in ('video', 'audio')
     parts = ([clock(info['duration']) if info.get('duration') else _t('Длительность уточняется')] if timed else [])
     parts.append(pretty_bytes(entry.get('Size', 0)))
     if info.get('width') and info.get('height'):

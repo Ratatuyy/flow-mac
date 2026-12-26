@@ -1,4 +1,4 @@
-# Flow 1.21.4 · User guide
+# Flow 1.22.0 · User guide
 
 ## Get started
 
@@ -70,7 +70,13 @@ Right-click the icon or click the gear to open Menu bar and window. Drag rows to
 
 The DMG includes the menu helper. Source installations build the helper locally on first launch, which requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 
-## Watch from Drive
+## Watch from Drive and your Mac
+
+In the menu bar, open **Watch**. Choose **Google Drive**, **Downloads folder** or **Choose folder…** next to Refresh. If the download destination is in the cloud, Downloads opens your Mac’s Downloads folder. Local videos open in IINA. Other local files can be revealed in Finder. Your folder stays private to the desktop app.
+
+Once the duration is known, hover over the timeline to preview a time. Choose a player next to the clock and click the timeline to start at that second. The regular player button resumes from the saved position. Browser autoplay rules may require another click on ▶.
+
+The gray segment ahead of the playhead shows the buffer reported by the player. **Details** shows available transfer and buffer measurements. Seeking can cause repeat reads. Search appears at the root and in folders with more than ten items. Refresh reloads the Drive listing. Select a Drive document or archive and choose **Download…** to save a copy.
 
 Open a folder in **Watch** and select a video. IINA plays the selected version. Browser support depends on the codec. Try compatibility mode up to 1080p if needed. For slow connections, prepare the file in advance and wait for it to finish before watching. This uses storage on your Mac.
 

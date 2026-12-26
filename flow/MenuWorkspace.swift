@@ -39,8 +39,8 @@ struct TransferReading: Decodable, Equatable {
 struct LibraryEntry: Decodable, Equatable {
     let name, caption: String
     let folder: Bool
-    let position: String?
-    let fraction: Double?
+    let position, kind: String?
+    let fraction, duration: Double?
 
     // The panel is 334 pt wide with 17 pt side insets.
     // Size the sheet before presentation, so the action rows never jump after layout.
@@ -62,7 +62,7 @@ struct Field: Decodable, Equatable, Identifiable {
     let rows: [[String]]?
     let facts: [String: String]?
     let media: [LibraryEntry]?
-    let progress: Double?
+    let progress, buffered: Double?
     let summary: QueueSummary?
     let transfers: [TransferReading]?
     let average: String?
@@ -117,7 +117,7 @@ struct WorkspacePage: Decodable {
         case "Confirm", "InstallDialog": return 262
         case "WatchActions":
             let item = field("watch-item")?.media?.first
-            let base: CGFloat = item?.position?.isEmpty == false ? 233 : 214
+            let base: CGFloat = item?.kind == "file" ? 178 : item?.duration != nil ? 256 : 214
             return (field("playback-status") == nil ? base : 434) + (item?.titleAllowance ?? 0) + 18
         case "WatchDownload": return 252
         case "WatchPreparation": return 332
@@ -1090,7 +1090,8 @@ struct WorkspaceView: View {
         case "CloudSourcePicker": return tr("Google Диск", "Google Drive")
         case "TorrentPicker": return tr("Файлы торрента", "Torrent files")
         case "Details": return tr("Подробности", "Details")
-        case "WatchActions": return tr("Смотреть", "Watch")
+        case "WatchActions":
+            return hub.page?.field("watch-item")?.media?.first?.kind == "file" ? tr("Файл", "File") : tr("Смотреть", "Watch")
         case "WatchPreparation": return tr("Подготовка", "Prepare")
         case "WatchDownload": return tr("Скачать", "Download")
         case "FilePreview": return tr("Сведения", "File information")
@@ -1195,11 +1196,15 @@ struct WorkspaceView: View {
 // A pointer crossing a library row should only update that row's background.
 private struct RowHighlight: ViewModifier {
     let active: Bool
+    var folder = false
     @State private var inside = false
     func body(content: Content) -> some View {
-        content.background(Color.primary.opacity(active ? 0.105 : inside ? 0.06 : 0),
-                           in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .onHover { inside = $0 }
+        let fill = Color.primary.opacity(active ? 0.105 : inside ? 0.065 : 0)
+        content.background {
+            if folder { Capsule().fill(fill) }
+            else { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(fill) }
+        }.onHover { inside = $0 }
+            .animation(.easeOut(duration: 0.12), value: inside)
     }
 }
 
@@ -1303,6 +1308,7 @@ private struct FormBody: View {
     }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var showTotals = false
+    @State private var showPlaybackDetails = false
     @State private var showFile = false
     @State private var jumpToVersions = 0
     @State private var editorWidth: CGFloat = 230
@@ -1313,6 +1319,7 @@ private struct FormBody: View {
         var result = expanded
         if showTotals { result.insert(".totals") }
         if showFile { result.insert(".file") }
+        if showPlaybackDetails { result.insert(".playback") }
         if page.field("jobs")?.period != nil { result.insert(".plot") }
         return result
     }
@@ -1617,6 +1624,18 @@ private struct FormBody: View {
                     Divider().padding(.top, 3).padding(.bottom, 11)
                 }
                 HStack(spacing: 7) {
+                    if page.modal == "WatchActions", page.field("playback-status") != nil {
+                        Button {
+                            withAnimation(unfold) { showPlaybackDetails.toggle() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(showPlaybackDetails ? tr("Свернуть", "Show less") : tr("Подробнее", "Details"))
+                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
+                                    .rotationEffect(.degrees(showPlaybackDetails ? 180 : 0))
+                            }.font(.system(size: 12)).foregroundStyle(tint).frame(height: 28).contentShape(Rectangle())
+                        }.buttonStyle(Press())
+                        Spacer(minLength: 0)
+                    }
                     ForEach(footer) { f in
                         let queue = page.page == "queue" && page.modal.isEmpty
                         if !queue && f.id == footer.last?.id && footer.count > 1 { Spacer(minLength: 0) }
@@ -1630,7 +1649,7 @@ private struct FormBody: View {
                                symbolOnly: dual && (f.key == "pause" || f.key == "details"))
                             .transition(reduced ? .identity : .opacity.combined(with: .scale(scale: 0.96)))
                             .layoutPriority(f.key == "enqueue" ? 1 : 0)
-                            .frame(maxWidth: footer.count == 1 ? .infinity : nil)
+                            .frame(maxWidth: footer.count == 1 && page.field("playback-status") == nil ? .infinity : nil)
                         }
                         if queue && f.key == "details" { Spacer(minLength: 0) }
                     }
@@ -2006,6 +2025,11 @@ private struct FormBody: View {
                 Divider()
             }.padding(.top, 3)
         case "note": Text(f.label).font(.system(size: 12)).foregroundStyle(secondaryInk)
+        case "table" where f.key == "watch-files":
+            let location = page.field("library-summary")?.label ?? ""
+            AnyView(table(f)).disabled(page.loading == "folder")
+                .id(location).transition(.opacity)
+                .animation(reduced ? nil : .easeInOut(duration: 0.2), value: location)
         case "table": AnyView(table(f)).disabled(page.loading == "folder")
         case "progress": ProgressView(value: f.progress).tint(tint)
         case "manual":
@@ -2033,7 +2057,7 @@ private struct FormBody: View {
                     "watch-home":"house", "watch-up":"chevron.backward", "prefs-undo":"arrow.uturn.backward"][field.key]
         let playback = !symbolOnly && ["pause", "resume"].contains(field.key)
         let controlHeight: CGFloat = 32
-        let diameter: CGFloat = field.key == "remove" ? controlHeight : 26
+        let diameter: CGFloat = field.key == "remove" ? controlHeight : field.key.hasPrefix("watch-") ? 29 : 26
         let label = ["pause": tr("Приостановить", "Pause"),
                      "queue-later": tr("В последовательную очередь", "Return to sequential queue"),
                      "browse": tr("Изменить…", "Change…"),
@@ -2106,13 +2130,15 @@ private struct FormBody: View {
                         Button { hub.send("choose", id: field.id, value: i, from: page) } label: {
                             Group {
                                 if let rows = field.media, rows.indices.contains(i) {
-                                    libraryItem(rows[i]).padding(.horizontal, 6).padding(.vertical, 7)
+                                    libraryItem(rows[i]).padding(.horizontal, 10).padding(.vertical, 6)
                                 } else {
                                     record(field.key, items[i]).padding(8)
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(Press())
-                        .modifier(RowHighlight(active: active))
+                        .modifier(RowHighlight(active: active, folder: field.media.flatMap {
+                            $0.indices.contains(i) ? $0[i].folder : false
+                        } ?? false))
                         .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
                     }
                 }
@@ -2437,24 +2463,133 @@ private extension FormBody {
     }
 }
 
+// The same coordinate conversion drives the marker, the clock and the launch.
+struct MovieTimeline: View {
+    let duration, progress: Double
+    let tint, ink: Color
+    let browserAvailable, preferWeb, english: Bool
+    let play: (Bool, Double) -> Void
+    @State private var hover: Double?
+    @State private var web: Bool?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    static func seconds(_ x: CGFloat, width: CGFloat, duration: Double) -> Double {
+        guard width > 0, duration > 0 else { return 0 }
+        return max(0, min(duration - 0.1, duration * Double(x / width))).rounded(.down)
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        let n = Int(max(0, seconds))
+        return (n >= 3600 ? String(format: "%d:%02d", n / 3600, n / 60 % 60) : String(n / 60))
+            + String(format: ":%02d", n % 60)
+    }
+
+    var body: some View {
+        let useWeb = browserAvailable && (web ?? preferWeb)
+        let browser = english ? "Browser" : "Браузер"
+        let at = hover ?? duration * progress
+        VStack(spacing: 0) {
+            HStack(spacing: 5) {
+                RollingRate(value: Self.clock(at)).foregroundStyle(hover == nil ? ink : tint)
+                Text("/ " + Self.clock(duration)).monospacedDigit().foregroundStyle(ink.opacity(0.78))
+                Spacer(minLength: 4)
+                if browserAvailable {
+                    Menu {
+                        Button("IINA") { web = false }
+                        Button(browser) { web = true }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill").font(.system(size: 8))
+                            Text(useWeb ? browser : "IINA")
+                            Image(systemName: "chevron.down").font(.system(size: 9))
+                        }.foregroundStyle(tint).frame(height: 20).contentShape(Rectangle())
+                    }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(Press())
+                        .help(english ? "Player for timeline clicks" : "Где начать просмотр по нажатию на шкалу")
+                }
+            }.font(.system(size: 12))
+            GeometryReader { area in
+                let width = area.size.width
+                ZStack(alignment: .leading) {
+                    TransferBar(fraction: progress, tint: tint).frame(height: 5)
+                    if let hover {
+                        Circle().fill(tint).frame(width: 10, height: 10)
+                            .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                            .offset(x: max(0, min(width - 10, width * hover / duration - 5)))
+                            .transition(.opacity)
+                    }
+                }.frame(height: 20).contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let point):
+                            hover = Self.seconds(point.x, width: width, duration: duration)
+                        case .ended: hover = nil
+                        }
+                    }
+                    .gesture(SpatialTapGesture().onEnded { tap in
+                        play(useWeb, Self.seconds(tap.location.x, width: width, duration: duration))
+                    })
+                    .animation(reduced ? nil : .easeOut(duration: 0.14), value: hover != nil)
+            }.frame(height: 20)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(english ? "Start here" : "Начать отсюда")
+                .accessibilityValue(Self.clock(at))
+                .accessibilityAdjustableAction { direction in
+                    hover = max(0, min(duration - 0.1, at + (direction == .increment ? 10 : -10)))
+                }
+                .accessibilityAction { play(useWeb, min(at, max(0, duration - 0.1))) }
+        }
+    }
+}
+
 private extension FormBody {
     func libraryPath(_ f: Field) -> some View {
         let up = page.field("watch-up")
-        return HStack(spacing: 8) {
-            if let up, !up.disabled { action(up) }
-            let path = f.label.components(separatedBy: " › ")
-            VStack(alignment: .leading, spacing: 2) {
-                if path.count > 1 {
-                    Text(path.dropLast().joined(separator: " › ")).font(.system(size: 11)).foregroundStyle(secondaryInk)
+        let refresh = page.field("watch-refresh")
+        let mode = refresh?.facts?["mode"] ?? "drive"
+        let cloud = mode == "drive"
+        let path = f.label.components(separatedBy: " › ")
+        let drive = tr("Google Диск", "Google Drive")
+        let downloads = tr("Папка загрузок", "Downloads folder")
+        let title = cloud ? drive : mode == "downloads" ? downloads : tr("Папка на Mac", "Mac folder")
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                if let refresh {
+                    Menu {
+                        Button { hub.send("watch-source", id: refresh.id, value: "drive", from: page) } label: {
+                            Label(drive, systemImage: cloud ? "checkmark" : "icloud")
+                        }
+                        Button { hub.send("watch-source", id: refresh.id, value: "downloads", from: page) } label: {
+                            Label(downloads + " · " + (refresh.facts?["downloads"] ?? ""),
+                                  systemImage: mode == "downloads" ? "checkmark" : "arrow.down.circle")
+                        }
+                        Divider()
+                        Button { hub.send("watch-source", id: refresh.id, value: "custom", from: page) } label: {
+                            Label(tr("Выбрать папку…", "Choose folder…"), systemImage: "folder")
+                        }
+                    } label: {
+                        MenuChoiceLabel(title: title)
+                    }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    action(refresh)
+                    if cloud, let more = page.field("watch-tools") { action(more) }
                 }
-                Text(path.last ?? f.label).font(.system(size: 14, weight: .medium))
-            }.lineLimit(1).truncationMode(.middle).help(f.label)
-                .accessibilityElement(children: .ignore).accessibilityLabel(f.label)
-            Spacer(minLength: 0)
-            if up?.disabled == false, let home = page.field("watch-home") { action(home) }
-            if let refresh = page.field("watch-refresh") { action(refresh) }
-            if let more = page.field("watch-tools") { action(more) }
-        }.frame(minHeight: 32)
+            }
+            HStack(spacing: 8) {
+                if let up, !up.disabled { action(up) }
+                VStack(alignment: .leading, spacing: 2) {
+                    if path.count > 2 {
+                        Text(path.dropFirst().dropLast().joined(separator: " › "))
+                            .font(.system(size: 11)).foregroundStyle(secondaryInk)
+                    }
+                    Text(path.last ?? f.label).font(.system(size: 14, weight: .medium))
+                }.lineLimit(1).truncationMode(.middle).help(f.label)
+                    .accessibilityElement(children: .ignore).accessibilityLabel(f.label)
+                    .id(f.label).transition(.opacity)
+                Spacer(minLength: 0)
+                if up?.disabled == false, let home = page.field("watch-home") { action(home) }
+            }.animation(reduced ? nil : .easeInOut(duration: 0.2), value: f.label)
+        }
     }
 
     func librarySummary(_ facts: [String: String]) -> some View {
@@ -2463,7 +2598,8 @@ private extension FormBody {
             Text(count == total ? tr("Объектов  ", "Items  ") + count :
                     tr("Показано  ", "Showing  ") + count + " / " + total)
             Spacer()
-            Text(tr("Вся папка  ", "Folder  ") + (facts["size"] ?? ""))
+            let local = facts["mode"] != nil && facts["mode"] != "drive"
+            Text((local ? tr("Файлы здесь  ", "Files here  ") : tr("Вся папка  ", "Folder  ")) + (facts["size"] ?? ""))
         }.font(.system(size: 11.5)).foregroundStyle(secondaryInk).monospacedDigit()
     }
 
@@ -2472,6 +2608,9 @@ private extension FormBody {
             if entry.folder {
                 Image(systemName: "folder.fill").font(.system(size: 18)).foregroundStyle(tint)
                     .frame(width: 26, height: 24).accessibilityLabel(tr("Папка", "Folder"))
+            } else if entry.kind == "file" {
+                Image(systemName: "doc").font(.system(size: 18)).foregroundStyle(secondaryInk)
+                    .frame(width: 26, height: 24).accessibilityLabel(tr("Файл", "File"))
             } else {
                 ZStack {
                     Circle().fill(tint.opacity(0.12))
@@ -2480,12 +2619,12 @@ private extension FormBody {
                             .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                     }
-                    Image(systemName: "play.fill").font(.system(size: 10)).frame(width: 26, height: 26)
+                    Image(systemName: entry.kind == "audio" ? "music.note" : "play.fill").font(.system(size: 10)).frame(width: 26, height: 26)
                 }.frame(width: 26, height: 26).foregroundStyle(tint).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(entry.name).lineLimit(2).truncationMode(.middle).help(entry.name)
+                    Text(entry.name).lineLimit(entry.folder ? 1 : 2).truncationMode(.middle).help(entry.name)
                     Spacer(minLength: 0)
                     if entry.folder {
                         Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
@@ -2512,23 +2651,31 @@ private extension FormBody {
             VStack(alignment: .leading, spacing: 5) {
                 Text(entry.name).font(.system(size: 15, weight: .medium)).lineLimit(2)
                     .truncationMode(.middle).help(field.label)
-                Text(entry.caption).font(.system(size: 12)).foregroundStyle(secondaryInk)
-                if monitor == nil, let time = entry.position, !time.isEmpty {
-                    HStack(spacing: 8) {
-                        if let progress = entry.fraction {
-                            TransferBar(fraction: progress, tint: tint).frame(width: 67, height: 3)
+                let caption = entry.duration != nil && (monitor == nil || monitor?.progress != nil)
+                    ? entry.caption.components(separatedBy: "  ·  ").dropFirst().joined(separator: "  ·  ") : entry.caption
+                if !caption.isEmpty { Text(caption).font(.system(size: 12)).foregroundStyle(secondaryInk) }
+                if monitor == nil, let duration = entry.duration, duration > 0 {
+                    MovieTimeline(duration: duration, progress: entry.fraction ?? 0, tint: tint, ink: ink,
+                                  browserAvailable: page.field("play-web") != nil,
+                                  preferWeb: field.facts?["defaultPlayer"] == "web", english: model.data.en) { web, at in
+                        if let target = page.field(web ? "play-web" : "play-iina") {
+                            hub.send("press", id: target.id, value: at, from: page)
                         }
-                        Text(tr("Продолжить с ", "Resume at ") + time).font(.system(size: 11.5)).foregroundStyle(tint)
                     }
+                } else if monitor == nil, let time = entry.position, !time.isEmpty {
+                    Text(tr("Продолжить с ", "Resume at ") + time).font(.system(size: 12)).foregroundStyle(tint)
+                }
+            }
+            if entry.kind != "file" {
+                HStack(spacing: 9) {
+                    playerAction("play-iina", "play.fill", "IINA", active: monitor?.style == "iina")
+                    playerAction("play-web", "safari", tr("Браузер", "Browser"), active: monitor?.style == "browser")
                 }
             }
             HStack(spacing: 9) {
-                playerAction("play-iina", "play.fill", "IINA", active: monitor?.style == "iina")
-                playerAction("play-web", "safari", tr("Браузер", "Browser"), active: monitor?.style == "browser")
-            }
-            HStack(spacing: 9) {
                 playerAction("prepare-video", "externaldrive", tr("Подготовить", "Prepare"), minor: true)
-                playerAction("download-video", "arrow.down.to.line", tr("Скачать…", "Download…"), minor: true)
+                playerAction("download-video", "arrow.down.to.line", tr("Скачать…", "Download…"), minor: entry.kind != "file")
+                playerAction("show-in-finder", "folder", tr("Показать в Finder", "Show in Finder"), minor: entry.kind != "file")
             }
         }
     }
@@ -2559,7 +2706,9 @@ private extension FormBody {
         // Reserve the chart's own height so the selector stays under the pointer
         // when switching to a range with no measurements, or awaiting the first one.
         SpeedGraph(model: model, job: item, tint: tint, range: title, height: height, trend: f.trend,
-                   average: f.average, allowedGap: f.viewport?.allowedGap ?? 6, history: f.viewport,
+                   // Playback resets after real gaps upstream. Two adjacent seconds
+                   // can fill the entire normalized plot at the start of a movie.
+                   average: f.average, allowedGap: f.kind == "viewing" ? 60 : f.viewport?.allowedGap ?? 6, history: f.viewport,
                    queueTrace: f.key == "jobs", allTime: f.key == "jobs" && f.period == 0)
             .lineLimit(1).minimumScaleFactor(0.85)
             .opacity(empty ? 0 : 1).accessibilityHidden(empty).allowsHitTesting(!empty)
@@ -2585,10 +2734,19 @@ private extension FormBody {
             if page.loading == "player" || info["waiting"] == "1" { ProgressView().controlSize(.small) }
             Text(info["status"] ?? "").foregroundStyle(tint)
             Spacer()
-            Text(info["time"] ?? "").monospacedDigit().foregroundStyle(secondaryInk)
+            RollingRate(value: info["time"] ?? "").foregroundStyle(secondaryInk)
         }.font(.system(size: 12))
         if let fraction = f.progress {
-            TransferBar(fraction: fraction, tint: tint).frame(height: 4)
+            TransferBar(fraction: fraction, tint: tint).frame(height: 5)
+                .background {
+                    if let buffered = f.buffered {
+                        GeometryReader { area in
+                            Capsule().fill(Color.primary.opacity(0.38))
+                                .frame(width: area.size.width * min(1, max(fraction, buffered)))
+                                .animation(reduced ? nil : .easeOut(duration: 0.23), value: buffered)
+                        }
+                    }
+                }
         }
         if let source = info["source"] {
             if f.samples?.isEmpty == false {
@@ -2605,6 +2763,46 @@ private extension FormBody {
                 metric(tr("В плеере", "Resolution"), quality.isEmpty ? "—" : quality, .trailing)
             }.lineLimit(1).minimumScaleFactor(0.84).monospacedDigit()
         }
+        FlowFold(value: showPlaybackDetails ? info : nil) { facts in
+            playbackDetails(facts)
+        }.background(FoldAnchor(id: f.id, target: scrollTarget).allowsHitTesting(false))
+            .onChange(of: showPlaybackDetails) { open in
+                if open { scrollTarget.reveal(f.id, inset: 12, reduced: reduced, minimal: true, canGrow: true) }
+                else { scrollTarget.stop() }
+            }
+    }
+
+    private func playbackDetails(_ facts: [String: String]) -> some View {
+        // File size is already in the title and peak speed is on the chart.
+        // Keep the extra readings under it without scrolling away the player.
+        let labels = [("received", tr("Из облака", "Cloud read")),
+                      ("delivered", tr("В плеер", "To player")),
+                      ("bufferBytes", tr("В буфере", "In buffer")),
+                      ("average", tr("Средняя", "Average")),
+                      ("reservePeak", tr("Макс. запас", "Max buffer")),
+                      ("stalls", tr("Буферизаций", "Rebuffers"))]
+        let readings = labels.filter { facts[$0.0] != nil }
+        return VStack(alignment: .leading, spacing: 9) {
+            Divider().padding(.top, 3)
+            if readings.isEmpty {
+                if let size = facts["size"] {
+                    metric(tr("Размер файла", "File size"), size, .leading)
+                } else {
+                    Text(facts["status"] ?? "").foregroundStyle(secondaryInk)
+                }
+            } else {
+                ForEach(0..<((readings.count + 2) / 3), id: \.self) { row in
+                    let cells = Array(readings.dropFirst(row * 3).prefix(3))
+                    HStack(spacing: 6) {
+                        ForEach(cells, id: \.0) { key, label in
+                            let align: HorizontalAlignment = key == cells.first?.0 ? .leading :
+                                key == cells.last?.0 ? .trailing : .center
+                            metric(label, facts[key] ?? "—", align)
+                        }
+                    }.lineLimit(1).minimumScaleFactor(0.84)
+                }
+            }
+        }.font(.system(size: 12))
     }
 }
 
@@ -2901,7 +3099,7 @@ struct HeaderActions: View {
     var body: some View {
         HStack(spacing: 8) {
             if let tag = model.data.release, !tag.isEmpty {
-                button("arrow.down.circle.fill", model.tr("Установить и перезапустить Flow ", "Install and relaunch Flow ") + tag, true) {
+                button("arrow.down.circle", model.tr("Установить и перезапустить Flow ", "Install and relaunch Flow ") + tag, true) {
                     hub.show("settings", section: "release")
                 }.transition(.scale.combined(with: .opacity))
             } else if model.data.releaseUnknown == true {

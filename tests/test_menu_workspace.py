@@ -1212,3 +1212,165 @@ async def test_recent_folder_is_one_picker_and_respects_local_only_source(app, t
         save_config(dict(favorites=[cloud], recent=[]))
         app.refresh_recent_destinations(local_only=True)
         assert not any(f["key"] == "favorite" for f in app.view()["fields"])
+
+
+async def test_watch_sources_cache_search_and_file_actions(app, tmp_path, monkeypatch):
+    from flow.watch_view import WatchDownload
+    from flow.watch import watch_positions
+    root = "test-drive:Media"
+    save_config({"watch_root": root, "destination": str(tmp_path)})
+    (tmp_path / "Local.mp4").write_bytes(b"test")
+    monkeypatch.setattr("flow.watch_view.local_info", lambda root, entry: dict(duration=120))
+    (tmp_path / "Hidden.mp4").symlink_to(tmp_path / "Local.mp4")
+    custom = tmp_path / "Chosen"
+    custom.mkdir()
+    (custom / "Readme.txt").write_text("hello")
+    folder = dict(Name="Season", Path="Season", IsDir=True, Size=0)
+    archive = dict(Name="Notes.zip", Path="Notes.zip", IsDir=False, Size=15)
+    def listing(path, count):
+        return dict(root=root, path=path, positions={}, entries=[
+            dict(archive, Name=f"{i}.zip", Path=f"{i}.zip") for i in range(count)])
+
+    calls = []
+    def drive(self, route, **params):
+        if route == "/api/folder-size":
+            return dict(state="ready", bytes=44)
+        assert route == "/api/list"
+        calls.append(params)
+        return listing(params["path"], 11 if params["refresh"] == "1" else 10)
+
+    def sample(browser):
+        browser.show_folder(dict(root=root, path="", entries=[folder, archive], positions={}), browser.generation)
+
+    monkeypatch.setattr(WatchBrowser, "request", drive)
+    monkeypatch.setattr("flow.watch.start", lambda **kw: None)
+    monkeypatch.setattr("flow.dialogs.choose_folder", lambda *a, **kw: str(custom))
+    monkeypatch.setattr(app, "start_worker", lambda: None)
+    async with app.run_test(size=(120, 45)) as pilot:
+        first = await open_sample_library(app, pilot, monkeypatch, sample)
+        browser = app.query_one(WatchBrowser)
+
+        async def settle():
+            async with asyncio.timeout(5):
+                while browser.loading_folder:
+                    await pilot.pause(.03)
+            return app.view()
+
+        assert find(first, "watch-search")
+        await act(app, pilot, "watch-files", "choose", 0)
+        small = await settle()
+        assert browser.folder == "Season" and not any(f["key"] == "watch-search" for f in small["fields"])
+        assert len(browser.entries) == 10
+        await act(app, pilot, "watch-refresh")
+        assert find(await settle(), "watch-search") and len(browser.entries) == 11
+        assert calls[-1]["refresh"] == "1"
+        await act(app, pilot, "watch-home")
+        home = await settle()
+        assert len(calls) == 2 and find(home, "watch-files")["media"][1]["kind"] == "file"
+        assert not app.apply(request(first, "watch-files", "choose", 1))
+        await act(app, pilot, "watch-refresh", "watch-source", "downloads")
+        local = await settle()
+        assert find(local, "watch-refresh")["facts"]["mode"] == "downloads"
+        assert "Local.mp4" in [e["Name"] for e in browser.entries]
+        assert "Hidden.mp4" not in [e["Name"] for e in browser.entries]
+        index = next(i for i, row in enumerate(browser.shown) if row["Name"] == "Local.mp4")
+        await act(app, pilot, "watch-files", "choose", index)
+        async with asyncio.timeout(5):
+            while find(app.view(), "watch-item")["media"][0]["duration"] != 120:
+                await pilot.pause(.02)
+        assert not any(f["key"] == "play-web" for f in app.view()["fields"])
+        await act(app, pilot, "watch-dismiss")
+        await act(app, pilot, "watch-refresh", "watch-source", "custom")
+        assert find(await settle(), "watch-files")["media"][0]["name"] == "Readme.txt"
+        dialog = await act(app, pilot, "watch-files", "choose", 0)
+        assert find(dialog, "show-in-finder") and not any(f["key"] == "download-video" for f in dialog["fields"])
+        await act(app, pilot, "watch-dismiss")
+        watch_positions(root, "clip.mp4", 30)
+        await act(app, pilot, "watch-refresh", "watch-source", "drive")
+        await settle()
+        assert browser.root == root == config()["watch_root"] and browser.positions == {"clip.mp4": 30}
+        assert len(calls) == 2
+        dialog = await act(app, pilot, "watch-files", "choose", 1)
+        assert find(dialog, "download-video")
+        assert {"play-iina", "play-web", "prepare-video"}.isdisjoint(f["key"] for f in dialog["fields"])
+        await act(app, pilot, "download-video")
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, WatchDownload) or not app.screen.is_mounted:
+                await pilot.pause(.03)
+        await act(app, pilot, "download-confirm")
+        job, = Database().jobs()
+        assert job["source"] == root + "/Notes.zip" and job["dest"] == str(custom)
+        assert not job["options"]["delete_original"] and not job["options"]["video_variants"]
+
+
+async def test_watch_click_starts_selected_second_without_overwriting_resume(app, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from flow.watch import watch_positions
+    root = "test-drive:Films"
+    save_config({"watch_root": root})
+    watch_positions(root, "Clip.mp4", 20)
+    def sample(browser):
+        entry = dict(Name="Clip.mp4", Path="Clip.mp4", IsDir=False, Size=1_000_000, Info={"duration": 120})
+        browser.show_folder(dict(root=root, path="", entries=[entry], positions={"Clip.mp4": 20}), browser.generation)
+
+    launches = []
+    def mock_api(browser, route, **kw):
+        if route == "/api/open-player":
+            launches.append(kw["body"])
+            return {}
+        assert route == "/api/playback-status"
+        return dict(player=dict(position=18, reserve=30, fresh=True, buffer_bytes=25000, stalls=2),
+                    transfer=dict(speed=2, received=500_000, source="cloud", samples=[[1, 1], [2, 2]]))
+    monkeypatch.setattr(WatchBrowser, "request", mock_api)
+    monkeypatch.setattr("flow.watch.start", lambda **kw: None)
+    monkeypatch.setattr("flow.watch_view.webbrowser.open",
+                        lambda url, **kw: launches.append(parse_qs(urlsplit(url).query)))
+    async with app.run_test(size=(120, 45)) as pilot:
+        await open_sample_library(app, pilot, monkeypatch, sample)
+        for player, at in (("play-iina", 0), ("play-web", 42)):
+            view = await act(app, pilot, "watch-files", "choose", 0)
+            item = find(view, "watch-item")["media"][0]
+            assert item["duration"] == 120 and item["fraction"] == 20 / 120
+            for bad in (-1, 120, True, "10"):
+                assert not app.apply(request(view, player, value=bad))
+            await act(app, pilot, player, value=at)
+            async with asyncio.timeout(5):
+                while not app.screen.playback or len(launches) < (1 if at == 0 else 2):
+                    await pilot.pause(.03)
+            status = find(app.view(), "playback-status")
+            assert status["buffered"] == .4 and status["progress"] == .15
+            assert status["facts"]["stalls"] == "2" and status["facts"]["received"].startswith("500")
+            assert len(status["samples"]) == 2
+            await act(app, pilot, "watch-dismiss")
+        assert launches[0]["start"] == 0 and launches[1]["start"] == ["42"]
+        assert watch_positions(root) == {"Clip.mp4": 20}
+
+
+async def test_old_watch_service_requires_consent_only_for_timeline(app, monkeypatch):
+    operations = []
+
+    def sample(browser):
+        movie = dict(Name="Film.mp4", Path="Film.mp4", Size=200, IsDir=False, Info={"duration": 180})
+        browser.show_folder(dict(root="test-drive:", path="", entries=[movie], positions={}, player="IINA"),
+                            browser.generation)
+
+    def api(self, route, **kwargs):
+        if route == "/api/open-player":
+            operations.append(kwargs["body"]["start"])
+        return {}
+
+    monkeypatch.setattr(WatchBrowser, "request", api)
+    monkeypatch.setattr("flow.services.stop_service", lambda name: operations.append(name) or True)
+    monkeypatch.setattr("flow.watch.start", lambda **kw: operations.append("start"))
+    async with app.run_test(size=(120, 45)) as pilot:
+        await open_sample_library(app, pilot, monkeypatch, sample)
+        await act(app, pilot, "watch-files", "choose", 0)
+        for key in ("no", "yes"):
+            view = await act(app, pilot, "play-iina", value=22)
+            assert view["modal"] == "Confirm" and not operations
+            await act(app, pilot, key)
+        async with asyncio.timeout(4):
+            while len(operations) < 3:
+                await pilot.pause(.03)
+        assert operations == ["watch", "start", 22]
+        assert not app.query_one(WatchBrowser).legacy_server

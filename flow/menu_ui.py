@@ -33,6 +33,7 @@ from .history import history_window, trend_rate
 from .history_view import HistoryGraph, clock
 from .menubar import menu_theme, time_text
 from .playback_view import PlaybackGraph
+from .watch_library import download_root, media_kind
 from .queue_view import QueueTotals
 from .safety import FlowError, redacted, remote
 from .settings_view import GROUPS, SPACE, Preferences, displayed
@@ -166,13 +167,17 @@ def media_info(browser, entry):
     name = PurePosixPath(entry["Name"])
     if entry["IsDir"]:
         return dict(name=entry["Name"], folder=True, caption="")
+    kind = media_kind(entry)
     info = entry.get("Info") or {}
-    duration = info.get("duration")
+    duration = info.get("duration") if kind != "file" else None
     at = browser.positions.get(entry["rel"], 0) if browser.show_progress else 0
     caption = [video_clock(duration) if duration else "", quantity(pretty_bytes(entry["Size"]))
                if (entry.get("Size") or 0) > 0 else "", picture(info), name.suffix[1:].upper()]
-    return dict(name=name.stem, folder=False, caption="  ·  ".join(filter(None, caption)),
-                position=video_clock(at) if at else "", fraction=min(1, at/duration) if at and duration else None)
+    if kind == "file":
+        return dict(name=name.name, kind=kind, folder=False, caption="  ·  ".join(filter(None, caption)))
+    return dict(name=name.stem, kind=kind, folder=False, caption="  ·  ".join(filter(None, caption)),
+                duration=duration, position=video_clock(at) if at else "",
+                fraction=min(1, at/duration) if at and duration else None)
 
 
 def playback_field(screen, graph):
@@ -207,7 +212,22 @@ def playback_field(screen, graph):
     if duration and at is not None and screen.browser.show_progress:
         facts["time"] = video_clock(at) + " / " + video_clock(duration)
         result["progress"] = min(1, max(0, at/duration))
-    plot = chart(graph) if not local or speed is not None else {}
+        if reserve is not None:
+            result["buffered"] = min(1, max(result["progress"], (at + reserve) / duration))
+    for key, value in (("bufferBytes", p.get("buffer_bytes")), ("size", screen.entry.get("Size")),
+                       ("received", None if local else transfer.get("received")),
+                       ("delivered", transfer.get("delivered"))):
+        if value is not None and value >= 0:
+            facts[key] = quantity(pretty_bytes(value))
+    if not local:
+        for key in ("average", "peak"):
+            if transfer.get(key) is not None:
+                facts[key] = quantity(pretty_bytes(transfer[key]) + i18n.translate("/с"))
+    if p.get("stalls") is not None:
+        facts["stalls"] = str(p["stalls"])
+    if p.get("reserve_peak") is not None:
+        facts["reservePeak"] = video_clock(p["reserve_peak"])
+    plot = chart(graph)
     return result | dict(facts=facts, text=quantity(plot.get("text", "")), samples=plot.get("samples", []))
 
 
@@ -613,18 +633,24 @@ class Workspace(FlowApp):
                         facts=dict(accent=palette.primary, surface=palette.surface))
         if name == "preview-info":
             data["rows"] = [re.split(r"  +", line, maxsplit=1) for line in data["text"].splitlines()]
+        if name == "watch-refresh":
+            browser = self.query_one("#watch-browser")
+            data["facts"] = dict(mode=browser.source_mode, downloads=Path(download_root()).name)
         if name == "watch-files":
             browser = widget.parent
             if len(browser.shown) == len(opts):
                 data["media"] = [media_info(browser, entry) for entry in browser.shown]
         if name in {"watch-item", "watch-download-path"}:
             data["media"] = [media_info(self.screen.browser, self.screen.entry)]
+            if name == "watch-item":
+                data["facts"] = {"defaultPlayer": self.screen.browser.default_player}
         if name == "watch-status":
             browser = widget.parent
             if browser.loaded and text(widget) == getattr(browser, "rendered_summary", None):
                 total = browser.totals or {}
                 if total.get("state") == "ready":
                     data["facts"] = dict(count=str(len(browser.shown)), total=str(len(browser.entries)),
+                                         mode=browser.source_mode,
                                          size=("≥ " if total.get("unknown") else "") + quantity(pretty_bytes(total["bytes"])))
         if name == "save-heading":
             data["facts"] = download_facts(self)
@@ -729,6 +755,9 @@ class Workspace(FlowApp):
             fields = compact
         target = []
         choices = []
+        if tab == "library" and not modal:
+            browser = self.query_one("#watch-browser")
+            choices.append((browser.root, browser.folder, browser.generation))
         for uid, (widget, keys) in self.actions.items():
             if keys is not None:
                 choices.append((uid, keys))
@@ -838,7 +867,13 @@ class Workspace(FlowApp):
         if widget.is_disabled or not widget.is_attached:
             return False
         value = request.get("value")
-        if op == "cookies-picker" and widget.id == "setting-cookie_file":
+        if op == "watch-source" and widget.id == "watch-refresh":
+            browser = self.query_one("#watch-browser")
+            if (current["page"] != "library" or current["modal"] or browser.opening
+                    or value not in ("drive", "downloads", "custom") or current["choices"] != request.get("choices")):
+                return False
+            browser.load_folder(source=value)
+        elif op == "cookies-picker" and widget.id == "setting-cookie_file":
             self.picker = dict(id=str(next(self.serial)), kind="cookies", path="")
         elif op == "inspect-one" and widget.id == "sources":
             if (type(value) is not dict or type(value.get("index")) is not int or self.preparing
@@ -901,6 +936,14 @@ class Workspace(FlowApp):
                     return False
                 widget.value = value
         elif op == "press" and isinstance(widget, Button) and request.get("revision") == current["revision"]:
+            if widget.id in ("play-iina", "play-web") and value not in (None, ""):
+                if current["modal"] != "WatchActions" or self.screen.monitoring or self.screen.browser.opening:
+                    return False
+                duration = (self.screen.entry.get("Info") or {}).get("duration", 0)
+                if type(value) not in (int, float) or not 0 <= value < min(duration, 7 * 86400):
+                    return False
+                self.screen.launch(widget.id == 'play-web', start_at=value)
+                return True
             if (current["page"] == "queue" and not current["modal"] and widget.id in
                     {"pause", "resume", "queue-later", "remove", "cancel", "up", "details"}):
                 # Button.press posts an asynchronous event. Capture and dispatch

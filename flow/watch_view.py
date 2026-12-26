@@ -1,5 +1,6 @@
 """Compact cloud folder browser inside the terminal app."""
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+import subprocess
 from urllib.parse import urlencode
 import webbrowser
 
@@ -14,6 +15,7 @@ from .config import config, pretty_bytes
 from .safety import FlowError, join
 from .storage import entry_order
 from .watch_catalog import file_label
+from .watch_library import FolderCache, download_root, local_entries, local_info, local_item, media_kind
 from .playback_view import PlaybackGraph, presentation
 from .i18n import translate as _t
 
@@ -28,6 +30,7 @@ class WatchActions(ModalScreen):
         self.web = False
         self.playback = None
         self.player_generation = 0
+        self.playable = media_kind(entry) in ('video', 'audio')
 
     def compose(self):
         rel = self.entry['rel']
@@ -36,13 +39,19 @@ class WatchActions(ModalScreen):
                 yield Static(Text(self.entry['Name'], style='bold'), id='watch-item')
                 yield Static(Text(file_label(self.entry, self.entry.get('Info'),
                                         self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
-                yield Static(_t('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.'), id='watch-resume-hint', classes='muted')
-                with Horizontal(classes='buttons'):
-                    yield Button(_t('В IINA'), id='play-iina')
-                    yield Button(_t('В браузере'), id='play-web')
+                if self.playable:
+                    yield Static(_t('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.'), id='watch-resume-hint', classes='muted')
+                    with Horizontal(classes='buttons'):
+                        yield Button(_t('В IINA'), id='play-iina')
+                        if not self.browser.local:
+                            yield Button(_t('В браузере'), id='play-web')
                 with Horizontal(classes='buttons', id='watch-file-actions'):
-                    yield Button(_t('Подготовить без остановок'), id='prepare-video')
-                    yield Button(_t('Скачать…'), id='download-video', tooltip=_t('Выбрать папку и сохранить файл'))
+                    if self.browser.local:
+                        yield Button('Finder', id='show-in-finder')
+                    else:
+                        if self.playable:
+                            yield Button(_t('Подготовить без остановок'), id='prepare-video')
+                        yield Button(_t('Скачать…'), id='download-video', tooltip=_t('Выбрать папку и сохранить файл'))
                 with Vertical(id='watch-playback'):
                     yield Static(_t('Подключаем статистику IINA…'), id='playback-status')
                     yield Static(_t('Получение видео'), id='playback-rate')
@@ -57,7 +66,19 @@ class WatchActions(ModalScreen):
 
     def on_mount(self):
         self.show_monitor(self.monitoring)
-        self.set_interval(1, self.refresh_playback)
+        if self.browser.local and self.playable and not self.entry.get('Info'):
+            self.call_after_refresh(self.read_local_info, self.browser.generation)
+        if self.playable:
+            self.set_interval(1, self.refresh_playback)
+
+    @work(thread=True)
+    def read_local_info(self, generation):
+        try:
+            info = local_info(self.browser.root, self.entry)
+        except (OSError, FlowError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return  # Missing metadata never blocks a local launch.
+        if info and self.is_mounted:
+            self.app.call_from_thread(self.browser.update_info, self.entry['rel'], info, generation)
 
     def show_monitor(self, active=True):
         was_active = self.monitoring and self.query_one('#watch-playback').display
@@ -77,7 +98,12 @@ class WatchActions(ModalScreen):
         serial = self.player_generation
         try:
             params = {"player": "browser"} if self.web else {}
-            data = self.browser.request('/api/playback-status', path=self.entry['rel'], **params)
+            if self.browser.local:
+                sync = self.browser.local_player
+                player = sync.playback_snapshot(self.browser.root, self.entry['rel']) if sync else {}
+                data = dict(player=player, transfer=dict(source='local', size=self.entry['Size']))
+            else:
+                data = self.browser.request('/api/playback-status', path=self.entry['rel'], **params)
         except Exception:
             data = None
         if self.is_mounted:
@@ -97,22 +123,36 @@ class WatchActions(ModalScreen):
             self.query_one('#playback-' + widget, Static).update(Text(view[key]))
         self.query_one('#playback-graph', PlaybackGraph).show(data, view['local'])
 
+    def launch(self, web, start_at=None, *, restart=False):
+        if self.browser.opening or not self.playable or (web and self.browser.local):
+            return
+        if start_at is not None and not self.browser.local and self.browser.legacy_server and not restart:
+            # Upgrading the app does not end an existing stream. Ask only on
+            # the first operation that the running Watch server cannot handle.
+            from .ui import Confirm
+            message = _t('Чтобы начать с выбранной секунды, нужно перезапустить службу просмотра. Текущий поток и подготовка видео прервутся. Очередь загрузок продолжит работу. Перезапустить?')
+            self.app.push_screen(Confirm(message), lambda yes: self.launch(web, start_at, restart=True) if yes else None)
+            return
+        self.player_generation += 1
+        self.playback = None
+        self.web = web
+        if not self.browser.local:
+            self.browser.default_player = 'web' if web else 'iina'
+        self.query_one('#playback-graph', PlaybackGraph).local.clear()
+        self.show_monitor()
+        self.browser.open_video(self.entry['rel'], web=web, monitor=False, start_at=start_at, restart=restart)
+
     @on(Button.Pressed)
     def pressed(self, event):
         event.stop()
         action = event.button.id
         if action == 'play-iina' or (action == 'play-web' and getattr(self.app, 'companion', False)):
-            if self.browser.opening:
-                return
-            self.player_generation += 1
-            self.playback = None
-            self.web = action == 'play-web'
-            self.query_one('#playback-graph', PlaybackGraph).local.clear()
-            self.show_monitor()
-            self.browser.open_video(self.entry['rel'], web=self.web, monitor=False)
+            self.launch(action == 'play-web')
             return
         self.dismiss()
-        if action == 'prepare-video':
+        if action == 'show-in-finder':
+            self.browser.reveal_local(self.entry['rel'])
+        elif action == 'prepare-video':
             self.browser.app.push_screen(WatchPreparation(self.browser, self.entry))
         elif action == 'download-video':
             self.browser.download_video(self.entry)
@@ -252,6 +292,12 @@ class WatchBrowser(Vertical):
         super().__init__(**kwargs)
         self.folder = ''
         self.root = None
+        self.source_mode = 'drive'
+        self.local_player = None
+        self.pending_probe = None
+        self.legacy_server = False
+        self.default_player = "iina"
+        self.cache = FolderCache()
         self.entries = []
         self.shown = []
         self.show_progress = True
@@ -280,10 +326,15 @@ class WatchBrowser(Vertical):
         self.query_one('#watch-files', DataTable).add_column(_t('Файл'), key='file')
         self.set_interval(2, self.refresh_positions)
 
+    @property
+    def local(self):
+        return self.source_mode != 'drive'
+
     def activate(self):
-        root = config()['watch_root']
-        if not self.loaded or self.root != root:
-            self.load_folder('')
+        if self.loading_folder:
+            return
+        if not self.loaded or (not self.local and self.root != config()['watch_root']):
+            self.load_folder('', source='drive')
         else:
             self.refresh_positions()
 
@@ -298,48 +349,108 @@ class WatchBrowser(Vertical):
             raise FlowError(data.get('error', _t('Не удалось открыть Google Drive')))
         return data
 
-    @work(thread=True, group='watch-folders', exclusive=True)
-    def load_folder(self, path='', refresh=False):
+    def load_folder(self, path='', refresh=False, *, source=None):
+        # Capture the generation on the UI thread; slow workers may start out of order.
         self.generation += 1
-        generation = self.generation
+        mode = source or self.source_mode
+        root = config()['watch_root'] if mode == 'drive' else self.root
         self.loading_folder = True
-        self.app.call_from_thread(self.query_one('#watch-status', Static).update, _t('Открываем папку…'))
+        self.query_one('#watch-status', Static).update(_t('Открываем папку…'))
+        cached = self.cache.get(root, path) if mode == 'drive' and not refresh else None
+        return self.fetch_folder(self.generation, mode, root, path, refresh, cached, source is not None)
+
+    def folder_failed(self, generation, error=None):
+        if generation != self.generation:
+            return
+        self.loading_folder = False
+        self.render_files()
+        if error:
+            self.query_one('#watch-status', Static).update(Text(_t('Не удалось открыть папку: ') + str(error)))
+
+    @work(thread=True, group='watch-folders', exclusive=True)
+    def fetch_folder(self, generation, mode, root, path, refresh, cached, selecting):
+        from .watch import start, watch_positions
         try:
-            from .watch import start
-            start(open_browser=False)
-            data = self.request('/api/list', path=path, refresh='1' if refresh else '0')
-            self.app.call_from_thread(self.show_folder, data, generation)
+            if mode != 'drive':
+                if selecting:
+                    from .dialogs import choose_folder
+                    chosen = download_root() if mode == 'downloads' else choose_folder(download_root(), source=True)
+                    if not chosen:
+                        self.app.call_from_thread(self.folder_failed, generation)
+                        return
+                    root = str(Path(chosen).resolve(strict=True))
+                entries = local_entries(root, path)
+                data = dict(root=root, path=path, entries=entries, positions=watch_positions(root))
+            elif cached is not None:
+                data = dict(root=root, path=path, entries=cached, positions=watch_positions(root))
+            else:
+                start(open_browser=False)
+                data = self.request('/api/list', path=path, refresh='1' if refresh else '0')
+            if generation != self.generation or not self.is_mounted:
+                return
+            self.app.call_from_thread(self.show_folder, data, generation, mode, cached is None)
+            if mode != 'drive':
+                return
             self.app.call_from_thread(self.load_totals, path, generation, refresh)
-            for entry in data['entries']:
+            pending = {join(path, e['Path']) if path else e['Path']: None
+                       for e in reversed(data['entries'])
+                       if media_kind(e) in ('video', 'audio') and not e.get('Info')}
+            while pending:
                 if generation != self.generation or not self.is_mounted:
                     return
-                if entry['IsDir'] or entry.get('Info') or PurePosixPath(entry['Name']).suffix.lower() not in {
-                        '.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi', '.ts', '.mpeg', '.mpg', '.m2ts'}:
-                    continue
-                rel = join(path, entry['Path']) if path else entry['Path']
+                # Prioritize the selected movie after the one current probe.
+                requested = self.pending_probe
+                if requested in pending:
+                    rel = requested
+                    del pending[requested]
+                else:
+                    rel, _ = pending.popitem()
                 try:
                     info = self.request('/api/info', path=rel).get('info', {})
-                    self.app.call_from_thread(self.update_info, rel, info, generation)
+                    if info:
+                        self.app.call_from_thread(self.update_info, rel, info, generation)
                 except (FlowError, httpx.HTTPError, ValueError):
                     pass  # A slow metadata request must not prevent playing a file.
         except Exception as error:
-            if generation == self.generation and self.is_mounted:
-                self.loading_folder = False
-                self.app.call_from_thread(self.query_one('#watch-status', Static).update,
-                                          Text(_t('Не удалось открыть папку: ') + str(error)))
+            if self.is_mounted:
+                self.app.call_from_thread(self.folder_failed, generation, error)
 
-    def show_folder(self, data, generation):
+    @work(thread=True)
+    def reveal_local(self, rel):
+        try:
+            path = local_item(self.root, rel)
+            subprocess.run(['/usr/bin/open', '-R', str(path)], check=True, timeout=10)
+        except Exception as error:
+            self.app.call_from_thread(self.app.notify, str(error), severity='error')
+
+    def on_unmount(self):
+        if self.local_player:
+            self.local_player.closed.set()
+
+    def show_folder(self, data, generation, mode="drive", remember=True):
         if generation != self.generation:
             return
         self.loading_folder = False
         self.root, self.folder = data['root'], data['path']
+        self.source_mode = mode
+        self.pending_probe = None
+        if mode == 'drive' and 'player' in data:
+            self.legacy_server = not data.get('timeline')
+            if data['player'] != 'IINA':
+                self.default_player = 'web'
         self.totals = None
         self.positions = data['positions']
-        self.entries = [{**f, 'rel': join(self.folder, f['Path']) if self.folder else f['Path']}
-                        for f in data['entries']]
+        self.entries = ([{**f, 'rel': join(self.folder, f['Path']) if self.folder else f['Path']}
+                         for f in data['entries']] if remember else data['entries'])
         self.entries.sort(key=entry_order)
+        if self.local:
+            self.totals = dict(state='ready', bytes=sum(e['Size'] for e in self.entries if not e['IsDir']))
+        elif remember:
+            self.cache.put(self.root, self.folder, self.entries)
         self.loaded = True
-        self.query_one('#watch-search', Input).value = ''
+        search = self.query_one('#watch-search', Input)
+        search.value = ''
+        search.display = not self.folder or len(self.entries) > 10
         self.update_path()
         self.query_one('#watch-up', Button).disabled = not bool(self.folder)
         self.render_files(new_folder=True)
@@ -347,7 +458,7 @@ class WatchBrowser(Vertical):
     def update_path(self):
         from .ui import destination_label
         root = self.root or config()['watch_root']
-        label = destination_label(root).replace('/', ' › ')
+        label = ('Mac › ' + (Path(root).name or '/')) if self.local else destination_label(root).replace('/', ' › ')
         self.app.query_one('#library-summary', Static).update(Text(label + (' › ' + self.folder.replace('/', ' › ') if self.folder else '')))
 
     def folder_summary(self, entries=None):
@@ -356,6 +467,8 @@ class WatchBrowser(Vertical):
         folders = len(entries) - len(files)
         summary = _t('Объектов: {} · папок: {} · файлов: {}').format(len(entries), folders, len(files))
         totals = self.totals
+        if totals and self.local:
+            return summary + ' · ' + pretty_bytes(totals['bytes'])
         if totals and totals.get('state') == 'ready':
             summary += _t(' · вся папка: {}{}').format('≥ ' if totals.get('unknown') else '', pretty_bytes(totals['bytes']))
             if totals.get('unknown'):
@@ -397,10 +510,20 @@ class WatchBrowser(Vertical):
     def update_info(self, rel, info, generation):
         if generation != self.generation:
             return
+        table = self.query_one('#watch-files', DataTable)
         for entry in self.entries:
             if entry['rel'] == rel:
                 entry['Info'] = info
-        self.render_files()
+                if rel in table.rows:
+                    table.update_cell(rel, 'file', self.row_label(entry))
+                break
+
+    def row_label(self, entry):
+        icon = {'folder': '▱', 'file': '▤', 'audio': '♫'}.get(media_kind(entry), '▷')
+        label = Text(icon + '  ' + entry['Name'] + '\n')
+        label.append('   ' + file_label(entry, entry.get('Info'), self.positions.get(entry['rel'], 0),
+                                        self.show_progress), style='dim')
+        return label
 
     def render_files(self, new_folder=False):
         table = self.query_one('#watch-files', DataTable)
@@ -419,9 +542,7 @@ class WatchBrowser(Vertical):
             table.add_column(_t('Файл'), key='file', width=max(20, table.size.width - 4))
             self.layout_key = layout
         for index, entry in enumerate(self.shown):
-            label = Text(('▱  ' if entry['IsDir'] else '▷  ') + entry['Name'] + '\n')
-            label.append('   ' + file_label(entry, entry.get('Info'), self.positions.get(entry['rel'], 0),
-                                          cfg['watch_show_progress']), style='dim')
+            label = self.row_label(entry)
             if rebuild:
                 table.add_row(label, key=entry['rel'], height=4 if table.size.width < 75 else 3)
                 if not new_folder and entry['rel'] == key:
@@ -451,11 +572,10 @@ class WatchBrowser(Vertical):
 
     def update_buttons(self):
         item = self.selected()
-        playable = item and not item['IsDir'] and PurePosixPath(item['Name']).suffix.lower() in {
-            '.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi', '.ts', '.mpeg', '.mpg', '.m2ts', '.mp3', '.m4a', '.flac', '.opus'}
-        for name in ('watch-iina', 'watch-web'):
-            self.query_one('#' + name, Button).disabled = self.opening or not playable
-        self.query_one('#watch-open', Button).disabled = self.opening or not (item and (item['IsDir'] or playable))
+        playable = item and media_kind(item) in ('video', 'audio')
+        self.query_one('#watch-iina', Button).disabled = self.opening or not playable
+        self.query_one('#watch-web', Button).disabled = self.local or self.opening or not playable
+        self.query_one('#watch-open', Button).disabled = self.opening or not item
 
     @on(DataTable.RowHighlighted, '#watch-files')
     def highlighted(self):
@@ -468,11 +588,12 @@ class WatchBrowser(Vertical):
 
     def choose(self):
         entry = self.selected()
-        if not entry:
+        if not entry or self.loading_folder or self.opening:
             return
         if entry['IsDir']:
             self.load_folder(entry['rel'])
-        elif not self.query_one('#watch-iina', Button).disabled:
+        else:
+            self.pending_probe = entry['rel']
             self.app.push_screen(WatchActions(self, entry))
 
     @on(Input.Changed, '#watch-search')
@@ -517,22 +638,41 @@ class WatchBrowser(Vertical):
             self.app.call_from_thread(self.app.notify, str(error), severity='error')
 
     @work(thread=True)
-    def open_video(self, rel, web=False, from_start=False, monitor=True):
+    def open_video(self, rel, web=False, from_start=False, monitor=True, start_at=None, restart=False):
         if not self.app.call_from_thread(self.begin_open, web):
             return
         try:
             if not web and monitor:
                 self.app.call_from_thread(self.show_player_monitor, rel)
             from .watch import address, start, token
+            if self.local:
+                from .player_sync import PlayerSync
+                from .watch import watch_positions
+                path = local_item(self.root, rel)
+                if web or not path.is_file() or media_kind({'Name': rel, 'IsDir': False}) not in ('video', 'audio'):
+                    raise FlowError(_t('Выберите видео'))
+                if self.local_player is None:
+                    self.local_player = PlayerSync(local=True)
+                at = start_at if start_at is not None else watch_positions(self.root).get(rel, 0)
+                self.local_player.open(self.root, rel, str(path), 0 if from_start else at, seek=start_at is not None)
+                return
+            if restart:
+                from .services import stop_service
+                if not stop_service('watch'):
+                    raise FlowError(_t('Служба Flow ещё останавливается. Повторите позже.'))
             start(open_browser=False)
+            if restart:
+                self.legacy_server = False
+            selection = {'start': start_at} if start_at is not None else {}
             if web:
                 query = {'token': token(), 'path': rel, 'from_start': '1' if from_start else '0'}
                 if getattr(self.app, 'companion', False):
                     query['monitor'] = '1'
+                query.update(selection)
                 url = address().split('/?', 1)[0] + '/player?' + urlencode(query)
                 webbrowser.open(url, new=1)
             else:
-                self.request('/api/open-player', body={'path': rel, 'from_start': from_start})
+                self.request('/api/open-player', body={'path': rel, 'from_start': from_start, **selection})
             self.app.call_from_thread(self.app.notify,
                                       _t('Открыто в браузере') if web else _t('Открыто в IINA · позиция сохраняется'))
         except Exception as error:
@@ -564,7 +704,7 @@ class WatchBrowser(Vertical):
             self.update_buttons()
 
     def refresh_positions(self):
-        if not self.loaded or not self.is_mounted or not getattr(self.app, "visible_panel", True):
+        if self.loading_folder or not self.loaded or not self.is_mounted or not getattr(self.app, "visible_panel", True):
             return
         from .watch import watch_positions
         positions = watch_positions(self.root)

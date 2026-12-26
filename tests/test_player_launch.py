@@ -67,6 +67,9 @@ def test_repeated_open_focuses_existing_buffer_without_reloading_but_start_over_
             return {'idle-active': False, 'path': 'owned-url', 'time-pos': 430, 'pid': 12345}[cmd[-1]]
     manager.request = request
     manager.open('cloud:', 'own.mp4', 'owned-url', 430)
+    for at in (173, 0):
+        manager.open('cloud:', 'own.mp4', 'owned-url', at, seek=True)
+        assert ['seek', at, 'absolute+exact'] in commands
     assert not any(cmd[0] == 'loadfile' for cmd in commands)
     manager.open('cloud:', 'own.mp4', 'owned-url', 0)
     assert next(cmd for cmd in commands if cmd[0] == 'loadfile')[-1]['start'] == '0'

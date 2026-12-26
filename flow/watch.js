@@ -166,8 +166,8 @@ async function play(path, name, requestedPosition = null, autoplay = false) {
   video.onloadedmetadata = () => {
     if(current!==playVersion) return;
     clearInterval(timer);
-    const position = positions[path] || 0;
-    if (!hls && !originalPlayback && position > 0 && position < video.duration-5) video.currentTime = position;
+    const position = requestedPosition ?? positions[path] ?? 0;
+    if (!hls && !originalPlayback && position > 0 && position < video.duration-(requestedPosition===null?5:0)) video.currentTime = position;
     video.removeAttribute('poster'); video.style.aspectRatio='';
     video.hidden = false; $('codec').hidden = true; $('retry-play').hidden = true; positionReady = true; showBuffer();
   };
@@ -196,7 +196,7 @@ async function play(path, name, requestedPosition = null, autoplay = false) {
       $('play-status').textContent='Готовим запас оригинала · '+data.width+'×'+data.height+' · '+data.codec.toUpperCase()+' · без перекодирования видео…';
       originalPlayback=true; originalDuration=data.duration;
       const requested=requestedPosition===null?(positions[path]||0):requestedPosition;
-      originalStart=Math.max(0,Math.min(requested,data.duration-5));
+      originalStart=Math.max(0,Math.min(requested,data.duration-(requestedPosition===null?5:0.1)));
       $('seek').max=Math.floor(data.duration); $('seek').value=originalStart;
       $('seek-time').textContent=time(originalStart)+' / '+time(data.duration);
       $('original-seek').hidden=false;
@@ -205,7 +205,7 @@ async function play(path, name, requestedPosition = null, autoplay = false) {
     }
     if(data.mode==='direct') {video.preload='auto';video.controls=true;video.src=mediaURL;return;}
     browserSession=data.session;
-    const position=(positions[path]||0)<data.duration-5?(positions[path]||0):0;
+    const position=requestedPosition ?? ((positions[path]||0)<data.duration-5?(positions[path]||0):0);
     const source=endpoint('/browser-playlist',{session:browserSession,start:position});
     await ensureHls();
     if(current!==playVersion) return;
@@ -326,7 +326,9 @@ async function initialize() {
       positions=data.positions;
       if(query.get('from_start')==='1') positions[path]=0;
       document.title=path.split('/').pop()+' · Flow';
-      await play(path,path.split('/').pop());
+      const start=query.has('start') ? Number(query.get('start')) : null;
+      const seek=Number.isFinite(start) && start>=0 && start<=7*86400;
+      await play(path,path.split('/').pop(),seek?start:null,seek);
     } catch(error) { $('player').hidden=false; $('codec').hidden=false; $('codec').textContent=error.message; }
   } else load();
 }

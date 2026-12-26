@@ -3083,7 +3083,7 @@ class FlowApp(App):
             self.query_one("#setting-watch_root", Input).value = path
             save_config({"watch_root": path})
             self.query_one(Preferences).remember(watch_root=path)
-            self.query_one("#watch-browser", WatchBrowser).load_folder("")
+            self.query_one("#watch-browser", WatchBrowser).load_folder("", source="drive")
 
     def choose_audio_tracks(self):
         from .audio import preferred

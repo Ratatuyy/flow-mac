@@ -70,6 +70,30 @@ import SwiftUI
     precondition(routes == [3, 1])
 }
 
+@MainActor private func verifyTimeline(_ panel: NSPanel) async {
+    var clicks: [Double] = []
+    let view = MovieTimeline(duration: 600, progress: 0.3, tint: .green, ink: .white,
+                             browserAvailable: true, preferWeb: true, english: true) { web, at in
+        precondition(web)
+        clicks.append(at)
+    }
+    let host = NSHostingView(rootView: view.frame(width: 300, height: 40))
+    host.frame = NSRect(x: 8, y: 35, width: 300, height: 40)
+    panel.contentView!.addSubview(host)
+    defer { host.removeFromSuperview() }
+    try? await Task.sleep(nanoseconds: 140_000_000)
+    for x: CGFloat in [45, 200] {
+        let location = host.convert(NSPoint(x: x, y: host.isFlipped ? 30 : 10), to: nil)
+        for event in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            panel.sendEvent(NSEvent.mouseEvent(with: event, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    precondition(clicks == [90, 400], "Timeline click changed: \(clicks)")
+}
+
 @MainActor private func verifyHistory(_ panel: NSPanel, model: Model) async {
     let zoom = HistoryViewport(source: "download", start: 10, end: 15, page: 0, pages: 0, zoomed: true)
     let seconds = GraphFrame(line: [GraphPoint(age: 60, value: 10, at: 10),
@@ -326,6 +350,7 @@ import SwiftUI
         capture(host, "monitor")
         await verifySegments(app.panel)
         await verifyHistory(app.panel, model: model)
+        await verifyTimeline(app.panel)
         precondition(host.view.bounds.width <= 340 && host.view.bounds.height <= 425)
         precondition(Sample.age(at: 0, width: 300) == 60)
         precondition(Sample.age(at: 300, width: 300) == 0)
@@ -354,9 +379,13 @@ import SwiftUI
         }
         // Exercise the native form and a short dialog without invoking a real
         // controller or reading the user's configuration.
-        let short = LibraryEntry(name: "Clip", caption: "4K", folder: false, position: nil, fraction: nil)
+        let short = LibraryEntry(name: "Clip", caption: "4K", folder: false, position: nil, kind: "video", fraction: nil, duration: nil)
         let long = LibraryEntry(name: String(repeating: "Episode ", count: 12), caption: "4K",
-                                folder: false, position: "3:17", fraction: 0.5)
+                                folder: false, position: "3:17", kind: "video", fraction: 0.5, duration: 394)
+        precondition(MovieTimeline.seconds(-10, width: 200, duration: 600) == 0)
+        precondition(MovieTimeline.seconds(40, width: 200, duration: 600) == 120)
+        precondition(MovieTimeline.seconds(201, width: 200, duration: 600) == 599)
+        precondition(MovieTimeline.clock(3671) == "1:01:11")
         precondition(short.titleAllowance == 0 && long.titleAllowance >= 20)
         @MainActor func fixture(_ modal: String) -> WorkspacePage {
             let key = modal.isEmpty ? "sources" : "watch-dismiss"
@@ -544,6 +573,42 @@ import SwiftUI
             capture(host, resume == "Продолжить" ? "queue-error" : "queue-start")
             precondition(rect.minX >= 16 && rect.maxX <= host.view.bounds.width - 2, "Queue extends past its insets: \(rect)")
         }
+        // Exercise the real Watch footer and a short, widely spaced normalized series.
+        let watching = """
+        {"seq":7,"page":"library","modal":"WatchActions","screen":"movie","revision":"7",
+         "choices":"7","notice":"","warning":false,"fields":[
+          {"id":"title","key":"watch-item","kind":"text","depth":0,"disabled":false,
+           "media":[{"name":"Clip","folder":false,"caption":"2:00  ·  4K","kind":"video","duration":120}]},
+          {"id":"iina","key":"play-iina","kind":"button","depth":0,"disabled":false},
+          {"id":"monitor","key":"playback-status","kind":"viewing","style":"iina","depth":0,"disabled":false,
+           "facts":{"source":"Cloud","speed":"2 MB/s","time":"0:15 / 2:00","status":"Playing","size":"500 MB",
+                    "bufferBytes":"70 MB","received":"90 MB","reserve":"0:25","stalls":"0","average":"2 MB/s"},
+           "progress":0.125,"buffered":0.33,"samples":[
+            {"at":10,"wall":110,"age":60,"value":1500000,"clock":"0:10","rate":"1.5 MB/s"},
+            {"at":11,"wall":111,"age":0,"value":2000000,"clock":"0:11","rate":"2 MB/s"}]},
+          {"id":"end","key":"watch-dismiss","kind":"button","text":"Close","depth":0,"disabled":false}]}
+        """
+        model.hub.route = "library"
+        model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(watching.utf8))
+        try? await Task.sleep(nanoseconds: 650_000_000)
+        let movieHeight = panel.frame.height
+        @MainActor func toggleFacts() {
+            let y = panel.frame.height - 33
+            mouse(.leftMouseDown, 48, y)
+            mouse(.leftMouseUp, 48, y)
+        }
+        toggleFacts()
+        await verifyTransition(growing: true)
+        precondition(panel.frame.height > movieHeight, "Watch details did not expand")
+        capture(host, "watch-details")
+        toggleFacts()
+        await verifyTransition(growing: false)
+        toggleFacts()
+        try? await Task.sleep(nanoseconds: 118_000_000)
+        toggleFacts()
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        precondition(panel.frame.height == movieHeight && panel.frame.maxY == top)
+        model.hub.route = "queue"
         model.hub.page = closedQueue!
         try? await Task.sleep(nanoseconds: 520_000_000)
         model.hub.back()

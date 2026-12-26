@@ -43,7 +43,9 @@ def activate_player(pid):
 
 
 class PlayerSync:
-    def __init__(self):
+    def __init__(self, *, local=False):
+        # A Finder selection stays entirely inside the desktop process.
+        self.socket_key = 'watch_local_socket' if local else 'watch_player_socket'
         self.lock = threading.RLock()
         self.sock = None
         self.reader = None
@@ -57,7 +59,7 @@ class PlayerSync:
         self.metrics = {}
         self.metrics_key = None
         from .db import Database
-        saved = Database().setting('watch_player_socket', 'iina.sock')
+        saved = Database().setting(self.socket_key, 'iina-' + secrets.token_hex(8) + '.sock' if local else 'iina.sock')
         self.socket_path = HOME / (saved if isinstance(saved, str) and re.fullmatch(r'iina(?:-[a-f0-9]{16})?\.sock', saved) else 'iina.sock')
 
     def request(self, command):
@@ -194,7 +196,7 @@ class PlayerSync:
                 except (OSError, ValueError, FlowError):
                     self.disconnect()
 
-    def open(self, root, rel, url, position):
+    def open(self, root, rel, url, position, *, seek=False):
         cli = iina_cli()
         if not cli:
             raise FlowError(_t('Установите IINA для просмотра с общей позицией.'))
@@ -221,7 +223,9 @@ class PlayerSync:
                                 at = self.request(['get_property', 'time-pos'])
                             except FlowError:
                                 at = None
-                            if not (position == 0 and isinstance(at, (int, float)) and at > 3):
+                            if seek:
+                                self.request(['seek', position, 'absolute+exact'])
+                            if seek or not (position == 0 and isinstance(at, (int, float)) and at > 3):
                                 # Clicking again during initial buffering must
                                 # focus the same movie without discarding its reserve.
                                 self.request(['set_property', 'pause', False])
@@ -266,7 +270,7 @@ class PlayerSync:
                     self.request(['loadfile', url, 'replace', -1, {**options, 'start': str(position)}])
                     self.request(['set_property', 'pause', False])
                 from .db import Database
-                Database().set_setting('watch_player_socket', self.socket_path.name)
+                Database().set_setting(self.socket_key, self.socket_path.name)
                 if old_socket != self.socket_path:
                     old_socket.unlink(missing_ok=True)
             self.current = (root, rel, url)
