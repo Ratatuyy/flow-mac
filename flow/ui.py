@@ -56,6 +56,9 @@ from .appearance import DOWNLOAD_ICON, UPLOAD_ICON, PALETTES, text_theme, wordma
 from .i18n import translate as _t, OTHER_LANGUAGE, set_language
 
 
+from . import skip, skip_view
+
+
 class FormScroll(VerticalScroll):
     """One terminal line per wheel event, with no queued scrolling animation."""
 
@@ -196,12 +199,17 @@ class Details(ModalScreen):
         self.window = None
         self.history_key = None
         self.history_cache = {}
+        self.skip_info = None
+        self.skip_video = (skip.youtube_video_id(job["source"]) if job["kind"] == "video"
+                           and not job["options"].get("audio_only") else "")
 
     def compose(self):
         with Vertical(id="details-dialog"):
             yield Static(Text(queue_title(self.job)), classes="section")
             with VerticalScroll(id="details-body"):
                 yield Static("", id="detail-status")
+                with Collapsible(title=_t("Рекламные интеграции"), id="skip-detail"):
+                    yield skip_view.Summary("", id="skip-report")
                 with Horizontal(id="detail-selectors"):
                     yield Select([(_t("Скачивание"), "downloading"), (_t("Google Диск / облако"), "uploading"),
                                   (_t("Подготовка / локальная копия"), "processing"), (_t("Сжатие видео"), "encoding")], value=self.phase, allow_blank=False, id="detail-phase")
@@ -232,6 +240,24 @@ class Details(ModalScreen):
     def on_mount(self):
         self.refresh_details()
         self.set_interval(1, self.refresh_details)
+
+    @on(Collapsible.Expanded, "#skip-detail")
+    def request_skip(self):
+        if self.skip_video and not self.skip_info and not self.job["meta"].get("flow_skip"):
+            self.query_one("#skip-report", skip_view.Summary).update(_t("Ищем метки SponsorBlock…"))
+            self.inspect_skip(self.job)
+
+    @work(thread=True, exclusive=True, group="skip-details")
+    def inspect_skip(self, job):
+        duration = job["meta"].get("duration") or (job["meta"].get("_size") or {}).get("duration")
+        data = skip.report(self.skip_video, duration, job["options"], skip.fetch(self.skip_video))
+        if self.is_attached:
+            self.app.call_from_thread(self.show_skip, data)
+
+    def show_skip(self, data):
+        if self.is_attached:
+            self.skip_info = data
+            self.refresh_details()
 
     @on(Select.Changed, "#detail-period")
     @on(Select.Changed, "#detail-phase")
@@ -301,6 +327,10 @@ class Details(ModalScreen):
         percent = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
         amount = encoding.amount_label(encoded) if encoded else byte_progress(job)
         self.query_one("#detail-status", Static).update(Text(" · ".join((state, percent, amount))))
+        marks = job["meta"].get("flow_skip") or self.skip_info
+        self.query_one("#skip-detail").display = bool(marks or self.skip_video)
+        if marks:
+            self.query_one("#skip-report", skip_view.Summary).show_marks(marks)
         current = _t("Сейчас: —")
         if phase == self.phase and self.phase in ("downloading", "uploading", "processing", "encoding"):
             if (encoded["fresh"] if self.phase == "encoding" and encoded else 0 <= time.time() - job.get("progress_at", 0) < 8):
@@ -850,6 +880,7 @@ class FlowApp(App):
                     yield Static(_t("3. Что сохранится"), id="save-heading", classes="section")
                     yield Static("", id="download-summary", classes="muted")
                     yield Static("", id="version-plan", classes="muted")
+                    yield skip_view.Options(cfg)
                     with Horizontal(id="format-actions"):
                         yield Button(_t("Выбрать версии…"), id="edit-versions", classes="text-action")
                         yield Button(_t("Аудиодорожки…"), id="choose-audio-tracks", classes="text-action")
@@ -949,6 +980,10 @@ class FlowApp(App):
                     with Collapsible(title=_t("Сведения и выбор файлов"), id="selection", collapsed=True):
                         yield Static("", id="size-summary")
                         yield Static("", id="row-summary")
+                        with Collapsible(title=_t("Рекламные интеграции"), id="skip-inspection"):
+                            yield skip_view.Summary("", id="skip-summary")
+                            yield Select([], prompt=_t("Включить или исключить фрагмент"), id="skip-exclude")
+                            yield Button(_t("Обновить метки"), id="skip-reload", classes="text-action")
                         with Horizontal(classes="buttons", id="selection-actions"):
                             yield Button(_t("Отметить нескачанные"), id="select-missing")
                             yield Button(_t("Принять совпадения"), id="accept-matches")
@@ -1160,6 +1195,7 @@ class FlowApp(App):
             return
         kind = self.query_one("#source-kind", Select).value
         self.upload_mode = kind == "upload"
+        self.query_one(skip_view.Options).refresh_visible()
         self.query_one("#source-hint").set_class(kind == "torrent", "torrent-hint")
         cloud = kind == "cloud"
         self.query_one("#source-actions").display = kind in ("upload", "torrent", "cloud")
@@ -1313,6 +1349,7 @@ class FlowApp(App):
         self.query_one("#new-form").scroll_home(animate=False)
 
     def clear_submission_fields(self, cfg):
+        self.query_one(skip_view.Options).reset_options(cfg)
         self.size_cancel.set()
         self.analysis_cancel.set()
         self.analysis_marker = uuid.uuid4().hex
@@ -2163,8 +2200,18 @@ class FlowApp(App):
             _t('Найдено {} · Выбрано {} · Не скачано {} · Уже есть {} · Есть по имени {}\nИтоговая папка каждой серии показана справа. Enter меняет выбор строки.').format(len(self.results), selected, counts['missing'], counts['present'], counts['uncertain'])
         )
 
+    @on(Select.Changed, "#skip-mode")
+    def recheck_skip(self):
+        if self.is_running and self.screen_stack and self.query("#skip-mode") and self.results and self.analysis_destination and not self.preparing:
+            opts = self.folder_options()
+            if any(r.get("folder_key") and r["folder_key"] != folder_key(r["item"], opts)
+                   for r in self.results if r["kind"] == "video"):
+                self.recheck_destination(self.analysis_destination)
+
     def folder_options(self):
         options = config()
+        options["skip_mode"] = self.query_one("#skip-mode", Select).value
+        options["audio_only"] = self.query_one("#audio-only", Checkbox).value
         options["movie_folders"] = self.query_one("#movie-folders", Checkbox).value
         for key in ("series", "season"):
             value = self.query_one("#" + key, Input).value.strip()
@@ -2204,6 +2251,23 @@ class FlowApp(App):
         )
         self.refresh_row_summary()
 
+    @on(Collapsible.Expanded, "#skip-inspection")
+    @on(Button.Pressed, "#skip-reload")
+    def expand_skip(self, event):
+        if not self.is_running or not self.screen_stack or not self.query("#skip-options"):
+            return
+        control = self.query_one(skip_view.Options)
+        if isinstance(event, Button.Pressed):
+            event.stop()
+            control.cache.pop(control.active, None)
+        control.refresh_preview()
+
+    @on(Select.Changed, "#skip-exclude")
+    def exclude_skip(self, event):
+        if isinstance(event.value, str) and self.is_running and self.screen_stack and self.query("#skip-options"):
+            self.query_one(skip_view.Options).toggle(event.value)
+            event.select.clear()
+
     @on(DataTable.RowHighlighted, "#analysis")
     def refresh_row_summary(self):
         from .sizes import positive
@@ -2212,6 +2276,7 @@ class FlowApp(App):
         # RowHighlighted may still be queued after closing the form.
         if not self.query("#analysis") or not self.query("#row-summary"):
             return
+        self.query_one(skip_view.Options).refresh_preview()
         index = self.query_one("#analysis", DataTable).cursor_row
         parts = []
         if 0 <= index < len(self.results):
@@ -2765,6 +2830,11 @@ class FlowApp(App):
         try:
             dest = destination(self.query_one("#destination", Input).value)
             folder_options = self.folder_options()
+            skip_options = self.query_one(skip_view.Options).options()
+            if (not folder_options["audio_only"] and skip_options["skip_mode"] != "original"
+                    and not skip.selected(skip_options)
+                    and any(skip.youtube_video_id(r["item"]["webpage_url"]) for r in selected if r["kind"] == "video")):
+                raise FlowError(_t("Выберите хотя бы одну категорию Flow Skip."))
             if any(r.get("dest") and r.get("folder_key") != folder_key(r["item"], folder_options)
                    for r in selected if r["kind"] == "video"):
                 self.recheck_destination(dest)
@@ -2843,6 +2913,7 @@ class FlowApp(App):
                 if r["kind"] == "video":
                     from .audio import preferred
 
+                    options.update(self.query_one(skip_view.Options).options(source))
                     options["preferred_audio"] = options.pop("audio_language")
                     preferred(options["preferred_audio"])
                     tracks = selection_for(self.audio_selections, source)
@@ -2944,6 +3015,8 @@ class FlowApp(App):
             prefs.error(str(exc), invalid)
             return
         prefs.remember(**changes)
+        for key in skip.DEFAULTS.keys() & changes.keys():
+            self.query_one("#"+key.replace("_", "-")).value = changes[key]
         for name, key in (("quality", "quality"), ("container", "container"), ("mode", "mode"),
                           ("audio-format", "audio_format"), ("audio-only", "audio_only"),
                           ("metadata", "metadata"), ("thumbnail", "thumbnail"), ("movie-folders", "movie_folders"),

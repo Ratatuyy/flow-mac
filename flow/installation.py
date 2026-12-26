@@ -121,6 +121,10 @@ def _activate(base, launcher, target, switching):
                 subprocess.run([str(previous), "service", "start"], cwd=base, capture_output=True, timeout=45, check=True)
         raise
 
+    if previous and sys.platform == "darwin":
+        from .skip_install import offer
+        offer()
+
     if reopen:
         # Switching the launcher retires the original UI, including the
         # process that requested this update. Hand off to the new Python.

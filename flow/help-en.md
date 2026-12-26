@@ -1,4 +1,4 @@
-# Flow 1.25.0 · User guide
+# Flow 1.26.0 · User guide
 
 ## Get started
 
@@ -17,6 +17,14 @@ Open **Add**. Paste a supported website URL or a direct file link. Change the de
 Press **F5** before starting for **Size and details**. Duration, resolution, audio and size depend on the source. The best quality option asks for the best available stream. A different container, audio track or quality setting can change the size. An estimate has a ≈ mark. A ≥ total includes only the known sizes.
 
 For playlists, check the selected destination first. Review existing matches and select missing entries. Refresh the list after a change of folder. Make sure the checked episodes are the ones you want.
+
+## Flow Skip for YouTube
+
+In Add, paste a video URL and expand Integrations. Original keeps your normal download. Smart Skip embeds chapters in MP4 or MKV without re-encoding. Remove segments cuts a separate copy and re-encodes video and audio. Prefer Smart Skip for HDR. Audio-only downloads are unaffected.
+
+Sponsor segments are selected by default. Expand the category list to add others. In the size preview, choose a video and open Sponsor segments to inspect the timeline or exclude specific sections. If SponsorBlock is unavailable or has no matching markers, Flow keeps the whole video.
+
+Confirm plugin installation in IINA. To retry, open Settings → Flow Skip. Press Watch during the three-second warning to keep watching or Undo (⌥Z) after a skip. IINA plugin settings include timing, appearance, categories and the shortcut. Refresh SponsorBlock marks updates the current session only.
 
 ## Choose where files go
 

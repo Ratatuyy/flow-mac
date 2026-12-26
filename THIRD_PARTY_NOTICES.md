@@ -16,3 +16,12 @@ dependencies and the PyInstaller bootloader. The bundle contains license
 notices in Contents/Resources/Licenses. The test build uses CPython 3.13
 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone).
 See the [PyInstaller license and bootloader exception](https://pyinstaller.org/en/stable/license.html).
+
+## SponsorBlock
+
+Flow Skip optionally uses [SponsorBlock](https://sponsor.ajay.app/) segment data
+under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+The app filters categories, merges intervals, labels chapters and shifts timestamps
+when editing. The same license applies to the adapted segment data.
+See the [database and API terms](https://github.com/ajayyy/SponsorBlock/wiki/Database-and-API-License).
+The app and the IINA extension do not bundle a copy of the database.

@@ -48,7 +48,8 @@ class Executor:
         self.db = Database()
         self.job = job
         self.cfg = config()
-        self.options = {**self.cfg, **job["options"]}
+        # Jobs queued before Flow Skip must never inherit a later destructive edit.
+        self.options = {**self.cfg, "skip_mode": "original", **job["options"]}
         self.root = safe_staging(Path(self.cfg["temp_dir"]).expanduser())
         self.stage = self.root / job["id"]
         self.stage.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -404,8 +405,11 @@ class Executor:
                 def before_mux(expected):
                     self.guard()
                     space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
+                from . import skip, skip_media
+                lookup = skip.begin(self)
                 path = engines.video(self.job["source"], self.stage, dict(self.options, before_mux=before_mux),
                                      self.guard, self.progress)
+                path = skip_media.prepare(self, path, lookup, before_mux)
                 self.state("verifying", progress=1)
                 name = self.options.get("name") or output_name(meta, self.options)
                 name = (
@@ -413,6 +417,10 @@ class Executor:
                     if Path(name).suffix.lower() in (".mp4", ".mkv", ".m4a", ".mp3", ".opus", ".flac")
                     else name
                 )
+                if lookup:
+                    mode = self.options["skip_mode"]
+                    name += skip.SUFFIXES[mode]
+                    meta = dict(meta, flow_skip_mode=mode)
                 name += path.suffix
             else:
                 path = engines.direct(self.job["source"], self.stage, self.options, self.guard, self.progress)

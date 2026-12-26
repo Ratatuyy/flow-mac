@@ -136,6 +136,8 @@ def run_version(executor):
     parent = executor.db.get(executor.options['variant_parent'])
     if not parent or not parent['meta'].get('variant_sources_ready'):
         raise FlowError(_t('Исходник ещё не готов. Версия дождётся его в очереди.'))
+    if data := parent['meta'].get('flow_skip'):
+        executor.db.update_meta(executor.job['id'], flow_skip=data)
     entries = parent['meta'].get('variant_sources', [])
     if not entries:
         executor.db.update_meta(executor.job['id'], no_video_source=True)

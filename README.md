@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.25.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.26.0</h1>
 <p align="center"><strong>Русский</strong>　·　<a href="README.en.md">English</a></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Установка
 
-**[Скачать Flow для Mac с чипом Apple · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.25.0/Flow-1.25.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.25.0/Flow-1.25.0-arm64-test.dmg.sha256)　·　[Все выпуски](https://github.com/Ratatuyy/flow-mac/releases)
+**[Скачать Flow для Mac с чипом Apple · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.26.0/Flow-1.26.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.26.0/Flow-1.26.0-arm64-test.dmg.sha256)　·　[Все выпуски](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 и новее, Apple Silicon.** Тестовая сборка с локальной подписью, без Developer ID и нотарификации Apple. Для установки из DMG не нужны Терминал, Git и отдельный Python. Для Mac с Intel откройте ниже инструкцию по установке из исходников.
 
@@ -36,7 +36,7 @@
 Для установки из исходников нужны Git и Python 3.11–3.13. Вход в GitHub не требуется. В Терминале откройте папку, в которой ещё нет каталога `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.25.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --open
+git clone --depth 1 --branch v1.26.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --open
 ```
 
 Запустите `~/.local/bin/flow` для работы в Терминале. Для панели нужны macOS 13+ и инструменты Apple. Если имя свободно, установщик создаст ярлык в `~/Applications`. После смены способа установки проверьте, какую копию открывает старый ярлык.
@@ -96,6 +96,20 @@ git clone --depth 1 --branch v1.25.0 https://github.com/Ratatuyy/flow-mac.git &&
 ![Выбор видео на Google Диске и переход к следующему файлу](docs/demo/drive-to-ssd.gif)
 
 </details>
+
+## Flow Skip для YouTube
+
+Вставьте ссылку на ролик и откройте **Параметры → Интеграции**. По умолчанию Flow оставляет видео целым. Для пропуска и вырезания изначально выбраны только спонсорские вставки.
+
+| Режим | Что получите |
+| --- | --- |
+| Оригинал | Обычная загрузка без обработки Flow Skip |
+| Умный пропуск | Полный файл с главами. В IINA плашка появится за три секунды до вставки. «Смотреть» оставит фрагмент, «Вернуть» отменит пропуск |
+| Без интеграций | Отдельная версия с вырезанными отрезками. Видео и звук перекодируются, нужно дополнительное время и место |
+
+**Размер и сведения → Рекламные интеграции** покажет разметку выбранного ролика. Можно исключить отдельный фрагмент. При отсутствии меток Flow сохранит видео целым. Данные предоставляет сообщество [SponsorBlock](https://sponsor.ajay.app/) по [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+
+При первом предложении подтвердите установку расширения в IINA. Повторная установка и выбор режима по умолчанию доступны в **Настройки → Flow Skip**. [Установка, управление и ограничения](docs/FLOW-SKIP.md).
 
 ## Частые задачи
 

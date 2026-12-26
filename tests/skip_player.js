@@ -1,0 +1,107 @@
+// Run the actual IINA entry point with a deterministic player clock.
+"use strict";
+const fs = require("node:fs"), path = require("node:path");
+const assert = require("node:assert/strict"), vm = require("node:vm");
+const dir = path.join(__dirname, "../flow/skip_plugin");
+const prefs = JSON.parse(fs.readFileSync(path.join(dir,"Info.json"))).preferenceDefaults;
+const events = {}, messages = {}, controls = [], jumps = [], tags = {}, timers = new Map();
+let serial = 0, time = 0, paused = false, speed = 1, banner, now = 0, respond;
+const iina = {
+  overlay: {loadFile(){}, setClickable(){}, show(){}, postMessage(k,v){ if (k === "paint") banner=v; },
+    onMessage(k,fn){ messages[k]=fn; }},
+  event:{on(k,fn){ events[k]=fn; }},
+  mpv:{getNative(){return tags;},getFlag(){return paused;},
+    getNumber(k){return {"time-pos":time,speed,duration:100}[k];},
+    command(k,[s,mode]){assert.equal(k,"seek");assert.equal(mode,"absolute+exact");jumps.push(Number(s));}},
+  core:{seekTo(n){jumps.push(n);}, osd(){}},
+  menu:{item(label,fn,opts){return {label,fn,opts};},addItem(it){controls.push(it);}},
+  preferences:{get:k=>prefs[k], set(k,v){prefs[k]=v;}, sync(){}},
+  http:{get(url){assert.ok(url.startsWith("https://sponsor.ajay.app/api/skipSegments/abcd?"));
+    return new Promise(resolve=>{respond=resolve;});}}
+};
+const context = vm.createContext({iina,Date:{now:()=>now},
+  setTimeout(fn){timers.set(++serial,fn);return serial;}, clearTimeout(id){timers.delete(id);}});
+vm.runInContext(fs.readFileSync(path.join(dir,"main.js"),"utf8"),context);
+function frame(t) {
+  time=t;
+  now+=32;
+  const list=Array.from(timers.values());
+  timers.clear();
+  list.forEach(fn=>fn());
+}
+const info={id:"abcDEF_0123",prefix:"abcd",duration:100,highlight:48,excluded:[],
+  segments:[[5,12,"sponsor"],[11,13,"intro"],[20,26,"sponsor"]],cats:["sponsor","intro"]};
+function load(data=info) {
+  time=0;
+  tags.COMMENT="FlowSkip1:"+JSON.stringify(data)+"\nAttribution";
+  events["iina.file-loaded"]();
+}
+events["iina.window-loaded"]();
+frame(0);
+messages.ready();
+load();
+for(let i=1;i<=4;i++) frame(i);
+assert.equal(banner.action,"Смотреть");
+assert.ok(Math.abs(banner.fill-2/3)<.001);
+paused=true;
+frame(5);
+assert.equal(jumps.length,0);
+paused=false;
+frame(5);
+frame(5);
+assert.deepEqual(jumps,[13]);
+assert.equal(prefs.saved,8);
+messages.action(banner.id);
+assert.deepEqual(jumps,[13,5]);
+assert.equal(prefs.count,0);
+assert.equal(prefs.saved,0);
+frame(5.1);
+assert.equal(jumps.length,2);
+events["mpv.seek"]();
+frame(22);
+frame(23);
+assert.equal(jumps.length,2);
+controls[1].fn();
+assert.equal(jumps.at(-1),48);
+load();
+speed=2;
+frame(1);
+assert.equal(banner.done,false);
+messages.action(banner.id);
+frame(3);
+frame(5);
+assert.equal(jumps.length,3);
+prefs.quiet=true;
+load();
+frame(2);
+frame(4);
+frame(5);
+assert.equal(jumps.length,4);
+assert.equal(banner.hide,true);
+frame(13);
+events["mpv.seek"]();
+frame(3);
+frame(5);
+assert.equal(jumps.pop(),13);
+controls[0].fn();
+assert.equal(jumps.at(-1),5);
+assert.equal(controls[0].opts.keyBinding,"Alt+z");
+prefs.quiet=false;
+load({...info,segments:[[5,12,"sponsor"]],excluded:["5000-12000-sponsor"]});
+frame(2); frame(4); frame(5);
+assert.equal(jumps.length,5);
+load({...info,duration:50});
+for (let t=1;t<10;t++) frame(t);
+assert.equal(jumps.length,5);
+assert.equal(timers.size,0);
+load({...info,segments:[]});
+controls[2].fn();
+load({...info,segments:[]});
+respond({data:[{videoID:info.id,segments:[{actionType:"skip",category:"sponsor",segment:[1,9]}]}]});
+setImmediate(()=>{
+  frame(1);
+  assert.equal(jumps.length,5);
+  events["mpv.end-file"]();
+  assert.equal(timers.size,0);
+  console.log("Flow Skip player events verified");
+});

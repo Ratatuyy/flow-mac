@@ -513,6 +513,29 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
                 precondition(panel.frame == fixed, "Disclosure changed panel bounds")
             }
         }
+        // Flow Skip replaces a disclosure subtree inside the same Add screen.
+        func skipForm(_ open: Bool) -> WorkspacePage {
+            let extra = open ? #",{"id":"marks","key":"skip-summary","kind":"text","text":"SponsorBlock","depth":1,"disabled":false,"facts":{"duration":"600","caption":"Фрагментов 2 · 0:45","lengths":"Всего 10:00 · без вставок 9:15"},"rows":[["105","120","Интеграция","0:15","1:45","2:00","on"],["415","445","Интеграция","0:30","6:55","7:25","on"]]}"# : ""
+            let raw = """
+            {"seq":4,"page":"new","modal":"","screen":"Stable","revision":"4",
+             "choices":"1","notice":"","warning":false,"fields":[
+              {"id":"source","key":"source-kind","kind":"select","index":0,"options":["URL"],"depth":0,"disabled":false},
+              {"id":"mode","key":"skip-options","kind":"fold","text":"Рекламные интеграции","on":false,"depth":0,"disabled":false,"facts":{"mode":"Умный пропуск"}},
+              {"id":"opts","key":"skip-inspection","kind":"fold","on":\(open),"text":"Рекламные интеграции","depth":0,"disabled":false}\(extra)]}
+            """
+            return try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+        }
+        model.hub.page = skipForm(false)
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        let skipBounds = panel.frame
+        for (expanded, frames) in [(true, 5), (false, 4), (true, 36), (false, 32)] {
+            model.hub.page = skipForm(expanded)
+            for _ in 0..<frames {
+                try? await Task.sleep(nanoseconds: 13_000_000)
+                precondition(panel.frame == skipBounds, "Flow Skip changed panel bounds")
+            }
+            if frames == 36 { capture(host, "skip-timeline") }
+        }
         // Totals, an unknown size and the inline chart must all fit the same window.
         var closedQueue: WorkspacePage?
         for (fraction, period) in [("0.28", "null"), ("null", "60"), ("0.91", "0"),

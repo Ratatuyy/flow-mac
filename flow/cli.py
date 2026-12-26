@@ -38,6 +38,7 @@ def parser():
     p.add_argument("--mode", choices=("safe", "fast", "stream"), help=_t("Режим обработки"))
     p.add_argument("--quality", help=_t("best или высота видео"))
     p.add_argument("--container", choices=("mp4", "mkv"), help=_t("Контейнер видео"))
+    p.add_argument("--skip-mode", choices=("original", "smart", "cut"), help=_t("Интеграции YouTube"))
     p.add_argument("--audio-languages", help=_t("Предпочитаемые языки видео, например ru,en"))
     p.add_argument("--versions", help=_t("Версии через запятую: original,high,qhd,fhd,small; без флага — только оригинал"))
     p.add_argument("--keep-versions", help=_t("Версии для сохранения локально через запятую"))
@@ -52,6 +53,8 @@ def enqueue(sources, args, upload=False):
     dest = destination(args.dest or config()["destination"])
     options = config()
     options["volume"] = planned_volume(dest)
+    if getattr(args, "skip_mode", None):
+        options["skip_mode"] = args.skip_mode
     for key in ("mode", "quality", "container"):
         if getattr(args, key):
             options[key] = getattr(args, key)

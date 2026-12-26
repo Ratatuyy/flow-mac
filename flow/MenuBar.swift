@@ -1043,7 +1043,8 @@ struct SettingsHeader: View {
         [("menu", model.tr("Меню и окно Flow", "Menu bar and window")),
          ("viewing", model.tr("Просмотр", "Playback")),
          ("look", model.tr("Оформление", "Appearance")), ("downloads", model.tr("Загрузки", "Downloads")),
-         ("video", model.tr("Видео и звук", "Video and audio")), ("folders", model.tr("Папки и имена", "Folders and names")),
+         ("video", model.tr("Видео и звук", "Video and audio")), ("skip", "Flow Skip"),
+         ("folders", model.tr("Папки и имена", "Folders and names")),
          ("space", model.tr("Место на диске", "Storage")), ("system", model.tr("Фоновая работа", "Background")),
          ("updates", model.tr("Обновления", "Updates")), ("tools", model.tr("Диагностика", "Diagnostics"))]
     }

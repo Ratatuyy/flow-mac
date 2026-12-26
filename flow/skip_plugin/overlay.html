@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+:root { --accent:195,228,165; --alpha:.78; --size:14px }
+body { margin:0; color:white; font:500 var(--size) -apple-system,sans-serif; user-select:none; background:transparent }
+#bar { position:fixed; bottom:clamp(56px,17vh,170px); left:50%; transform:translate(-50%,6px);
+  max-width:92vw; border-radius:99px; overflow:hidden; display:flex; align-items:center; gap:1em;
+  padding:.44em .5em .44em 1.12em; opacity:0; pointer-events:none;
+  background:rgba(27,30,32,var(--alpha)); border:1px solid #ffffff38;
+  box-shadow:0 4px 20px #0003,inset 0 1px #ffffff14; -webkit-backdrop-filter:blur(24px) saturate(1.35);
+  transition:opacity .22s, transform .22s }
+#bar.top { bottom:auto; top:9vh }
+#bar.on { opacity:1; transform:translate(-50%,0); pointer-events:auto }
+#fill { position:absolute; inset:0; background:rgba(var(--accent),.23); transform:scaleX(0);
+  transform-origin:left; transition:transform 65ms linear; pointer-events:none }
+#text, button { position:relative; white-space:nowrap; transition:opacity .13s; font-variant-numeric:tabular-nums }
+#text { overflow:hidden; text-overflow:ellipsis }
+button { border:0; border-radius:99px; padding:.5em 1em; background:rgba(255,255,255,.13);
+  color:rgb(var(--accent)); font:inherit; cursor:pointer; transition:background .16s,opacity .13s }
+button:hover { background:rgba(255,255,255,.22) }
+button:active { background:rgba(255,255,255,.09) }
+@media(prefers-reduced-motion:reduce) { * { transition:none!important } }
+</style>
+<div id="bar" role="status"><div id="fill"></div><span id="text"></span><button data-clickable disabled></button></div>
+<script>
+const bar = document.querySelector("#bar"), title = document.querySelector("#text");
+const button = document.querySelector("button"), fill = document.querySelector("#fill");
+const style = document.documentElement.style;
+let active, state;
+button.onclick = () => { if (active) iina.postMessage("action", active); };
+iina.onMessage("paint", p => {
+  if (p.hide) {
+    bar.classList.remove("on");
+    active = null;
+    button.disabled = true;
+    return;
+  }
+  if (p.id !== active || p.done !== state) {
+    if (active && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      title.animate([{opacity:.3},{opacity:1}],{duration:190});
+      button.animate([{opacity:.3},{opacity:1}],{duration:190});
+    }
+    fill.style.transitionDuration = "0ms";
+    fill.style.transform = "scaleX("+p.fill+")";
+    fill.getBoundingClientRect();
+    fill.style.transitionDuration = "";
+  }
+  active = p.id;
+  state = p.done;
+  button.disabled = false;
+  title.textContent = p.title;
+  button.textContent = p.action;
+  bar.classList.toggle("top",p.position==="top");
+  style.setProperty("--accent",({ice:"156,215,255",sand:"255,211,145"})[p.accent] || "195,228,165");
+  style.setProperty("--size",({small:"12px",large:"17px"})[p.size] || "14px");
+  style.setProperty("--alpha",Math.max(30,p.opacity)/100);
+  bar.classList.add("on");
+  fill.style.transform = "scaleX("+p.fill+")";
+});
+let attempts = 0;
+const hello = setInterval(() => {
+  iina.postMessage("ready",true);
+  if (++attempts >= 40) clearInterval(hello);
+},100);
+iina.onMessage("ack",() => clearInterval(hello));
+</script>

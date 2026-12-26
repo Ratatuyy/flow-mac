@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body{font:13px -apple-system,sans-serif;color-scheme:light dark}
+section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 16px}
+label{display:flex;align-items:center;gap:5px}
+input{accent-color:#80ab60}input[type=number]{width:44px}small{opacity:.75}select{max-width:54%}
+</style>
+<label>Язык / Language <select data-option="language"><option value="ru">Русский</option><option value="en">English</option></select></label>
+<section>
+<label><input type="checkbox" data-type="bool" data-pref-key="enabled"><span data-en="Skip automatically">Пропускать</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="quiet"><span data-en="No banners">Тихий режим</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="notice"><span data-en="Warn before">Предупреждать</span></label>
+<label><input type="number" data-type="int" min="0" max="15" data-pref-key="lead"><span data-en="seconds before">секунд до</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="undo"><span data-en="Show undo">Кнопка возврата</span></label>
+<label><input type="number" data-type="int" min="0" max="30" data-pref-key="after"><span data-en="seconds after">секунд после</span></label>
+</section>
+<b data-en="Banner">Плашка</b>
+<section>
+<label><span data-en="Position">Позиция</span><select data-option="position"><option value="bottom" data-en="Bottom">Снизу</option><option value="top" data-en="Top">Сверху</option></select></label>
+<label><span data-en="Size">Размер</span><select data-option="size"><option value="small" data-en="Small">Малый</option><option value="regular" data-en="Regular">Обычный</option><option value="large" data-en="Large">Крупный</option></select></label>
+<label><span data-en="Color">Цвет</span><select data-option="accent"><option value="sage" data-en="Sage">Шалфей</option><option value="ice" data-en="Ice">Лёд</option><option value="sand" data-en="Sand">Песок</option></select></label>
+<label><span data-en="Opacity">Плотность</span><input type="number" data-type="int" min="30" max="95" data-pref-key="opacity">%</label>
+</section>
+<b data-en="Allow skipping chapters selected in Flow">Пропускать из выбранного в Flow</b>
+<section>
+<label><input type="checkbox" data-type="bool" data-pref-key="sponsor"><span data-en="Sponsors">Интеграции</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="selfpromo"><span data-en="Self-promotion">Самореклама</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="intro"><span data-en="Intros">Вступления</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="outro"><span data-en="Outros">Концовки</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="preview"><span data-en="Previews">Анонсы</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="interaction"><span data-en="Interactions">Подписка</span></label>
+<label><input type="checkbox" data-type="bool" data-pref-key="filler"><span data-en="Filler">Лишние фрагменты</span></label>
+</section>
+<label><span data-en="Undo shortcut">Клавиша возврата</span>
+<select data-option="key"><option value="Alt+z">⌥Z</option><option value="Alt+b">⌥B</option><option value="Ctrl+Alt+z">⌃⌥Z</option><option value="" data-en="Off">Нет</option></select></label>
+<p><small data-en="Restart IINA to apply menu language and shortcut.">Для смены языка меню и клавиш перезапустите IINA.</small></p>
+<small>SponsorBlock · sponsor.ajay.app · CC BY-NC-SA 4.0</small>
+<script>
+const picker = document.querySelector("select");
+function localize() {
+  for (const e of document.querySelectorAll("[data-en]")) {
+    e.dataset.ru = e.dataset.ru || e.textContent;
+    e.textContent = picker.value === "en" ? e.dataset.en : e.dataset.ru;
+  }
+}
+picker.addEventListener("change",localize);
+addEventListener("load",() => {
+  for (const element of document.querySelectorAll("select[data-option]")) {
+    const option = element.dataset.option;
+    window.iina.preferences.get(option,value => {
+      element.value = value;
+      if (element === picker) localize();
+    });
+    element.addEventListener("change",() => window.iina.preferences.set(option,element.value));
+  }
+});
+</script>

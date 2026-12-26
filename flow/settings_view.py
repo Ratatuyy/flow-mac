@@ -9,7 +9,7 @@ from textual.widgets import Button, Input, Select, Static, Switch
 
 from .appearance import LAYOUTS, PALETTES
 from .config import GIB, config
-from . import youtube_profile
+from . import youtube_profile, skip
 from .permission_view import SafariAccess
 from .safety import FlowError
 from .update_view import UpdatePanel, VideoUpdater
@@ -60,8 +60,12 @@ GROUPS = {
         ("youtube_safari", _t("Вход в YouTube через Safari")),
         ("cookie_file", _t("Путь к файлу cookies")),
     )),
+    "skip": ("Flow Skip", _t("Для новых видео с YouTube. Разметку предоставляет SponsorBlock."), (
+        ("skip_mode", _t("Режим")), *(("skip_"+k, title) for k, title in skip.CATEGORIES.items()),
+    )),
 }
 CHOICES = {
+    "skip_mode": [(v, k) for k, v in skip.MODES.items()],
     "mode": [(_t("По одному файлу"), "safe"), (_t("Параллельно"), "fast"), (_t("Поток для прямых ссылок"), "stream")],
     "quality": [(_t("Лучшее доступное"), "best"), *[(x + "p", x) for x in ("2160", "1440", "1080", "720", "480", "360")]],
     "container": [("MKV", "mkv"), ("MP4", "mp4")],
@@ -116,6 +120,8 @@ class Preferences(Vertical):
                             yield Select([(name, key) for key, (name, _) in LAYOUTS.items()],
                                          value=self.original["ui_layout"], allow_blank=False, id="prefs-layout")
                             yield Static("", id="layout-caption")
+                        if section == "skip":
+                            yield Button(_t("Установить Flow Skip в IINA…"), id="install-skip", classes="text-action")
                         for key, label in fields:
                             value = displayed(key, self.original[key])
                             toggle = isinstance(value, bool)
@@ -214,6 +220,12 @@ class Preferences(Vertical):
         self.query_one("#layout-caption", Static).update(LAYOUTS[self.layout_name][1])
         self.query_one("#prefs-state", Static).update(_t("Есть изменения") if changed else _t("Сохранено"))
         self.query_one("#prefs-undo").disabled = not changed
+
+    @on(Button.Pressed, "#install-skip")
+    def install_skip(self, event):
+        from .skip_install import offer
+        event.stop()
+        self.error(offer(manual=True))
 
     @on(Button.Pressed, "#youtube-login")
     def open_login(self, event):

@@ -66,6 +66,7 @@ def build(output, identity, profile):
             "--specpath", work, "--distpath", work / "dist", "--workpath", work / "obj",
             "--paths", ROOT, "--icon", ROOT / "flow/Flow.icns", "--collect-submodules", "flow",
             "--collect-all", "textual", "--collect-all", "rich", "--collect-submodules", "pygments",
+            "--add-data", f"{ROOT / 'flow/skip_plugin'}:flow/skip_plugin",
             "--collect-data", "certifi", "--exclude-module", "tkinter",
             *(["--codesign-identity", identity] if identity else []),
             *(a for item in sorted((ROOT / "flow").iterdir()) if item.suffix in

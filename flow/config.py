@@ -3,11 +3,14 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
+from .skip import DEFAULTS as SKIP_DEFAULTS
 from .i18n import translate as _t
 
 GIB = 1024**3
 HOME = Path(os.environ.get("FLOW_HOME", Path.home() / "Library/Application Support/Flow")).expanduser()
+
 DEFAULTS = {
+    **SKIP_DEFAULTS,
     "destination": str(Path.home() / "Downloads"),
     "watch_root": "gdrive:",
     "header_volume": "",
@@ -83,6 +86,9 @@ def save_config(values: dict) -> None:
 
 
 def validate_config(c: dict) -> None:
+    from .skip import MODES, selected
+    if c.get("skip_mode", "original") not in MODES or (c.get("skip_mode", "original") != "original" and not selected(c)):
+        raise ValueError(_t("Выберите хотя бы одну категорию Flow Skip."))
     for key in ("youtube_safari", "youtube_chrome_flow"):
         if type(c.get(key, False)) is not bool:
             raise ValueError(f"{key}: true / false")

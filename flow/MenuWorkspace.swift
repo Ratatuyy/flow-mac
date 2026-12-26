@@ -1982,7 +1982,10 @@ private struct FormBody: View {
                 Spacer(minLength: 0)
                 if let change = page.field("browse") { action(change, compact: true) }
             }.frame(minHeight: 30)
-        } else if ["download-options", "choose-audio-tracks", "viewing-options"].contains(f.key) {
+        } else if ["skip-summary", "skip-report"].contains(f.key), let info = f.facts,
+                  let rows = f.rows, let duration = Double(info["duration"] ?? ""), duration > 0 {
+            SkipTimeline(info: info, rows: rows, duration: duration, tint: tint)
+        } else if ["skip-options", "download-options", "choose-audio-tracks", "viewing-options"].contains(f.key) {
             optionRow(f)
         } else if ["quality", "container", "mode", "detail-phase"].contains(f.key) {
             let titles = ["quality": tr("Качество", "Quality"), "container": tr("Формат", "Format"),
@@ -2439,6 +2442,7 @@ private extension FormBody {
         case "setting-watch_show_progress": return tr("Вкладка «Смотреть»", "Watch tab")
         case "setting-mode": return tr("Новые загрузки", "New downloads")
         case "setting-rate_limit": return tr("Скорость и очистка", "Speed and cleanup")
+        case "setting-skip_mode": return "YouTube · SponsorBlock"
         case "setting-quality": return tr("Видео", "Video")
         case "setting-audio_only": return tr("Звук и субтитры", "Audio and subtitles")
         case "setting-metadata": return tr("Сведения о файле", "File details")
@@ -2502,9 +2506,10 @@ private extension FormBody {
 
     func optionRow(_ f: Field) -> some View {
         let video = f.key == "download-options", audio = f.key == "choose-audio-tracks"
-        let title = video ? tr("Качество видео", "Video quality") : audio ? tr("Аудиодорожки", "Audio tracks") : tr("Сжатие и копии", "Compression & copies")
-        let value = page.field("save-heading")?.facts?[video ? "video" : audio ? "audio" : "versions"] ?? ""
-        let icon = video ? "film" : audio ? "waveform" : "square.stack"
+        let skip = f.key == "skip-options"
+        let title = skip ? tr("Интеграции", "Integrations") : video ? tr("Качество видео", "Video quality") : audio ? tr("Аудиодорожки", "Audio tracks") : tr("Сжатие и копии", "Compression & copies")
+        let value = f.facts?["mode"] ?? page.field("save-heading")?.facts?[video ? "video" : audio ? "audio" : "versions"] ?? ""
+        let icon = skip ? "forward.end" : video ? "film" : audio ? "waveform" : "square.stack"
         return Button {
             if audio { hub.send("press", id: f.id, from: page) }
             else { hub.send("check", id: f.id, value: !hub.checked(f), from: page) }
@@ -3502,5 +3507,53 @@ struct PackageRows: View {
             }
         }.multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             .frame(width: 232).padding(20).padding(.top, 10)
+    }
+}
+
+private struct SkipTimeline: View {
+    let info: [String: String]
+    let rows: [[String]]
+    let duration: Double
+    let tint: Color
+    @State private var hover: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private func readout(_ fraction: CGFloat) -> String {
+        let s = Double(fraction) * duration
+        if let row = rows.first(where: { $0.count >= 7 && s >= (Double($0[0]) ?? duration) && s < (Double($0[1]) ?? 0) }) {
+            return "\(row[2]) · \(row[3])  \(row[4])–\(row[5])"
+        }
+        let t = Int(s.rounded())
+        return String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            RollingRate(value: info["caption"] ?? "").font(.system(size: 13, weight: .medium))
+            RollingRate(value: hover.map(readout) ?? info["lengths"] ?? "")
+                .font(.system(size: 11.5)).foregroundStyle(.secondary).minimumScaleFactor(0.75)
+            GeometryReader { box in
+                let width = max(1, box.size.width)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(tint.opacity(0.24)).frame(height: 7)
+                    ForEach(rows.indices, id: \.self) { i in
+                        let row = rows[i]
+                        if row.count >= 7, let a = Double(row[0]), let b = Double(row[1]) {
+                            Capsule().fill(row[6] == "on" ? Color.orange : Color.secondary.opacity(0.55))
+                                .frame(width: max(2, width * (b-a)/duration), height: 7)
+                                .offset(x: min(max(0, width-2), width*a/duration))
+                        }
+                    }
+                    if let point = hover {
+                        Capsule().fill(.primary).frame(width: 1.5, height: 16).offset(x: point * width)
+                    }
+                }.frame(height: 22).contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case let .active(p) = phase { hover = min(1, max(0, p.x / width)) }
+                    else { hover = nil }
+                }
+            }.frame(height: 22)
+            Text("SponsorBlock · CC BY-NC-SA 4.0").font(.system(size: 10)).foregroundStyle(.secondary)
+        }.animation(reduced ? nil : .easeInOut(duration: 0.18), value: rows)
     }
 }

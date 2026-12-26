@@ -10,6 +10,7 @@ from .db import Database
 from .process import json_run, video_request
 from .safety import FlowError, filename, join, url, remote
 from .source_issues import youtube_video_id
+from .skip import SUFFIXES, mode_for
 from .storage import listing
 from .i18n import translate as _t
 
@@ -113,6 +114,9 @@ def season_folder_number(name):
 def folder_key(item, options):
     ep = episode(item, options)
     key = bool(options.get("series_folders")), ep.get("series"), ep.get("season")
+    mode = mode_for(item, options)
+    if mode != "original":
+        key = (*key, mode)
     return key if ep.get("series") and ep.get("season") else (*key, bool(options.get("movie_folders")))
 
 
@@ -358,6 +362,19 @@ def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
     ]
     history = Database().media()
     index = {current_location(m["dest"]): m for m in history}
+    # Classify once per file, not once per (playlist entry, file) pair.
+    versions = {}
+    for f in files:
+        if cancel and cancel():
+            from .safety import Interrupted
+            raise Interrupted(_t("Подготовка отменена"))
+        known = index.get(current_location(join(dest, f["Path"])))
+        stored = json.loads(known.get("metadata") or "{}") if known else {}
+        if stored.get("variant") not in (None, "original"):
+            continue
+        stem = Path(f["Name"]).stem
+        detected = next((k for k, suffix in SUFFIXES.items() if stem.endswith(suffix)), "original")
+        versions.setdefault(stored.get("flow_skip_mode", detected), []).append((f, known))
     result = []
     for item in items:
         if cancel and cancel():
@@ -366,16 +383,10 @@ def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
             raise Interrupted(_t("Подготовка отменена"))
         exact = []
         probable = []
-        for f in files:
+        for f, known in versions.get(item.get("_skip_mode", "original"), ()):
             if cancel and cancel():
                 from .safety import Interrupted
-
                 raise Interrupted(_t("Подготовка отменена"))
-            target = join(dest, f["Path"])
-            known = index.get(current_location(target))
-            # Prepared viewing copies are not additional original-source matches.
-            if known and json.loads(known.get("metadata") or "{}").get("variant") not in (None, "original"):
-                continue
             has_id = bool(item.get("id")) and ("[" + str(item["id"]) + "]") in f["Name"]
             if known and known["source_id"] == str(item.get("id")):
                 hs = json.loads(known["hashes"] or "{}")
@@ -443,6 +454,11 @@ def compare_or_wait(items, dest, *, cancel=None, options=None):
     from .safety import WaitDisk
 
     if options is not None:
+        prepared = []
+        for item in items:
+            mode = mode_for(item, options)
+            prepared.append(dict(item, _skip_mode=mode) if mode != "original" or "_skip_mode" in item else item)
+        items = prepared
         targets = planned_destinations(items, dest, options, cancel=cancel)
         groups = {}
         for index, target in enumerate(targets):

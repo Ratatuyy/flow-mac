@@ -150,6 +150,8 @@ class QuickSetup(ModalScreen):
                         yield Static("", id="setup-missing")
                         for package in PACKAGES:
                             yield PackageChoice(id="pkg-" + package, classes="pkg")
+                            if package == "iina":
+                                yield Static(_t("+ Flow Skip · подтвердите установку в IINA"), classes="muted", id="setup-skip-info")
                     with Horizontal(id="setup-brew-actions"):
                         yield Button(_t("Установить"), id="setup-install", variant="primary",
                                      tooltip=_t("Скачать и установить отмеченные программы через Homebrew"))
@@ -405,6 +407,10 @@ class QuickSetup(ModalScreen):
         self.query_one("#setup-manual-help").display = bool(missing)
         self.query_one("#setup-start-help").display = not missing
         self.query_one("#setup-iina").display = "iina" in missing
+        self.query_one("#setup-skip-info").display = self.app.companion and (brew or "iina" not in missing)
+        if "iina" in selected and "iina" not in missing:
+            from .skip_install import offer
+            offer()
         installed = [package_title(p) for p in PACKAGES if p not in missing]
         ready = self.query_one("#setup-ready", Static)
         ready.display = bool(installed or brew)
@@ -430,6 +436,8 @@ class QuickSetup(ModalScreen):
                 box.value if self.tools.get(package) == "missing" else package != "transmission-cli")
             label = Text(f"{task:<30}")
             label.append(package_title(package), "dim")
+            if package == "iina" and not self.app.companion:
+                label.append(" + Flow Skip", "dim")
             if tools[package] == "broken":
                 label.append(_t("  ·  Ошибка"), "bold")
             box.label = label
@@ -652,4 +660,7 @@ class QuickSetup(ModalScreen):
         except (ValueError, FlowError, OSError) as exc:
             self.status(str(exc))
             return
+        if self.tools.get("iina") == "ok":
+            from .skip_install import offer
+            offer()
         self.dismiss(values)

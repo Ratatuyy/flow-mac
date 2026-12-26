@@ -1496,3 +1496,57 @@ async def test_update_can_be_postponed_during_protected_stage(app, monkeypatch, 
             finally:
                 if hasattr(app.screen, "postponed"):
                     app.screen.postponed.set()
+
+
+async def test_skip_menu_preview_and_exclusions(app, tmp_path, monkeypatch):
+    from flow import skip, skip_view
+    source = "https://youtu.be/ABCdef_0123"
+    monkeypatch.setattr(skip, "fetch", lambda _: [dict(category="sponsor", actionType="skip", segment=[2, 5])])
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert not any(f["key"] == "skip-options" for f in app.view()["fields"])
+        view = await act(app, pilot, "sources", "edit", source)
+        assert find(view, "skip-options")["facts"]["mode"] == "Оригинал"
+        await act(app, pilot, "skip-options", "check", True)
+        await act(app, pilot, "skip-mode", "choose", 1)
+        view = await act(app, pilot, "skip-categories", "check", True)
+        assert find(view, "skip-sponsor")["on"] and not find(view, "skip-selfpromo")["on"]
+        app.results = [dict(group=0, kind="video", state="new", selected=True,
+                            item=dict(title="Clip", webpage_url=source, duration=80))]
+        app.analysis_destination = str(tmp_path)
+        app.fill_analysis()
+        app.query_one("#selection").collapsed = False
+        await pilot.pause()
+        await act(app, pilot, "skip-inspection", "check", True)
+        await pilot.pause(.45)
+        assert find(app.view(), "skip-summary")["rows"][0][3] == "0:03"
+        await act(app, pilot, "skip-exclude", "choose", 0)
+        panel = app.query_one(skip_view.Options)
+        assert panel.options(source)["skip_excluded"] and not panel.options(source+"x").get("skip_excluded")
+        assert find(app.view(), "skip-summary")["rows"][0][-1] == "off"
+        await act(app, pilot, "skip-exclude", "choose", 0)
+        assert not panel.options(source)["skip_excluded"]
+        await tab(app, pilot, "settings")
+        assert app.apply(dict(op="tab", value="settings", id="skip"))
+        await pilot.pause(.18)
+        assert find(app.view(), "install-skip")
+
+
+async def test_skip_history_original_only_requests_marks_on_expansion(app, tmp_path, monkeypatch):
+    from flow import skip
+    calls = []
+    monkeypatch.setattr(skip, "fetch", lambda video: calls.append(video) or [
+        dict(category="sponsor", actionType="skip", segment=[1, 3])])
+    db = Database()
+    jid = db.add("video", "https://youtu.be/ABCdef_0123", "Clip", str(tmp_path), {}, {"duration": 12})
+    db.update(jid, state="done", finished=time.time())
+    async with app.run_test(size=(140, 45)) as pilot:
+        await tab(app, pilot, "history")
+        view = await act(app, pilot, "history-details")
+        assert not calls and not find(view, "skip-detail")["on"]
+        await act(app, pilot, "skip-detail", "check", True)
+        await pilot.pause(.25)
+        assert calls == ["ABCdef_0123"]
+        assert find(app.view(), "skip-report")["facts"]["duration"] == "12.0"
+        await act(app, pilot, "skip-detail", "check", False)
+        await act(app, pilot, "close")

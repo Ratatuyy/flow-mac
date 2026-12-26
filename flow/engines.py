@@ -203,6 +203,10 @@ def _download_video(source, stage, options, guard, progress, *, intermediate=Fal
         args += ["--write-subs", "--sub-langs", options["subtitles"], "--embed-subs"]
     if options.get("metadata", True):
         args += ["--embed-metadata", "--write-info-json"]
+    if options.get("skip_mode") in ("smart", "cut") and not options.get("audio_only"):
+        from .source_issues import youtube_video_id
+        if youtube_video_id(source):
+            args += ["--embed-chapters"]
     if options.get("thumbnail"):
         args += ["--embed-thumbnail", "--write-thumbnail"]
     if options.get("rate_limit"):

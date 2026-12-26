@@ -656,7 +656,7 @@ class Workspace(FlowApp):
                 return
             if name == "detail-chart-note":
                 return
-            if "prefs-intro" in widget.classes and widget.parent.id not in {"page-look", "page-space", "page-updates"}:
+            if "prefs-intro" in widget.classes and widget.parent.id not in {"page-look", "page-space", "page-updates", "page-skip"}:
                 return
             if "pref-label" in widget.classes and widget.parent.query("#setting-cookie_file"):
                 return
@@ -702,6 +702,11 @@ class Workspace(FlowApp):
                     data["facts"] = dict(count=str(len(browser.shown)), total=str(len(browser.entries)),
                                          mode=browser.source_mode,
                                          size=("≥ " if total.get("unknown") else "") + quantity(pretty_bytes(total["bytes"])))
+        if name == "skip-options":
+            from .skip import MODES
+            data["facts"] = {"mode": MODES[self.query_one("#skip-mode", Select).value]}
+        if name in ("skip-summary", "skip-report"):
+            data.update(widget.native())
         if name == "save-heading":
             data["facts"] = download_facts(self)
         if name == "analysis-status" and self.analysis_problem and value == self.analysis_problem["title"]:
