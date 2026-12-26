@@ -3,7 +3,7 @@ import pytest
 from textual.widgets import Button, Static, TabbedContent
 from flow.config import save_config
 from flow.ui import FlowApp
-from flow.watch_view import WatchActions, WatchBrowser
+from flow.watch_view import Viewing, WatchActions, WatchBrowser
 from flow.playback_view import PlaybackGraph
 
 
@@ -84,3 +84,16 @@ async def test_toolbar_iina_also_opens_monitor_and_preserves_resume(monkeypatch)
         assert opened == [{'path': 'Own.mp4', 'from_start': False}]
         await pilot.press('escape')
         assert not isinstance(app.screen, WatchActions)
+
+
+def test_native_playback_sample_does_not_require_mounted_terminal_graph():
+    from types import SimpleNamespace
+    entry = dict(Name="Film.mp4", rel="Film.mp4", IsDir=False)
+    session = Viewing("test:", entry, local=False, web=False)
+    screen = WatchActions(SimpleNamespace(root=session.root), entry, session=session)
+    sample = dict(player=dict(fresh=True, position=10), transfer=dict(samples=[[1, 4]]))
+    assert session.update(sample)
+    screen.show_playback(session.data)
+    assert screen.playback == sample
+    screen.show_playback(None)
+    assert screen.playback is None

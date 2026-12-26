@@ -158,6 +158,10 @@ class WatchActions(ModalScreen):
         if serial is not None and (not self.is_mounted or serial != self.player_generation):
             return
         self.playback = data
+        if self.session is not None:
+            # Native playback uses session.trace. A sample may arrive while the
+            # dialog is being rebuilt or dismissed, without any terminal widgets.
+            return
         if not data:
             self.query_one('#playback-status', Static).update(
                 _t('Статистика пока недоступна. Само воспроизведение работает независимо от этого окна.'))
@@ -165,9 +169,7 @@ class WatchActions(ModalScreen):
         if getattr(self.app, 'companion', False):
             # The native panel draws its own graph and text. Avoid rendering
             # a second, invisible terminal graph every time a sample arrives.
-            graph = self.query_one(PlaybackGraph)
-            if not self.session:
-                graph.points = data.get('transfer', {}).get('samples', [])
+            self.query_one(PlaybackGraph).points = data.get('transfer', {}).get('samples', [])
             return
         view = presentation(data, self.entry)
         for key, widget in (('state', 'status'), ('heading', 'rate'), ('left', 'left'),

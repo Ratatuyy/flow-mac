@@ -4,7 +4,7 @@
 body{font:13px -apple-system,sans-serif;color-scheme:light dark}
 section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 16px}
 label{display:flex;align-items:center;gap:5px}
-input{accent-color:#80ab60}input[type=number]{width:44px}small{opacity:.75}select{max-width:54%}
+input{accent-color:gray}input[type=number]{width:44px}small{opacity:.75}select{max-width:54%}
 </style>
 <label>Язык / Language <select data-option="language"><option value="ru">Русский</option><option value="en">English</option></select></label>
 <section>
@@ -19,8 +19,8 @@ input{accent-color:#80ab60}input[type=number]{width:44px}small{opacity:.75}selec
 <section>
 <label><span data-en="Position">Позиция</span><select data-option="position"><option value="bottom" data-en="Bottom">Снизу</option><option value="top" data-en="Top">Сверху</option></select></label>
 <label><span data-en="Size">Размер</span><select data-option="size"><option value="small" data-en="Small">Малый</option><option value="regular" data-en="Regular">Обычный</option><option value="large" data-en="Large">Крупный</option></select></label>
-<label><span data-en="Color">Цвет</span><select data-option="accent"><option value="sage" data-en="Sage">Шалфей</option><option value="ice" data-en="Ice">Лёд</option><option value="sand" data-en="Sand">Песок</option></select></label>
-<label><span data-en="Opacity">Плотность</span><input type="number" data-type="int" min="30" max="95" data-pref-key="opacity">%</label>
+<label><span data-en="Text">Текст</span><select data-option="accent"><option value="ink" data-en="Ink">Чёрный</option><option value="graphite" data-en="Graphite">Графит</option><option value="slate" data-en="Slate">Сланец</option></select></label>
+<label><span data-en="Opacity">Плотность</span><input type="number" data-type="int" min="10" max="95" data-pref-key="opacity">%</label>
 </section>
 <b data-en="Allow skipping chapters selected in Flow">Пропускать из выбранного в Flow</b>
 <section>

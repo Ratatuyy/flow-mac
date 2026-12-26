@@ -2,9 +2,9 @@
 // A file opts in via an embedded, versioned comment. Never open paths/URLs from tags.
 const {mpv, core, event, overlay, menu, preferences: pref} = iina;
 const names = {
-  sponsor:["Интеграция","Sponsor"], selfpromo:["Самореклама","Self-promotion"],
+  sponsor:["Реклама","Sponsor"], selfpromo:["Самореклама","Self-promotion"],
   intro:["Вступление","Intro"], outro:["Концовка","Outro"], preview:["Анонс","Preview"],
-  interaction:["Просьба подписаться","Interaction"], filler:["Лишний фрагмент","Filler"]
+  interaction:["Подписка","Subscribe"], filler:["Лишний фрагмент","Filler"]
 };
 const categories = Object.keys(names);
 const lang = () => pref.get("language") === "en" ? 1 : 0;
@@ -51,14 +51,20 @@ let notice = null, last = null, undoUntil = 0, prevTime = null, seeking = false;
 let timer, generation = 0, seenPrefs = 0, inFlight = null;
 function paint(value) {
   if (!notice && !value) return;
+  const wasVisible = ready && !!notice;
   notice = value;
   if (!ready) return;
+  // IINA synchronously asks the WebView about each mouse event while clickable.
+  if (wasVisible !== !!value) overlay.setClickable(!!value);
   if (!value) { overlay.postMessage("paint", {hide:true}); return; }
   const m = value.mark;
   const done = value.done;
+  const duration = seconds(m.b-m.a);
+  const warning = m.c === "sponsor" && !lang() ? duration+" рекламы" : names[m.c][lang()]+" "+duration;
   overlay.postMessage("paint", {
-    title: (done ? tr("Пропущено","Skipped") : names[m.c][lang()]) + " · " + seconds(m.b-m.a),
-    action: done ? tr("Вернуть","Undo") : tr("Смотреть","Watch"),
+    title: done ? tr("Пропущено ","Skipped ")+duration : warning,
+    wide: warning.length > 14 || m.b-m.a >= 60,
+    action: done ? tr("Отменить","Undo") : tr("Смотреть","Watch"),
     done, fill:value.fill, size:pref.get("size"), position:pref.get("position"),
     opacity:num("opacity",95), accent:pref.get("accent"), id:generation+":"+m.a
   });
@@ -126,7 +132,8 @@ function tick() {
 function step() {
   if (!file) return;
   tick();
-  const near = notice || marks.some(m => !allowed.has(m.a) && m.a-prevTime < 5);
+  // A past chapter must not keep a 32 ms timer alive for the rest of the film.
+  const near = notice || marks.some(m => m.b > prevTime && !allowed.has(m.a) && m.a-prevTime < 5);
   timer = setTimeout(step, near ? 32 : 250);
 }
 function reset() {
@@ -157,12 +164,15 @@ function mount() {
   // loadFile creates the WebView asynchronously on IINA's main queue.
   setTimeout(() => {
     if (!mounted) return;
-    overlay.setClickable(true);
     overlay.show();
     overlay.onMessage("ready",() => {
-      ready = true;
+      overlay.show();
       overlay.postMessage("ack", true);
-      paint(notice);
+      if (ready) return;
+      const pending = notice;
+      notice = null;
+      ready = true;
+      paint(pending);
     });
     overlay.onMessage("action", act);
   }, 60);

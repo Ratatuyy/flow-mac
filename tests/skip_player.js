@@ -5,9 +5,9 @@ const assert = require("node:assert/strict"), vm = require("node:vm");
 const dir = path.join(__dirname, "../flow/skip_plugin");
 const prefs = JSON.parse(fs.readFileSync(path.join(dir,"Info.json"))).preferenceDefaults;
 const events = {}, messages = {}, controls = [], jumps = [], tags = {}, timers = new Map();
-let serial = 0, time = 0, paused = false, speed = 1, banner, now = 0, respond;
+let delay, clickable = false, serial = 0, time = 0, paused = false, speed = 1, banner, now = 0, respond;
 const iina = {
-  overlay: {loadFile(){}, setClickable(){}, show(){}, postMessage(k,v){ if (k === "paint") banner=v; },
+  overlay: {loadFile(){}, setClickable(v){clickable=v;}, show(){}, postMessage(k,v){ if (k === "paint") banner=v; },
     onMessage(k,fn){ messages[k]=fn; }},
   event:{on(k,fn){ events[k]=fn; }},
   mpv:{getNative(){return tags;},getFlag(){return paused;},
@@ -20,7 +20,7 @@ const iina = {
     return new Promise(resolve=>{respond=resolve;});}}
 };
 const context = vm.createContext({iina,Date:{now:()=>now},
-  setTimeout(fn){timers.set(++serial,fn);return serial;}, clearTimeout(id){timers.delete(id);}});
+  setTimeout(fn,ms){delay=ms;timers.set(++serial,fn);return serial;}, clearTimeout(id){timers.delete(id);}});
 vm.runInContext(fs.readFileSync(path.join(dir,"main.js"),"utf8"),context);
 function frame(t) {
   time=t;
@@ -41,7 +41,11 @@ frame(0);
 messages.ready();
 load();
 for(let i=1;i<=4;i++) frame(i);
+assert.equal(clickable,true);
 assert.equal(banner.action,"Смотреть");
+assert.equal(banner.title,"8 с рекламы");
+assert.equal(banner.accent,"ink");
+const warningId = banner.id;
 assert.ok(Math.abs(banner.fill-2/3)<.001);
 paused=true;
 frame(5);
@@ -51,8 +55,13 @@ frame(5);
 frame(5);
 assert.deepEqual(jumps,[13]);
 assert.equal(prefs.saved,8);
+assert.equal(banner.id,warningId);
+assert.equal(banner.title,"Пропущено 8 с");
+assert.equal(banner.action,"Отменить");
+assert.equal(banner.fill,1);
 messages.action(banner.id);
 assert.deepEqual(jumps,[13,5]);
+assert.equal(clickable,false);
 assert.equal(prefs.count,0);
 assert.equal(prefs.saved,0);
 frame(5.1);
@@ -101,6 +110,19 @@ respond({data:[{videoID:info.id,segments:[{actionType:"skip",category:"sponsor",
 setImmediate(()=>{
   frame(1);
   assert.equal(jumps.length,5);
+  events["mpv.end-file"]();
+  assert.equal(timers.size,0);
+  prefs.language="en";
+  load({...info,segments:[[5,13,"sponsor"]]});
+  frame(3);
+  assert.equal(banner.title,"Sponsor 8s");
+  assert.equal(delay,32);
+  frame(5);
+  assert.equal(banner.action,"Undo");
+  now+=6000;
+  frame(14);
+  assert.equal(clickable,false);
+  assert.equal(delay,250);
   events["mpv.end-file"]();
   assert.equal(timers.size,0);
   console.log("Flow Skip player events verified");
