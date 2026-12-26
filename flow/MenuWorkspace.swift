@@ -564,6 +564,20 @@ struct SourceDraft {
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
 
+    // The editor scrolls independently after four lines. Use the same
+    // line width here and when measuring the draft, including the caret.
+    func fitTextWidth() {
+        let width = max(1, bounds.width - MenuScroll.gutter)
+        if let container = textContainer, container.size.width != width {
+            container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if textContainer?.widthTracksTextView == false { fitTextWidth() }
+    }
+
     override func didChangeText() {
         super.didChangeText()
         changed(string)
@@ -652,7 +666,7 @@ private struct SourceEditor: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.contentView = SourceClipView()
         scroll.drawsBackground = false
-        scroll.hasVerticalScroller = false
+        MenuScroll.configure(scroll)
         let editor = SourceTextView(frame: NSRect(x: 0, y: 0, width: 246, height: 18))
         editor.isRichText = false
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -664,7 +678,8 @@ private struct SourceEditor: NSViewRepresentable {
         editor.font = .systemFont(ofSize: 13)
         editor.textContainerInset = .zero
         editor.textContainer?.lineFragmentPadding = 0
-        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.widthTracksTextView = false
+        editor.fitTextWidth()
         editor.isHorizontallyResizable = false
         editor.isVerticallyResizable = true
         editor.autoresizingMask = [.width]
@@ -731,8 +746,6 @@ private struct MenuTab: Identifiable {
     private var lookup: Task<Void, Never>?
     private let motion = MenuMotion()
 
-    private(set) var revealing = false
-
     func stop() {
         lookup?.cancel()
         motion.cancel()
@@ -764,8 +777,8 @@ private struct MenuTab: Identifiable {
             // panel has grown. A short queue never needs to move its bar.
             let spare = canGrow ? max(0, (scroll.window as? MenuPanel)?.growthRoom ?? 0) : 0
             guard minimal || end > origin.y else { return }
-            let advance: (CGFloat) -> Void = { [weak self, weak scroll] progress in
-                guard let self, let scroll, scroll.window != nil, scroll.documentView === doc else { return }
+            let advance: (CGFloat) -> Void = { [weak scroll] progress in
+                guard let scroll, scroll.window != nil, scroll.documentView === doc else { return }
                 var bounds = clip.bounds
                 let goal: CGFloat
                 if minimal {
@@ -786,10 +799,6 @@ private struct MenuTab: Identifiable {
                 bounds.origin.y = (goal * scale).rounded() / scale
                 let target = clip.constrainBoundsRect(bounds).origin
                 if target != clip.bounds.origin {
-                    // MenuMotion clears its running flag before the final
-                    // tick. Suppress the thumb on that tick and in reduced motion too.
-                    self.revealing = true
-                    defer { self.revealing = false }
                     clip.scroll(to: target)
                     scroll.reflectScrolledClipView(clip)
                 }
@@ -812,119 +821,46 @@ private struct FoldAnchor: NSViewRepresentable {
     }
 }
 
-// A nearly fitting document gets a short, steady handle too. Only user
-// scrolling reveals it: neither a disclosure nor a panel resize should flash it.
-@MainActor final class MenuScrollHandle: NSView {
-    private weak var list: NSScrollView?
-    private weak var target: ScrollTarget?
-    private let inset: CGFloat
-    private var grab: CGFloat?
-    private var lastBounds: NSRect
-    private var lastDocument: CGFloat
-    private var fade: Task<Void, Never>?
+// Reserve AppKit's entire tracking width, including the expanded thumb.
+// The track stays in the gutter when the pointer enters or leaves it.
+@MainActor enum MenuScroll {
+    static let gutter = ceil(NSScroller.scrollerWidth(for: .mini, scrollerStyle: .overlay)) + 2
 
-    static func length(_ height: CGFloat, document: CGFloat) -> CGFloat {
-        guard height > 0, document > height + 1 else { return 0 }
-        return min(76, height * 0.4, max(26, height * height / document))
-    }
-
-    init(_ list: NSScrollView, inset: CGFloat = 0, target: ScrollTarget? = nil) {
-        self.target = target
-        self.inset = inset
-        self.list = list
-        lastBounds = list.contentView.bounds
-        lastDocument = list.documentView?.bounds.height ?? 0
-        list.contentView.postsBoundsChangedNotifications = true
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 2
-        layer?.zPosition = 1
-        alphaValue = 0
-        list.addSubview(self, positioned: .above, relativeTo: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
-            name: NSScrollView.didLiveScrollNotification, object: list)
-        NotificationCenter.default.addObserver(self, selector: #selector(resized),
-            name: NSView.boundsDidChangeNotification, object: list.contentView)
-        // The hosted document receives its initial size *after* attachment.
-        // Record layout changes separately so the first wheel delta counts.
-        for view in [list.contentView, list.documentView].compactMap({ $0 }) {
-            view.postsFrameChangedNotifications = true
-            NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged),
-                name: NSView.frameDidChangeNotification, object: view)
+    static func configure(_ scroll: NSScrollView, top: CGFloat = 0, bottom: CGFloat = 0) {
+        if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+        if !scroll.hasVerticalScroller { scroll.hasVerticalScroller = true }
+        if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
+        if scroll.verticalScroller?.controlSize != .mini {
+            scroll.verticalScroller?.controlSize = .mini
+        }
+        if #unavailable(macOS 14), scroll.scrollerInsets.top != top || scroll.scrollerInsets.bottom != bottom {
+            scroll.scrollerInsets = NSEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
         }
     }
-    @objc private func layoutChanged() {
-        guard let list else { return }
-        lastBounds = list.contentView.bounds
-        lastDocument = list.documentView?.bounds.height ?? 0
-        if grab == nil { alphaValue = 0 }
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(0.42).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 3, dy: 0), xRadius: 2, yRadius: 2).fill()
-    }
-    @objc private func resized() {
-        guard let list, let doc = list.documentView else { return }
-        let bounds = list.contentView.bounds
-        defer { lastBounds = bounds; lastDocument = doc.bounds.height }
-        // Momentum and keyboard scrolling often have no current wheel event.
-        // Ignore layout-only movement during a disclosure or panel resize.
-        if bounds.size != lastBounds.size || lastDocument != doc.bounds.height {
-            if grab == nil { alphaValue = 0 }
-        } else if bounds.minY != lastBounds.minY && target?.revealing != true { scrolled() }
-    }
-    @objc func scrolled() {
-        guard let list, let doc = list.documentView else { return }
-        let clip = list.contentView
-        let height = clip.bounds.height
-        let size = min(Self.length(height, document: doc.bounds.height), height - inset - 16)
-        guard size > 0 else { alphaValue = 0; return }
-        let amount = min(1, max(0, clip.bounds.minY / (doc.bounds.height - height)))
-        let y = (list.isFlipped ? inset : 16) +
-            (doc.isFlipped == list.isFlipped ? amount : 1 - amount) * (height - size - inset - 16)
-        frame = NSRect(x: list.bounds.maxX - 10, y: y, width: 10, height: size)
-        alphaValue = 1
-        fade?.cancel()
-        guard grab == nil else { return }
-        fade = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: 720_000_000) } catch { return }
-            await NSAnimationContext.runAnimationGroup { context in
-                context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
-                self?.animator().alphaValue = 0
-            }
+}
+
+private extension View {
+    @ViewBuilder func indicatorMargins(top: CGFloat, bottom: CGFloat) -> some View {
+        if #available(macOS 14, *) {
+            contentMargins(.top, top, for: .scrollIndicators)
+                .contentMargins(.bottom, bottom, for: .scrollIndicators)
+        } else {
+            self
         }
     }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) {
-        guard let list else { return }
-        grab = list.convert(event.locationInWindow, from: nil).y - frame.minY
-        scrolled()
-    }
-    override func mouseDragged(with event: NSEvent) {
-        guard let grab, let list, let doc = list.documentView else { return }
-        let clip = list.contentView
-        let y = list.convert(event.locationInWindow, from: nil).y - grab - (list.isFlipped ? inset : 16)
-        let t = min(1, max(0, y / max(1, clip.bounds.height - frame.height - inset - 16)))
-        let amount = doc.isFlipped == list.isFlipped ? t : 1 - t
-        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: amount * max(0, doc.bounds.height - clip.bounds.height)))
-        list.reflectScrolledClipView(clip)
-        scrolled()
-    }
-    override func mouseUp(with event: NSEvent) { grab = nil; scrolled() }
 }
 
 private struct ScrollAttachment: NSViewRepresentable {
-    let target: ScrollTarget
-    let inset: CGFloat
+    var target: ScrollTarget? = nil
+    var top: CGFloat = 0
+    var bottom: CGFloat = 0
+
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         DispatchQueue.main.async { [weak view] in
             guard let scroll = view?.enclosingScrollView else { return }
-            target.view = scroll
-            if !scroll.subviews.contains(where: { $0 is MenuScrollHandle }) {
-                _ = MenuScrollHandle(scroll, inset: inset, target: target)
-            }
+            target?.view = scroll
+            MenuScroll.configure(scroll, top: top, bottom: bottom)
         }
     }
 }
@@ -1461,7 +1397,11 @@ private struct ProblemNote: View {
                 VStack(alignment: .leading, spacing: 7) {
                     ViewThatFits(in: .vertical) {
                         Text(steps).fixedSize(horizontal: false, vertical: true)
-                        ScrollView { Text(steps).fixedSize(horizontal: false, vertical: true) }.frame(height: 112)
+                        ScrollView {
+                            Text(steps).fixedSize(horizontal: false, vertical: true)
+                                .padding(.trailing, MenuScroll.gutter)
+                                .background(ScrollAttachment().allowsHitTesting(false))
+                        }.frame(height: 112)
                     }.frame(maxHeight: 112).textSelection(.enabled)
                     if info["action"] == "updates" {
                         Button(en ? "Check components…" : "Проверить компоненты…", action: diagnostics)
@@ -1667,13 +1607,13 @@ private struct FormBody: View {
                 ScrollView {
                     rows(fields)
                         .padding(.top, topInset).padding(.bottom, 8)
-                        .padding(.trailing, 14)
+                        .padding(.trailing, MenuScroll.gutter)
                         .animation(unfold, value: fields.filter { $0.depth == 0 }.map(\.id))
                         .measured(for: page, part: ".doc")
-                        .background(ScrollAttachment(target: scrollTarget, inset: topInset).allowsHitTesting(false))
+                        .background(ScrollAttachment(target: scrollTarget, top: topInset, bottom: 16).allowsHitTesting(false))
                         .id("form-start")
                 }
-                .scrollIndicators(.hidden)
+                .indicatorMargins(top: topInset, bottom: 16)
                 .mask {
                     VStack(spacing: 0) {
                         LinearGradient(stops: [
@@ -1926,7 +1866,7 @@ private struct FormBody: View {
         let value = hub.edit(field)
         let kind = page.field("source-kind")?.index
         let draft = SourceDraft(value.wrappedValue, kind: kind, local: field.options)
-        let height = draft.height(for: editorWidth)
+        let height = draft.height(for: editorWidth - MenuScroll.gutter)
         let text = Binding<String>(get: { draft.text }, set: { value.wrappedValue = SourceDraft.combined($0, draft.files) })
         let prompt = placeholders["sources"] ?? ""
         let valid: (String) -> Bool = { SourceDraft.accepts(SourceDraft.combined($0, draft.files)) }

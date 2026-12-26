@@ -33,6 +33,17 @@ import SwiftUI
     print(name, b, view.fittingSize)
 }
 
+@MainActor @discardableResult
+private func verifyScroller(_ list: NSScrollView) -> NSScroller {
+    guard let scroller = list.verticalScroller else { preconditionFailure("Missing native scroller") }
+    precondition(list.scrollerStyle == .overlay && list.autohidesScrollers)
+    precondition(scroller.controlSize == .mini && !scroller.isHidden)
+    precondition(scroller.frame.width > 0 && scroller.frame.minX >= list.bounds.maxX - MenuScroll.gutter + 1,
+                 "Expanded scroller can cover the document")
+    precondition(scroller.knobProportion > 0 && scroller.knobProportion < 1)
+    return scroller
+}
+
 // Exercise AppKit delivery without a controller, a global mouse event or a
 // real download. The selector must not swallow scroll or commit mid-drag.
 @MainActor private func verifySegments(_ panel: NSPanel) async {
@@ -41,10 +52,7 @@ import SwiftUI
     list.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 600))
     list.contentView.scroll(to: .zero)
     target.view = list
-    let handle = MenuScrollHandle(list)
-    precondition(MenuScrollHandle.length(300, document: 302) == 76)
-    precondition(MenuScrollHandle.length(300, document: 300) == 0)
-    precondition(handle.alphaValue == 0)
+    MenuScroll.configure(list)
     var routes = [Int]()
     let view = NSHostingView(rootView: FlowSegments(labels: ["A", "B", "C", "D"], selected: 0,
                                                    target: target, liftsOnDrag: false) { routes.append($0) })
@@ -60,7 +68,7 @@ import SwiftUI
     let surface = panel.contentView!.hitTest(point(33))!
     surface.scrollWheel(with: NSEvent(cgEvent: wheel)!)
     precondition(list.contentView.bounds.origin.y == 52, "Scroll lost at selector")
-    precondition(handle.alphaValue == 1 && handle.frame.height <= 76)
+    verifyScroller(list)
     func mouse(_ type: NSEvent.EventType, _ x: CGFloat) {
         panel.sendEvent(NSEvent.mouseEvent(with: type, location: point(x), modifierFlags: [],
                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
@@ -404,16 +412,25 @@ import SwiftUI
         @MainActor func fixture(_ modal: String) -> WorkspacePage {
             let key = modal.isEmpty ? "sources" : "watch-dismiss"
             let kind = modal.isEmpty ? "input" : "button"
+            let value = modal.isEmpty ? (1...8).map { "https://example.invalid/\($0)" }.joined(separator: "\\n") : ""
             let raw = """
             {"seq":1,"page":"new","modal":"\(modal)","screen":"A\(modal)","revision":"1",
              "choices":"1","notice":"","warning":false,"fields":[
-              {"id":"1","key":"\(key)","kind":"\(kind)","text":"Flow","depth":0,"disabled":false}]}
+              {"id":"1","key":"\(key)","kind":"\(kind)","text":"Flow","value":"\(value)","depth":0,"disabled":false}]}
             """
             return try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
         }
         model.hub.page = fixture("")
         model.hub.route = "new"
         await verifyTransition(growing: true)
+        @MainActor func sourceEditor(_ view: NSView) -> SourceTextView? {
+            if let editor = view as? SourceTextView { return editor }
+            for child in view.subviews { if let found = sourceEditor(child) { return found } }
+            return nil
+        }
+        guard let source = sourceEditor(app.host.view), let links = source.enclosingScrollView,
+              let container = source.textContainer else { preconditionFailure("Missing links editor") }
+        precondition(container.size.width < verifyScroller(links).frame.minX, "Links overlap the scrollbar")
         let fullHeight = app.panel.frame.height
         model.hub.page = fixture("WatchActions")
         await verifyTransition(growing: false)
@@ -453,15 +470,20 @@ import SwiftUI
         let gap = resultClip.bounds.maxY - result.convert(result.bounds, to: resultClip).maxY
         precondition(gap >= 16 && gap <= 20, "Size outside the viewport or too much scrolling: \(gap)")
         let position = resultClip.bounds.origin
-        let thumb = result.enclosingScrollView!.subviews.compactMap { $0 as? MenuScrollHandle }.first!
-        precondition(thumb.alphaValue == 0, "An automatic reveal flashed the scroll indicator")
+        let list = result.enclosingScrollView!
+        let prior = verifyScroller(list).doubleValue
         model.hub.page = analysis(false)
         try? await Task.sleep(nanoseconds: 320_000_000)
         precondition(resultClip.bounds.origin == position)
         resultClip.scroll(to: .zero)
         result.enclosingScrollView!.reflectScrolledClipView(resultClip)
         try? await Task.sleep(nanoseconds: 60_000_000)
-        precondition(thumb.alphaValue == 1 && thumb.frame.height <= 76, "First scroll did not reveal the handle")
+        let thumb = verifyScroller(list)
+        precondition(thumb.doubleValue != prior, "Scroller did not follow the document")
+        if #available(macOS 14, *) {
+            precondition(thumb.frame.minY >= WorkspaceControls.height, "Scroller went behind the tabs")
+            precondition(thumb.frame.maxY <= list.bounds.height - 16, "Scroller went into the bottom fade")
+        }
         // Send only to the fixture panel. Do not move the pointer or click the desktop.
         let panel = app.panel
         @MainActor func mouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
