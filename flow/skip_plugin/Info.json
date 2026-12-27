@@ -1,7 +1,7 @@
 {
   "name": "Flow Skip",
   "identifier": "com.flow.manager.skip",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": {"name":"Flow", "url":"https://github.com/Ratatuyy/flow-mac"},
   "description": "Skip selected chapters in Flow videos. SponsorBlock · CC BY-NC-SA 4.0",
   "localized": {"ru":{"description":"Умный пропуск выбранных фрагментов в видео Flow. SponsorBlock · CC BY-NC-SA 4.0"}},
@@ -11,7 +11,7 @@
   "preferencesPage": "pref.html",
   "preferenceDefaults": {
     "language":"ru", "enabled":true, "notice":true, "undo":true,
-    "lead":4, "fillStyle":"grains", "after":5, "position":"auto", "material":"smoke", "size":"regular",
+    "lead":4, "fillStyle":"grains", "exitDirection":"right", "after":5, "position":"auto", "material":"smoke", "size":"regular",
     "accent":"ink", "opacity":20, "key":"Alt+z", "quiet":false,
     "sponsor":true, "selfpromo":true, "intro":true, "outro":true,
     "interaction":true, "preview":true, "filler":true, "saved":0, "count":0

@@ -277,7 +277,7 @@ const FlowGrains=(()=>{
       }
       if(paused && this.fraction===next && !this.scatter && this.last){
         this.paused=true;
-        this.onLevel?.(performance.now(),this.level,true);
+        this.onLevel?.(this.level);
         if(this.frame)cancelAnimationFrame(this.frame);
         this.frame=0;
         return;
@@ -308,7 +308,19 @@ const FlowGrains=(()=>{
       const spread=this.scatter?clamp((now-this.scatter)/790):0;
       if(spread>=1){this.stop();return;}
       if(!this.scatter){
-        const goal=Math.max(1,Math.min(1,this.fraction+(this.paused?0:.16/this.lead))*f.w);
+        // Reserve the first 280 ms for the scale/fade of the intact caption.
+        // Derive this from playback progress so a pause or seek cannot restart it.
+        const delay=this.onLevel?Math.min(.14,.28/this.lead):0;
+        if(this.fraction<delay){
+          this.level=this.energy=this.velocity=0;
+          f.count=f.edge=f.due=f.feed=f.owed=0;
+          this.onLevel(0);
+          this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);
+          if(!this.paused)this.frame=requestAnimationFrame(this.tick);
+          return;
+        }
+        const progress=(this.fraction-delay)/(1-delay);
+        const goal=Math.max(1,Math.min(1,progress+(this.paused?0:.16/this.lead))*f.w);
         if(this.paused || this.level===0 || goal<this.level-4 || goal>this.level+40) {
           this.level=goal;this.velocity=0;
         }
@@ -319,9 +331,9 @@ const FlowGrains=(()=>{
         this.level+=this.velocity*dt;
         this.flow+=(Math.min(1.3,Math.pow(this.fraction,1.15)+Math.min(.4,Math.abs(this.velocity)/300))-this.flow)*Math.min(1,dt*1.5);
         if(this.sweep && this.letters)this.letters.cleared=Math.max(0,this.level-2);
-        f.step(dt,this.level,this.flow,this.energy,this.cursor,this.letters);
-        if(this.onLevel)this.onLevel(now,this.level,this.paused);
+        if(this.onLevel)this.onLevel(this.level);
         else this.line?.style.setProperty("--front",this.level.toFixed(1)+"px");
+        f.step(dt,this.level,this.flow,this.energy,this.cursor,this.letters);
       }
       this.draw(spread);
       if(!this.paused)this.frame=requestAnimationFrame(this.tick);

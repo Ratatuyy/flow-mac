@@ -95,7 +95,8 @@ function paint(value) {
   const fillStyle = pref.get("fillStyle");
   const payload = {
     name: names[m.c][lang()], duration, paused: !!value.paused,
-    lead: num("lead",15), classic: fillStyle==="bar", dissolve: ["grains","sweep","air"].includes(fillStyle),
+    lead: num("lead",15), classic: fillStyle==="bar", dissolve: ["grains","sweep","air","erosion"].includes(fillStyle),
+    exitDirection: pref.get("exitDirection")==="down" ? "down" : "right",
     ...picture(Date.now()), fillStyle, after: num("after",30),
     undoLabel: m.c === "sponsor" ? tr("Вернуться к рекламе","Replay ad") : tr("Вернуть фрагмент","Replay"),
     result: m.c === "sponsor" ? tr("Реклама пропущена","Ad skipped") : tr("Пропущено ","Skipped ")+duration,
