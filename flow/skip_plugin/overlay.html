@@ -227,7 +227,7 @@ function render(p,reset,settled=false) {
     if(p.done && text){
       const mask=FlowGrains.LetterField.raster(document.querySelector("#done"),pill.offsetWidth,pill.offsetHeight);
       if(mask){
-        lettering.gather(mask,grains.field,p.fillStyle,p.after,inkColor(),settled);
+        lettering.gather(mask,grains.field,p.fillStyle,p.after,inkColor(),settled,p.assembly);
         grains.stop();
         return;
       }

@@ -109,12 +109,30 @@ const pill={classList:{add:c=>classes.add(c),remove:c=>classes.delete(c)},
   style:{setProperty:(k,v)=>props.set(k,v),removeProperty:k=>props.delete(k)}};
 const caption=new Lettering({getContext:()=>ctx,style:{}},pill);
 const ink=[215,226,234], dots=samples(mask);
-for(const paths of [routes(before,dots,dots,65,22),routes(null,dots.slice(0,3),dots,32,16)]){
-  const destinations=paths.filter(g=>g.to).map(g=>g.to);
+for(const {paths} of [routes(before,dots,dots,65,22),routes(null,dots.slice(0,3),dots,32,16)]){
+  const bound=paths.filter(g=>g.to);
+  const destinations=bound.filter(g=>!g.merge).map(g=>g.to);
   assert.deepEqual(destinations,dots);
   assert.equal(new Set(destinations).size,dots.length);
-  assert.ok(paths.every((d,i)=>!i || paths[i-1].x<=d.x));
+  assert.ok(bound.every((d,i)=>!i || bound[i-1].x<=d.x));
 }
+// Both modes assign one owner per pixel. Extra grains merge into a stroke
+// or continue past it. Virtual samples after a seek never inflate the exit.
+const pack=new Field(64,32,()=>.5);
+for(let i=0;i<120;i++)pack.make(6+i*.43,30,64,1);
+for(const assembly of ["stream","all"]){
+  const {paths,total}=routes(pack,[],dots,64,32,assembly);
+  assert.equal(total,120);
+  assert.equal(paths.length,total);
+  const free=paths.filter(d=>!d.to);
+  if(assembly==="stream")assert.ok(free.length>=20 && free.length<60);
+  else assert.equal(free.length,0);
+  assert.deepEqual(paths.filter(d=>d.to && !d.merge).map(d=>d.to),dots);
+  assert.equal(paths.filter(d=>d.merge).length,total-dots.length-free.length);
+}
+const sparse=routes(null,dots.slice(0,3),dots,32,16);
+assert.equal(sparse.total,3);
+assert.equal(sparse.paths.filter(d=>d.a).length,3);
 // Start as the warning fades in. No grain is pre-seeded ahead of the
 // leading edge, even when a seek starts partway through the countdown.
 let level;
@@ -258,6 +276,42 @@ probe.collect(1);
 assert.equal(point.x,37);
 assert.equal(point.y,16);
 probe.stop();
+
+// A grain missing the caption travels at its measured horizontal speed
+// through the former pill edge, then fades before reaching the canvas edge.
+const tail=new Lettering({getContext:()=>ctx,style:{}},pill);
+tail.gather(single,pack,"erosion",5,ink);
+const escaped=tail.cloud.find(d=>!d.to && d.x>49);
+assert.ok(escaped);
+tail.cloud=[escaped];
+let flewPast=false;
+tail.grain=(x,y,r,a)=>{point={x,y,a};};
+for(const ms of [0,100,200,300,400]){
+  point=null;
+  tail.collect(ms/tail.duration);
+  assert.ok(point && point.a>0);
+  assert.ok(Math.abs(point.x-escaped.x-escaped.vx*ms/1000)<1e-6);
+  if(point.x>64)flewPast=true;
+}
+assert.ok(flewPast);
+point=null;
+tail.collect(.999);
+assert.equal(point,null);
+tail.stop();
+// Different trajectories settle on exactly the same caption. No jump
+// when the per-frame motion stops or when the user resizes the window.
+let held;
+for(const assembly of ["stream","all"]){
+  caption.gather(single,pack,"erosion",5,ink,false,assembly);
+  assert.equal(caption.cloud.some(d=>!d.to),assembly==="stream");
+  caption.collect(.999);
+  const landed=snapshot();
+  while(tick)next();
+  assert.deepEqual(landed,snapshot());
+  if(held)assert.deepEqual(held,snapshot());
+  held=snapshot();
+  caption.stop();
+}
 
 // With and without the initial text, the exit tracks the number of
 // incoming particles. Additional flecks never change the first frame.

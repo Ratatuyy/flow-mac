@@ -321,7 +321,7 @@ const FlowGrains=(()=>{
       this.flow=this.energy=this.level=this.velocity=0;
       return true;
     }
-    update(progress,paused,lead=4) {
+    update(progress,paused,lead=5) {
       if(!this.field || this.scatter)return;
       const next=Number.isFinite(progress)?clamp(progress):0;
       if(this.fraction!==null && Math.abs(this.fraction-next)>.2){
@@ -338,7 +338,7 @@ const FlowGrains=(()=>{
         return;
       }
       if(this.paused)this.last=0;
-      this.paused=paused;this.lead=Math.max(1,lead);
+      this.paused=paused;this.lead=Math.max(3,Math.min(7,lead));
       this.fraction=next;
       if(!this.frame)this.frame=requestAnimationFrame(this.tick);
     }
@@ -371,14 +371,16 @@ const FlowGrains=(()=>{
         if(this.paused || this.level===0 || goal<this.level-4 || goal>this.level+40) {
           this.level=goal;this.velocity=0;
         }
-        // The clock already provides a continuous four-second ramp. Feed
+        // The clock already provides a continuous countdown. Feed
         // its measured slope forward so the last grains arrive before seek.
         this.energy=this.paused?0:this.energy+(1-this.energy)*Math.min(1,dt*4);
         this.velocity+=((goal-this.level)*90-this.velocity*19)*dt;
         this.level+=this.velocity*dt;
         this.flow+=(Math.min(1.3,Math.pow(this.fraction,1.15)+Math.min(.4,Math.abs(this.velocity)/300))-this.flow)*Math.min(1,dt*1.5);
         if(this.style==="sweep" && this.letters)this.letters.cleared=Math.max(0,this.level-2);
-        f.step(dt,this.level,this.flow,this.energy,this.cursor,this.letters);
+        // The original flow was tuned for four seconds. Scale the feed and
+        // horizontal pull with the front, leaving collisions in real time.
+        f.step(dt,this.level,this.flow,this.energy*4/this.lead,this.cursor,this.letters);
         f.stamp=this.paused?null:now;
         if(this.onLevel)this.onLevel(this.level);
         else this.line?.style.setProperty("--front",this.level.toFixed(1)+"px");

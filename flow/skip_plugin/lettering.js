@@ -21,34 +21,38 @@ const FlowType=(()=>{
   }
   // Assign by horizontal rank to keep nearby streams together. Every pixel
   // in the final antialiased lettering has one destination, including the X.
-  function routes(field,source,target,width,height) {
-    const cloud=[];
+  function routes(field,source,target,width,height,assembly="stream") {
+    if(!target.length)return {paths:[],total:0};
+    const bound=[],free=[];
     if(field)for(let i=0;i<field.count;i++){
       const x=field.x[i],y=field.y[i];
       const edge=Math.max(0,height*.5-Math.min(x,width-x));
       if(edge*edge+(y-height*.5)**2>(height*.5)**2)continue;
       const vignette=.76-.24*limit((Math.min(y,height-y)/height-.12)/.26);
       const a=field.tone[i]*limit(field.age[i]*4)*vignette;
-      cloud.push({x,y,a,r:field.r[i],u:noise(i),v:noise(i+975),
-                  vx:field.vx[i],vy:field.vy[i]});
+      const d={x,y,a,r:field.r[i],u:noise(i),v:noise(i+975),
+               vx:field.vx[i],vy:field.vy[i]};
+      // Grains near the right edge would have to double back. Prefer
+      // them for the through stream. No random choices between frames.
+      const side=x/width;
+      if(assembly!=="all" && d.vx>0 && d.u<.1+.79*side*side)free.push(d);
+      else bound.push(d);
     }
-    for(const dot of source)cloud.push({...dot,vx:0,vy:0});
-    cloud.sort((a,b)=>a.x-b.x);
-    // A seek or a short lead may leave fewer origins than glyph samples.
-    // Share nearby origins with zero starting opacity, preserving their order.
-    if(cloud.length<target.length){
-      return target.map((to,i)=>{
-        const j=Math.floor(i*cloud.length/target.length);
-        const from=cloud[j];
-        const shared=!from || (i && from===cloud[Math.floor((i-1)*cloud.length/target.length)]);
-        return shared?{...(from||to),a:0,to}:{...from,to};
-      });
+    for(const dot of source)bound.push({...dot,vx:0,vy:0});
+    bound.sort((a,b)=>a.x-b.x);
+    if(!bound.length && free.length)bound.push(free.shift());
+    // Map every origin to a stroke in "all". Several origins can merge into
+    // one pixel. A sparse field after a seek shares origins, never opacity.
+    const n=bound.length,m=target.length,paths=[];
+    for(let i=0,count=Math.max(n,m);i<count;i++){
+      const j=Math.floor(i*n/count), k=Math.floor(i*m/count);
+      const from=bound[j],to=target[k];
+      const d=!from || from.to ? {...(from||to),a:0} : from;
+      d.to=to;
+      d.merge=i>0 && paths[i-1].to===to;
+      paths.push(d);
     }
-    let index=0;
-    for(let i=0;i<cloud.length;i++){
-      if((i+1)*target.length>=(index+1)*cloud.length)cloud[i].to=target[index++];
-    }
-    return cloud;
+    return {paths:paths.concat(free),total:n+free.length};
   }
 
   class Lettering {
@@ -149,7 +153,7 @@ const FlowType=(()=>{
       }
       this.show();
     }
-    gather(mask,field,style,after,ink,settled=false) {
+    gather(mask,field,style,after,ink,settled=false,assembly="stream") {
       // Use the last visible warning pixels, including a partially eroded word
       // or a hovered action, even when the player seeks before the final tick.
       const from=!settled && this.phase==="warning"?samples(this.image,2*margin):[];
@@ -158,11 +162,12 @@ const FlowType=(()=>{
       this.ink=ink;this.style=style;
       this.air=style==="air" || style==="erosion";
       this.dots=samples(mask);
-      this.cloud=settled?[]:routes(field,from,this.dots,this.width,this.height);
+      const {paths,total}=settled?{paths:[],total:0}:routes(field,from,this.dots,this.width,this.height,assembly);
+      this.cloud=paths;
       // Retain the population, not the whole moving cloud, during the hold.
       // Bound the work for very short translations or a rebuilt caption.
       const n=this.dots.length;
-      this.fragments=Math.min(2*n,Math.max(Math.round(.35*n),this.cloud.length-n));
+      this.fragments=Math.min(2*n,Math.max(Math.round(.35*n),total-n));
       this.duration=Math.min(this.air?1160:850,Math.max(360,after*580));
       this.phase="collect";
       // Route construction and the seek should not insert a still frame.
@@ -183,31 +188,36 @@ const FlowType=(()=>{
         this.cloud=null;this.phase="hold";
         return;
       }
-      // Continue with the last measured velocity. Drag transfers momentum
-      // to the stream while the same grains are drawn into the new strokes.
       const seconds=time*this.duration/1000;
-      const thin=ease((time-.09)/.43);
       for(const d of this.cloud){
-        const side=d.x/w;
-        const delay=d.r?0:.105*side+.04*d.u;
-        const flow=Math.max(0,time-delay);
-        const lift=flow*flow/(.057+flow*flow);
-        // Preserve the incoming speed until the grain approaches its stroke.
-        // Limit the distance in each direction, especially near the right edge.
         const to=d.to;
-        const runway=to?Math.max(0,to.x-d.x):w-d.x;
-        const reach=Math.min(18,3+.58*runway);
-        const dx=(d.vx||0)*seconds,dy=(d.vy||0)*seconds;
-        const tx=d.x+dx/Math.sqrt(1+(dx/reach)**2)+lift*(d.r?0:2+6*d.v);
-        const ty=d.y+dy/Math.sqrt(1+(dy/4)**2)+lift*((.5-d.u)*h*.29+(h*.5-d.y)*.4);
-        const progress=limit(flow/(.61+.27*side+.115*d.v-delay));
-        // Ease the attraction in with zero initial acceleration, keeping
-        // the first few frames governed by the live velocity above.
-        const t=progress**3*(10+progress*(6*progress-15));
-        const arc=4*t*(1-t);
-        const x=tx+(to?to.x-tx:12)*t+(d.u-.42)*arc*6;
-        const y=ty+(to?to.y-ty:(d.u-.5)*h*.42)*t+(d.v-.5)*arc*8;
-        const a=(d.a+((to?to.a:0)-d.a)*t)*(1-ease((x-w)/8));
+        if(!to){
+          // Missed the letters. Coast at the actual incoming speed until
+          // transparent, including across the old right edge of the pill.
+          const x=d.x+d.vx*seconds;
+          const y=d.y+d.vy*seconds/(1+seconds*5)+time*time*((d.v-.5)*h*.8+d.y-h*.5);
+          const fade=ease((time-.32-.2*d.v)/.47);
+          const edge=1-ease((x-w-3)/(margin-6));
+          if(edge>0 && fade<1)this.grain(x,y,d.r,d.a*edge*(1-fade));
+          continue;
+        }
+        // Fly at stream speed until the stroke comes into reach. Then
+        // bend into the stroke with matching velocity at both ends.
+        const vx=d.vx||0,vy=d.vy||0;
+        const dx=to.x-d.x,dy=to.y-d.y;
+        const end=.55+.29*to.x/w+.15*d.v;
+        const span=end*this.duration/1000;
+        const cruise=vx>0?Math.min(span*.52,Math.max(0,dx/vx-.42*span)):0;
+        const t=limit((seconds-cruise)/(span-cruise));
+        const bend=t*t*(3-2*t);
+        const arc=4*bend*(1-bend);
+        const coast=Math.min(seconds,cruise)*(1-bend)+(span-cruise)*t*(1-t)*(1-t);
+        const x=d.x+vx*coast+dx*bend+(d.u-.5)*arc*4;
+        const flow=limit(time/end);
+        const rise=flow*flow*(3-2*flow);
+        const y=d.y+vy*seconds*(1-flow)**2+dy*rise+(d.v-.5)*rise*(1-rise)*18;
+        const thin=ease((flow-.23)/.59);
+        const a=d.merge?d.a*(1-ease((flow-.7)/.3)):d.a+(to.a-d.a)*rise;
         if(d.r && thin<1)this.grain(x,y,d.r,a*(1-thin));
         this.paint(x,y,a*(d.r?thin:1));
       }

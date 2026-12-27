@@ -14,6 +14,7 @@ const seconds = n => {
   return s < 60 ? s + tr(" с", "s") : Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
 };
 const num = (k, max) => Math.max(0, Math.min(max, Number(pref.get(k)) || 0));
+const warningSeconds = () => Math.max(3,Math.min(7,Math.round(Number(pref.get("lead")) || 5)));
 const key = m => [Math.round(m[0]*1000), Math.round(m[1]*1000), m[2]].join("-");
 const validPoint = (t, d) => Number.isFinite(t) && t >= 0 && t < d;
 
@@ -95,7 +96,8 @@ function paint(value) {
   const fillStyle = pref.get("fillStyle");
   const payload = {
     name: names[m.c][lang()], duration, paused: !!value.paused,
-    lead: num("lead",15), classic: fillStyle==="bar", dissolve: ["grains","sweep","air","erosion"].includes(fillStyle),
+    lead: value.lead ?? warningSeconds(), assembly: pref.get("assembly")==="all" ? "all" : "stream",
+    classic: fillStyle==="bar", dissolve: ["grains","sweep","air","erosion"].includes(fillStyle),
     ...picture(Date.now()), fillStyle, after: num("after",30),
     undoLabel: m.c === "sponsor" ? tr("Вернуться к рекламе","Replay ad") : tr("Вернуть фрагмент","Replay"),
     result: m.c === "sponsor" ? tr("Реклама пропущена","Ad skipped") : tr("Пропущено ","Skipped ")+duration,
@@ -181,24 +183,25 @@ function tick() {
     return;
   }
   const paused = mpv.getFlag("pause");
-  const lead = num("lead",15)*speed;
+  const secondsBefore = !quiet && pref.get("notice") ? warningSeconds() : 0;
+  const lead = secondsBefore*speed;
   if (notice?.done) readLayout(now);
   const upcoming = m && !allowed.has(m.a);
   if (upcoming && !paused && t >= m.a-.025*speed) {
     readLayout(now);
     skip(m,now);
-  } else if (upcoming && lead && t >= m.a-lead && !quiet && pref.get("notice")) {
+  } else if (upcoming && lead && t >= m.a-lead) {
     readLayout(now);
-    paint({mark:m,done:false,paused,fill:Math.min(1,1-(m.a-t)/lead)});
+    paint({mark:m,done:false,paused,lead:secondsBefore,fill:Math.min(1,1-(m.a-t)/lead)});
   } else if (notice?.done && now < undoUntil && !quiet && pref.get("undo")) {
     paint(notice);
   } else paint(null);
+  // Use the fine timer one coarse tick before the warning, even at 2x.
+  return upcoming && m.a-t < lead+.3*speed;
 }
 function step() {
   if (!file) return;
-  tick();
-  // A past chapter must not keep a 32 ms timer alive for the rest of the film.
-  const near = notice || marks.some(m => m.b > prevTime && !allowed.has(m.a) && m.a-prevTime < 5);
+  const near = tick() || notice;
   timer = setTimeout(step, notice?.manual ? 120 : near ? 32 : 250);
 }
 function reset() {

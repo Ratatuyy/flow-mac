@@ -51,10 +51,11 @@ assert.equal(banner.accent,"ink");
 const warningId = banner.id;
 assert.equal(banner.layout.mode,2);
 const stale = banner;
-assert.ok(Math.abs(banner.fill-.75)<.001);
+assert.ok(Math.abs(banner.fill-.8)<.001);
 assert.equal(banner.classic,false);
 assert.equal(banner.dissolve,true);
-assert.equal(banner.lead,4);
+assert.equal(banner.lead,5);
+assert.equal(banner.assembly,"stream");
 assert.equal(banner.inset,.065);
 assert.equal(banner.full,true);
 assert.equal(banner.fillStyle,"erosion");
@@ -191,5 +192,33 @@ setImmediate(()=>{
   assert.equal(delay,250);
   events["mpv.end-file"]();
   assert.equal(timers.size,0);
+  // A lead is real time even at 2x. Switch to fine ticks before the first
+  // frame, then use exactly the same duration for the overlay and the skip.
+  for(const [stored,lead] of [[1,3],[3,3],[4,4],[5,5],[6,6],[7,7],[15,7],[undefined,5]]){
+    for(speed of [.5,1,2]){
+      prefs.lead=stored;
+      prefs.assembly=lead===4?"all":"stream";
+      prefs.fillStyle="erosion";
+      load({...info,segments:[[30,36,"sponsor"]]});
+      frame(30-(lead+.45)*speed);
+      assert.equal(delay,250);
+      frame(30-(lead+.2)*speed);
+      assert.equal(delay,32);
+      assert.equal(clickable,false);
+      frame(30-lead*speed);
+      assert.equal(clickable,true);
+      assert.equal(banner.lead,lead);
+      assert.equal(banner.fill,0);
+      assert.equal(banner.assembly,prefs.assembly);
+      frame(30-lead*speed/2);
+      assert.equal(banner.fill,.5);
+      frame(30-.25*speed);
+      frame(30);
+      assert.equal(jumps.pop(),36);
+      assert.equal(banner.done,true);
+      assert.equal(banner.assembly,prefs.assembly);
+      events["mpv.end-file"]();
+    }
+  }
   console.log("Flow Skip player events verified");
 });

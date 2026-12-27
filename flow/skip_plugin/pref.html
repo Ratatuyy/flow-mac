@@ -11,7 +11,13 @@ input{accent-color:gray}input[type=number]{width:44px}small{opacity:.75}select{m
 <label><input type="checkbox" data-type="bool" data-pref-key="enabled"><span data-en="Skip automatically">Пропускать</span></label>
 <label><input type="checkbox" data-type="bool" data-pref-key="quiet"><span data-en="No banners">Тихий режим</span></label>
 <label><input type="checkbox" data-type="bool" data-pref-key="notice"><span data-en="Warn before">Предупреждать</span></label>
-<label><input type="number" data-type="int" min="0" max="15" data-pref-key="lead"><span data-en="seconds before">секунд до</span></label>
+<label><span data-en="Lead time">За</span><select data-option="lead">
+  <option value="3" data-en="3 s">3 с</option>
+  <option value="4" data-en="4 s">4 с</option>
+  <option value="5" data-en="5 s">5 с</option>
+  <option value="6" data-en="6 s">6 с</option>
+  <option value="7" data-en="7 s">7 с</option>
+</select></label>
 <label><input type="checkbox" data-type="bool" data-pref-key="undo"><span data-en="Show undo">Кнопка возврата</span></label>
 <label><input type="number" data-type="int" min="0" max="30" data-pref-key="after"><span data-en="seconds after">секунд после</span></label>
 </section>
@@ -26,6 +32,10 @@ input{accent-color:gray}input[type=number]{width:44px}small{opacity:.75}select{m
   <option value="sweep" data-en="Dissolve during fill">Растворять при заполнении</option>
   <option value="silver" data-en="Particles">Частицы</option>
   <option value="bar" data-en="Classic">Полоска</option>
+</select></label>
+<label id="assembly"><span data-en="After skip">После пропуска</span><select data-option="assembly">
+  <option value="stream" data-en="Flow past">Часть летит дальше</option>
+  <option value="all" data-en="Gather all">Все в текст</option>
 </select></label>
 <label><span data-en="Material">Стекло</span><select data-option="material"><option value="smoke" data-en="Smoke">Дымчатое</option><option value="pearl" data-en="Pearl">Светлое</option><option value="flow" data-en="Flow">Flow</option></select></label>
 <label><span data-en="Text">Текст</span><select data-option="accent"><option value="ink" data-en="Auto">Авто</option><option value="graphite" data-en="Graphite">Графит</option><option value="slate" data-en="Slate">Сланец</option></select></label>
@@ -53,15 +63,22 @@ function localize() {
     e.textContent = picker.value === "en" ? e.dataset.en : e.dataset.ru;
   }
 }
+function showAssembly(style) {
+  document.getElementById("assembly").style.display = ["air","erosion","grains","sweep"].includes(style) ? "" : "none";
+}
 picker.addEventListener("change",localize);
 addEventListener("load",() => {
   for (const element of document.querySelectorAll("select[data-option]")) {
     const option = element.dataset.option;
     window.iina.preferences.get(option,value => {
-      element.value = value;
+      element.value = option === "lead" ? Math.max(3,Math.min(7,Math.round(Number(value) || 5))) : value;
+      if (option === "fillStyle") showAssembly(element.value);
       if (element === picker) localize();
     });
-    element.addEventListener("change",() => window.iina.preferences.set(option,element.value));
+    element.addEventListener("change",() => {
+      if (option === "fillStyle") showAssembly(element.value);
+      window.iina.preferences.set(option,option === "lead" ? Number(element.value) : element.value);
+    });
   }
 });
 </script>

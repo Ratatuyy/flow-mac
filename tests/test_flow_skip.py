@@ -79,7 +79,12 @@ def test_package_and_optional_offer(tmp_path, monkeypatch):
         assert data["allowedDomains"] == ["sponsor.ajay.app"]
         assert "file-system" not in data["permissions"]
         assert data["preferenceDefaults"]["fillStyle"] == "erosion"
+        assert data["preferenceDefaults"]["lead"] == 5
+        assert data["preferenceDefaults"]["assembly"] == "stream"
         preferences = archive.read("pref.html")
+        assert b'data-option="lead"' in preferences and b'data-option="assembly"' in preferences
+        for key in (b"stream", b"all", b"3", b"4", b"5", b"6", b"7"):
+            assert b'<option value="' + key + b'"' in preferences
         for style in (b"erosion", b"air"):
             assert b'<option value="' + style + b'"' in preferences
         assert b"Telegram Messenger LLP" in archive.read("Dictator.LICENSE")
