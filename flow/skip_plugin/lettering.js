@@ -4,7 +4,7 @@
 const FlowType=(()=>{
   const limit=x=>Math.max(0,Math.min(1,x));
   const ease=x=>{const t=limit(x);return t*t*(3-2*t);};
-  const margin=36;
+  const margin=42;
   // Stable offsets for each speck. A held frame or a seek is reproducible.
   function noise(i) {
     let n=Math.imul(i+71,0x9e3779b1);
@@ -29,9 +29,10 @@ const FlowType=(()=>{
       if(edge*edge+(y-height*.5)**2>(height*.5)**2)continue;
       const vignette=.76-.24*limit((Math.min(y,height-y)/height-.12)/.26);
       const a=field.tone[i]*limit(field.age[i]*4)*vignette;
-      cloud.push({x,y,a,r:field.r[i],u:noise(i),v:noise(i+975),letter:false});
+      cloud.push({x,y,a,r:field.r[i],u:noise(i),v:noise(i+975),
+                  vx:field.vx[i],vy:field.vy[i]});
     }
-    for(const dot of source)cloud.push({...dot,letter:true});
+    for(const dot of source)cloud.push({...dot,vx:0,vy:0});
     cloud.sort((a,b)=>a.x-b.x);
     // A seek or a short lead may leave fewer origins than glyph samples.
     // Share nearby origins with zero starting opacity, preserving their order.
@@ -48,20 +49,6 @@ const FlowType=(()=>{
       if((i+1)*target.length>=(index+1)*cloud.length)cloud[i].to=target[index++];
     }
     return cloud;
-  }
-
-  // Compress empty space between words in the erosion schedule. The stream
-  // keeps passing around still-readable strokes until each one breaks loose.
-  function erosion(dots,width) {
-    const release=new Float32Array(Math.ceil(width*2)).fill(1);
-    for(let i=0;i<dots.length;i++){
-      const d=dots[i],rank=.76*i/dots.length+.24*d.x/width;
-      d.at=.435+.346*rank+.041*d.u;
-      release[Math.floor(d.x*2)]=.435+.346*rank+.065;
-    }
-    let next=1;
-    for(let i=release.length-1;i>=0;i--)next=release[i]=Math.min(release[i],next);
-    return release;
   }
 
   class Lettering {
@@ -131,7 +118,6 @@ const FlowType=(()=>{
       this.style=style;this.ink=ink;
       this.dots=samples(mask);
       this.buttonStart=buttonStart;
-      this.release=style==="erosion"?erosion(this.dots,this.width):null;
       this.phase="warning";
       this.hover=false;
       this.warning(0);
@@ -139,27 +125,31 @@ const FlowType=(()=>{
     warning(level,letters){
       if(this.phase!=="warning")return;
       this.level=level;
-      const fraction=level/this.width;
-      if(this.release && letters){
-        let x=0;
-        while(x<this.release.length && this.release[x]<=fraction)x++;
-        letters.cleared=Math.min(x/2,this.hover?this.buttonStart:this.width);
-      }
+      const pressure=letters?.pressure;
+      if(pressure)pressure.protect=this.hover?this.buttonStart:this.width;
       this.clear();
       for(const d of this.dots){
         const front=level-d.x;
         const intact=this.hover && d.x>=this.buttonStart;
-        let t=0;
-        if(!intact && this.release)t=ease((fraction-d.at)/.16);
-        else if(!intact && this.style==="sweep")t=ease((front+3-d.v*4)/15);
-        if(t>=1)continue;
-        const x=d.x+t*(.7+4*d.u);
-        const y=d.y+t*(d.v-.5)*7;
-        this.paint(x,y,d.a*(.78+.15*ease((front+5)/10))*(1-t));
+        const alpha=d.a*(.78+.15*ease((front+5)/10));
+        if(pressure && !intact){
+          const cell=pressure.cell(d.x,d.y);
+          const strain=Math.min(1,pressure.load[cell]);
+          const t=limit((pressure.broken[cell]-.14*d.v)/(.85+.2*d.u));
+          if(t>=1)continue;
+          // Compress first. Fragments peel off at different speeds and
+          // accelerate in the direction of the incoming grains.
+          const x=d.x+.45*strain+t*(.32+.68*t)*(8+15*d.u);
+          const y=d.y+t*((d.v-.5)*11+(d.y-this.height*.5)*.35);
+          this.paint(x,y,alpha*(1-ease(t)));
+        } else {
+          const t=!intact && this.style==="sweep"?ease((front+3-d.v*4)/15):0;
+          if(t<1)this.paint(d.x+t*(.7+4*d.u),d.y+t*(d.v-.5)*7,alpha*(1-t));
+        }
       }
       this.show();
     }
-    gather(mask,field,style,after,ink,settled=false,direction="right") {
+    gather(mask,field,style,after,ink,settled=false) {
       // Use the last visible warning pixels, including a partially eroded word
       // or a hovered action, even when the player seeks before the final tick.
       const from=!settled && this.phase==="warning"?samples(this.image,2*margin):[];
@@ -167,7 +157,6 @@ const FlowType=(()=>{
       this.prepare(mask);
       this.ink=ink;this.style=style;
       this.air=style==="air" || style==="erosion";
-      this.direction=direction;
       this.dots=samples(mask);
       this.cloud=settled?[]:routes(field,from,this.dots,this.width,this.height);
       this.duration=Math.min(this.air?1480:850,Math.max(360,after*580));
@@ -185,34 +174,29 @@ const FlowType=(()=>{
         this.cloud=null;this.phase="hold";
         return;
       }
-      // Preserve the stagger and curvature of the fill, with a shorter
-      // updraft before the grains settle. The final drift is independent.
-      const thin=ease((time-.07)/.37);
-      const flow=1-(1-limit(time/.43))**2;
+      // Continue with the last measured velocity. Drag transfers momentum
+      // to the stream while the same grains are drawn into the new strokes.
+      const seconds=time*this.duration/1000;
+      const thin=ease((time-.09)/.43);
       for(const d of this.cloud){
         const side=d.x/w;
-        const free=ease((time-.14*side)/.24);
-        const lift=d.letter?free:flow;
-        const tx=d.x+lift*(2+6*d.v);
-        const ty=d.y+lift*((.5-d.u)*h*.55+(h*.5-d.y)*.37);
-        const wait=(this.air ? .31 : .21)+side*.095+d.v*.055;
-        const progress=limit((time-wait)/(.77+.19*side+.04*d.u-wait));
-        const t=1-(1-progress)**3*(1+3*progress);
+        const delay=d.r?0:.105*side+.04*d.u;
+        const flow=Math.max(0,time-delay);
+        const lift=flow*flow/(.057+flow*flow);
+        // Accelerated grains near the right edge have less room to coast.
+        // Limit travel with drag rather than clipping their initial velocity.
+        const coast=seconds/(1+seconds*(9+Math.max(0,d.vx||0)/(3+.25*(w-d.x))));
+        const tx=d.x+(d.vx||0)*coast+lift*(2+6*d.v);
+        const ty=d.y+(d.vy||0)*coast+lift*((.5-d.u)*h*.29+(h*.5-d.y)*.4);
+        const progress=limit(flow/(.61+.27*side+.115*d.v-delay));
+        const t=ease(progress);
         const arc=4*t*(1-t);
         const to=d.to;
-        const a=d.a;
-        if(d.r && time<.44){
-          this.grain(tx,ty,d.r,a*(1-thin));
-          if(!thin)continue;
-        }
-        const fade=d.r?thin:1;
-        if(to){
-          const x=tx+(to.x-tx)*t+(d.u-.32)*arc*8;
-          const y=ty+(to.y-ty)*t+(d.v-.5)*arc*10;
-          this.paint(x,y,fade*(a+(to.a-a)*t));
-        } else {
-          this.paint(tx+t*10,ty+t*(d.u-.5)*h*.57,a*(1-t)*fade);
-        }
+        const x=tx+(to?to.x-tx:12)*t+(d.u-.42)*arc*6;
+        const y=ty+(to?to.y-ty:(d.u-.5)*h*.42)*t+(d.v-.5)*arc*8;
+        const a=(d.a+((to?to.a:0)-d.a)*t)*(1-ease((x-w)/8));
+        if(d.r && thin<1)this.grain(x,y,d.r,a*(1-thin));
+        this.paint(x,y,a*(d.r?thin:1));
       }
     }
     leave(finish){
@@ -225,14 +209,14 @@ const FlowType=(()=>{
     depart(time){
       this.clear(this.air?1:0);
       if(!this.air)this.pill.style.setProperty("--glass",1-ease(time/.88));
-      const right=this.direction==="right";
       for(const d of this.dots){
-        const delay=.21*(right?d.x/this.width:d.y/this.height)+.09*d.v;
+        const delay=.22*d.x/this.width+.085*d.v;
         const t=limit((time-delay)/(1-delay));
-        const v=t*t*(2-t);
-        const travel=v*(5+28*d.u);
-        const spread=v*((d.v-.5)*39+(right?(d.y-this.height*.5)*.72:0));
-        this.paint(d.x+(right?travel:spread),d.y+(right?spread:travel),d.a*(1-ease(t)));
+        const travel=t*t*(2-t);
+        const curl=t*t*(1-t)*4;
+        const x=d.x+travel*(10+29*d.u);
+        const y=d.y+travel*((d.v-.53)*35+(d.y-this.height*.5)*.65)+curl*(d.u-.5)*5;
+        this.paint(x,y,d.a*(1-ease(t)));
       }
     }
     advance(now){
@@ -257,7 +241,7 @@ const FlowType=(()=>{
     }
     stop(){
       this.freeze();
-      this.phase=this.finish=this.cloud=this.dots=this.release=null;
+      this.phase=this.finish=this.cloud=this.dots=null;
       this.pill.classList.remove("typeset");
       this.pill.style.removeProperty("--glass");
       if(this.image)this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);

@@ -55,7 +55,6 @@ assert.ok(Math.abs(banner.fill-.75)<.001);
 assert.equal(banner.classic,false);
 assert.equal(banner.dissolve,true);
 assert.equal(banner.lead,4);
-assert.equal(banner.exitDirection,"right");
 assert.equal(banner.inset,.065);
 assert.equal(banner.full,true);
 assert.equal(banner.fillStyle,"grains");
@@ -155,13 +154,11 @@ setImmediate(()=>{
   events["mpv.end-file"]();
   assert.equal(timers.size,0);
   speed=1;
-  prefs.exitDirection="down";
   for(const mode of ["sweep","air","erosion"]){
     prefs.fillStyle=mode;
     load();frame(3);
     assert.equal(banner.dissolve,true);
     assert.equal(banner.fillStyle,mode);
-    assert.equal(banner.exitDirection,"down");
     click();
     frame(4);frame(5);
     assert.equal(banner.manual,true);

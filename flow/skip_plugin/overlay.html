@@ -161,7 +161,7 @@ pill.addEventListener("transitionend",event=>{
   }
 });
 function watchHover(on){
-  if(lettering.phase==="warning" && (lettering.style==="sweep" || lettering.release)){
+  if(lettering.phase==="warning" && (lettering.style==="sweep" || lettering.style==="erosion")){
     lettering.hover=on;
     lettering.warning(lettering.level,grains.letters);
   }
@@ -227,7 +227,7 @@ function render(p,reset,settled=false) {
     if(p.done && text){
       const mask=FlowGrains.LetterField.raster(document.querySelector("#done"),pill.offsetWidth,pill.offsetHeight);
       if(mask){
-        lettering.gather(mask,grains.field,p.fillStyle,p.after,inkColor(),settled,p.exitDirection);
+        lettering.gather(mask,grains.field,p.fillStyle,p.after,inkColor(),settled);
         grains.stop();
         return;
       }
@@ -239,7 +239,7 @@ function render(p,reset,settled=false) {
   if(reset){
     cancelAnimationFrame(frame);frame=0;value=p.fill;
     grains?.stop();lettering.stop();
-    const use=animated && grains.begin(pill.offsetWidth,pill.offsetHeight,pale,document.querySelector("#ad"),p.fillStyle==="sweep");
+    const use=animated && grains.begin(pill.offsetWidth,pill.offsetHeight,pale,document.querySelector("#ad"),p.fillStyle);
     pill.classList.toggle("grains",!!use);
     if(use && text && grains.letters){
       const bounds=pill.getBoundingClientRect();

@@ -10,7 +10,7 @@ const context=vm.createContext({
   cancelAnimationFrame(){tick=null;}
 });
 const src=fs.readFileSync(path.join(__dirname,"../flow/skip_plugin/grains.js"),"utf8");
-const {Field,Banner,LetterField}=vm.runInContext(src+"\nFlowGrains",context);
+const {Field,Banner,LetterField,Pressure}=vm.runInContext(src+"\nFlowGrains",context);
 const ctx={
   createImageData(width,height){return {width,height,data:new Uint8ClampedArray(width*height*4)};},
   clearRect(){}, putImageData(){paints++;}
@@ -36,6 +36,33 @@ field.vx[0]=192;
 field.vy[0]=0;
 letters.slide(field,0,.025);
 assert.ok(field.x[0]>11);
+// Progress by itself must never break a letter. Only impacts load the
+// stroke, and repeated hits in the same spot open a path for later grains.
+const guard=new LetterField(mask);
+const pressure=guard.pressure=new Pressure(32,16);
+const strike=()=>{
+  field.x[0]=8;field.y[0]=7;field.vx[0]=192;field.vy[0]=0;
+  guard.slide(field,0,.025);
+};
+const cell=pressure.cell(10,7);
+pressure.step(10,.016);
+strike();
+assert.equal(pressure.load[cell],0);
+for(let i=0;i<60;i++)pressure.step(32,1/60);
+assert.ok(pressure.broken.every(x=>x===0));
+strike();
+assert.ok(pressure.load[cell]>0 && pressure.load[cell]<1);
+assert.equal(pressure.broken[cell],0);
+strike();
+for(let i=0;i<6;i++)pressure.step(32,1/60);
+assert.ok(pressure.broken[cell]>.22 && pressure.broken[cell]<1);
+strike();
+assert.ok(field.x[0]>11);
+pressure.protect=9;
+strike();
+assert.ok(field.x[0]<10);
+pressure.step(5,.016);
+assert.ok(pressure.broken.every(x=>x===0) && pressure.load.every(x=>x===0));
 // Strokes behind the sweep stop blocking the stream.
 letters.cleared=14;
 field.x[0]=8;
@@ -99,30 +126,58 @@ bar.update(.09,false,4);next();
 assert.ok(level>0 && bar.field.count>0);
 bar.stop();
 
+// Use the real banner loop and a fixed glyph mask to verify lifecycle.
+const measure=LetterField.measure;
+LetterField.measure=()=>new LetterField(mask);
+bar.begin(32,16,false,{},"erosion");
+bar.onLevel=x=>level=x;
+bar.update(.7,false);next();
+const pressed=bar.letters.pressure;
+pressed.load[cell]=1;
+bar.update(.72,false);next();
+assert.ok(pressed.broken[cell]>0);
+const wear=pressed.broken.slice();
+bar.update(.72,true);
+assert.equal(tick,null);
+assert.deepEqual(pressed.broken,wear);
+bar.update(.12,false);next();
+assert.notEqual(bar.letters.pressure,pressed);
+assert.ok(bar.letters.pressure.broken.every(x=>x===0));
+bar.begin(32,16,false,{},"air");
+assert.equal(bar.letters.pressure,undefined);
+bar.stop();
+LetterField.measure=measure;
+
 const snapshot=()=>Buffer.from(caption.image.data);
 const alpha=()=>caption.image.data.some((v,k)=>k%4===3 && v>0);
 for(const mode of ["grains","sweep","air","erosion"]){
   caption.warn(mask,mode,ink,9);
   assert.ok(alpha());
-  caption.warning(13,letters);
+  const obstacle=new LetterField(mask);
+  if(mode==="erosion")obstacle.pressure=new Pressure(32,16);
+  caption.warning(13,obstacle);
   assert.ok(alpha());
+  caption.warning(32,obstacle);
+  assert.equal(alpha(),mode!=="sweep");
   if(mode==="erosion"){
-    assert.equal(letters.cleared,0);
-    caption.warning(21,letters);
+    const p=obstacle.pressure;
+    p.step(32,0);
+    for(const y of [4.5,7,10])for(let i=0;i<4;i++)p.strike(p.cell(10,y),10,190,.5);
+    p.step(32,.12);caption.warning(32,obstacle);
     const paused=snapshot();
-    caption.warning(21,letters);
+    caption.warning(32,obstacle);
     assert.deepEqual(snapshot(),paused);
     assert.ok(alpha());
+    p.step(32,.3);caption.warning(32,obstacle);
   }
-  caption.warning(32,letters);
-  const intact=mode==="air" || mode==="grains";
-  assert.equal(alpha(),intact);
-  if(!intact){
+  if(mode==="sweep" || mode==="erosion"){
+    assert.ok(!alpha());
     caption.hover=true;
-    caption.warning(32,letters);
+    caption.warning(32,obstacle);
     assert.ok(alpha());
+    if(obstacle.pressure)assert.equal(obstacle.pressure.protect,9);
     caption.hover=false;
-    caption.warning(32,letters);
+    caption.warning(32,obstacle);
     assert.ok(!alpha());
   }
   caption.gather(mask,before,mode,5,ink);
@@ -152,7 +207,32 @@ for(const mode of ["grains","sweep","air","erosion"]){
   caption.stop();
   assert.equal(tick,null);
 }
-// Direction is a separate preference. Neither path may affect the settled text.
+// Measure the actual drawn position across handoff. A moving grain starts
+// with its incoming velocity and keeps travelling as the caption forms.
+const probe=new Lettering({getContext:()=>ctx,style:{}},pill);
+const single=ctx.createImageData(128,64);
+single.data[(128*32+74)*4+3]=255;
+const stream=new Field(64,32,()=>.5);
+stream.make(5,1,64,1);
+stream.vx[0]=45;stream.vy[0]=-8;
+let point;
+probe.grain=probe.paint=(x,y)=>{point={x,y};};
+probe.gather(single,stream,"air",5,ink);
+const startPoint=point;
+probe.collect(.0001);
+assert.ok(Math.abs((point.x-startPoint.x)/.000148-45)<.25);
+assert.ok(Math.abs((point.y-startPoint.y)/.000148+8)<.25);
+for(let i=1;i<=10;i++){
+  const last=point;
+  probe.collect(.05*i);
+  assert.ok(point.x>last.x+.3);
+}
+probe.collect(1);
+assert.equal(point.x,37);
+assert.equal(point.y,16);
+probe.stop();
+
+// Both fill modes disperse in the direction of the incoming stream.
 const centre=()=>{
   let x=0,y=0,total=0;
   const {width,data}=caption.image;
@@ -162,13 +242,12 @@ const centre=()=>{
   }
   return [x/total,y/total];
 };
-for(const direction of ["right","down"]){
-  caption.gather(mask,null,"air",5,ink,true,direction);
+for(const mode of ["air","erosion"]){
+  caption.gather(mask,null,mode,5,ink,true);
   const [left,top]=centre();
   caption.depart(.64);
   const [x,y]=centre();
-  if(direction==="right")assert.ok(x-left>Math.abs(y-top)+4);
-  else assert.ok(y-top>Math.abs(x-left)+4);
+  assert.ok(x-left>Math.abs(y-top)+4);
   caption.stop();
 }
-console.log("Flow Skip particles, collision, sweep, collection, hold and exit verified");
+console.log("Flow Skip particles, impact, sweep, momentum, hold and exit verified");
