@@ -159,16 +159,25 @@ const FlowType=(()=>{
       this.air=style==="air" || style==="erosion";
       this.dots=samples(mask);
       this.cloud=settled?[]:routes(field,from,this.dots,this.width,this.height);
-      this.duration=Math.min(this.air?1480:850,Math.max(360,after*580));
+      // Retain the population, not the whole moving cloud, during the hold.
+      // Bound the work for very short translations or a rebuilt caption.
+      const n=this.dots.length;
+      this.fragments=Math.min(2*n,Math.max(Math.round(.35*n),this.cloud.length-n));
+      this.duration=Math.min(this.air?1160:850,Math.max(360,after*580));
       this.phase="collect";
-      this.start=performance.now()-(settled?this.duration:0);
-      this.advance(performance.now());
+      // Route construction and the seek should not insert a still frame.
+      // Only carry a live frame interval, never a long player stall.
+      const now=performance.now();
+      const elapsed=now-(field?.stamp??now);
+      const carry=elapsed>0 && elapsed<=33?elapsed:0;
+      this.start=now-(settled?this.duration:carry);
+      this.advance(now);
     }
     collect(time){
       const w=this.width,h=this.height;
       this.clear(this.air?ease((time-.26)/.38):0);
       // Let the backing fade as the glyphs release into the moving stream.
-      if(this.air)this.pill.style.setProperty("--glass",1-ease((time-.055)/.49));
+      if(this.air)this.pill.style.setProperty("--glass",1-ease(time/.455));
       if(time>=1){
         for(const d of this.dots)this.paint(d.x,d.y,d.a);
         this.cloud=null;this.phase="hold";
@@ -183,15 +192,19 @@ const FlowType=(()=>{
         const delay=d.r?0:.105*side+.04*d.u;
         const flow=Math.max(0,time-delay);
         const lift=flow*flow/(.057+flow*flow);
-        // Accelerated grains near the right edge have less room to coast.
-        // Limit travel with drag rather than clipping their initial velocity.
-        const coast=seconds/(1+seconds*(9+Math.max(0,d.vx||0)/(3+.25*(w-d.x))));
-        const tx=d.x+(d.vx||0)*coast+lift*(2+6*d.v);
-        const ty=d.y+(d.vy||0)*coast+lift*((.5-d.u)*h*.29+(h*.5-d.y)*.4);
-        const progress=limit(flow/(.61+.27*side+.115*d.v-delay));
-        const t=ease(progress);
-        const arc=4*t*(1-t);
+        // Preserve the incoming speed until the grain approaches its stroke.
+        // Limit the distance in each direction, especially near the right edge.
         const to=d.to;
+        const runway=to?Math.max(0,to.x-d.x):w-d.x;
+        const reach=Math.min(18,3+.58*runway);
+        const dx=(d.vx||0)*seconds,dy=(d.vy||0)*seconds;
+        const tx=d.x+dx/Math.sqrt(1+(dx/reach)**2)+lift*(d.r?0:2+6*d.v);
+        const ty=d.y+dy/Math.sqrt(1+(dy/4)**2)+lift*((.5-d.u)*h*.29+(h*.5-d.y)*.4);
+        const progress=limit(flow/(.61+.27*side+.115*d.v-delay));
+        // Ease the attraction in with zero initial acceleration, keeping
+        // the first few frames governed by the live velocity above.
+        const t=progress**3*(10+progress*(6*progress-15));
+        const arc=4*t*(1-t);
         const x=tx+(to?to.x-tx:12)*t+(d.u-.42)*arc*6;
         const y=ty+(to?to.y-ty:(d.u-.5)*h*.42)*t+(d.v-.5)*arc*8;
         const a=(d.a+((to?to.a:0)-d.a)*t)*(1-ease((x-w)/8));
@@ -209,6 +222,7 @@ const FlowType=(()=>{
     depart(time){
       this.clear(this.air?1:0);
       if(!this.air)this.pill.style.setProperty("--glass",1-ease(time/.88));
+      let split=0;
       for(const d of this.dots){
         const delay=.22*d.x/this.width+.085*d.v;
         const t=limit((time-delay)/(1-delay));
@@ -216,7 +230,21 @@ const FlowType=(()=>{
         const curl=t*t*(1-t)*4;
         const x=d.x+travel*(10+29*d.u);
         const y=d.y+travel*((d.v-.53)*35+(d.y-this.height*.5)*.65)+curl*(d.u-.5)*5;
-        this.paint(x,y,d.a*(1-ease(t)));
+        const fade=d.a*(1-ease(t));
+        split+=this.fragments;
+        const count=Math.floor(split/this.dots.length);
+        split-=count*this.dots.length;
+        // Additional flecks share the stroke's brightness as they peel
+        // away, so the held frame stays exact and there is no white flash.
+        const peel=count?ease(t/.36):0;
+        this.paint(x,y,fade*(1-.22*peel));
+        if(peel){
+          const a=fade*peel*.62/count;
+          const x2=d.x+travel*(11+28*d.v);
+          const y2=d.y+travel*((.5-d.u)*36+(d.y-this.height*.5)*.55)-curl*(d.v-.5)*6;
+          this.paint(x2,y2,a);
+          if(count===2)this.paint(d.x+travel*(38-27*d.u),d.y+travel*(.5-d.v)*34,a);
+        }
       }
     }
     advance(now){
@@ -242,6 +270,7 @@ const FlowType=(()=>{
     stop(){
       this.freeze();
       this.phase=this.finish=this.cloud=this.dots=null;
+      this.fragments=0;
       this.pill.classList.remove("typeset");
       this.pill.style.removeProperty("--glass");
       if(this.image)this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);

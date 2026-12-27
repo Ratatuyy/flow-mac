@@ -78,7 +78,10 @@ def test_package_and_optional_offer(tmp_path, monkeypatch):
         data = json.loads(archive.read("Info.json"))
         assert data["allowedDomains"] == ["sponsor.ajay.app"]
         assert "file-system" not in data["permissions"]
-        assert data["preferenceDefaults"]["fillStyle"] == "grains"
+        assert data["preferenceDefaults"]["fillStyle"] == "erosion"
+        preferences = archive.read("pref.html")
+        for style in (b"erosion", b"air"):
+            assert b'<option value="' + style + b'"' in preferences
         assert b"Telegram Messenger LLP" in archive.read("Dictator.LICENSE")
         for script in ("grains.js", "lettering.js"):
             assert script.encode() in archive.read("overlay.html") and archive.read(script)

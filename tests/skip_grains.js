@@ -115,16 +115,27 @@ for(const paths of [routes(before,dots,dots,65,22),routes(null,dots.slice(0,3),d
   assert.equal(new Set(destinations).size,dots.length);
   assert.ok(paths.every((d,i)=>!i || paths[i-1].x<=d.x));
 }
-// The entrance scales a single intact warning. The physics starts later.
+// Start as the warning fades in. No grain is pre-seeded ahead of the
+// leading edge, even when a seek starts partway through the countdown.
 let level;
-bar.begin(180,32,false);
-bar.onLevel=x=>level=x;
-bar.update(.045,false,4);next();
-assert.equal(level,0);
-assert.equal(bar.field.count,0);
-bar.update(.09,false,4);next();
-assert.ok(level>0 && bar.field.count>0);
-bar.stop();
+for(const mode of ["air","erosion"]){
+  bar.begin(216,38,false,null,mode);
+  bar.onLevel=x=>level=x;
+  bar.update(.007,false,4);next();
+  assert.ok(level>0 && level<4 && bar.field.count>0);
+  assert.ok(bar.field.x.subarray(0,bar.field.count).every(x=>x<=level));
+  for(let i=2;i<=12;i++){
+    bar.update(i/240,false,4);next();
+    assert.ok(bar.field.x.subarray(0,bar.field.count).every(x=>x<22));
+  }
+  assert.ok(bar.image.data.some((a,k)=>k%4===3 && a>0));
+  assert.equal(bar.field.stamp,now);
+  bar.update(12/240,true);
+  assert.equal(bar.field.stamp,null);
+  bar.update(.62,false,4);next();
+  assert.ok(level>120 && bar.field.x.subarray(0,bar.field.count).every(x=>x<=level));
+  bar.stop();
+}
 
 // Use the real banner loop and a fixed glyph mask to verify lifecycle.
 const measure=LetterField.measure;
@@ -183,7 +194,13 @@ for(const mode of ["grains","sweep","air","erosion"]){
   caption.gather(mask,before,mode,5,ink);
   assert.equal(caption.phase,"collect");
   const floating=mode==="air" || mode==="erosion";
-  if(floating)assert.ok(caption.duration>1350);
+  if(floating){
+    assert.ok(caption.duration>=1000 && caption.duration<=1200);
+    assert.equal(props.get("--glass"),1);
+    for(let i=0;i<34;i++)next();
+    assert.equal(props.get("--glass"),0);
+    assert.equal(caption.phase,"collect");
+  }
   for(let i=0;i<120 && tick;i++)next();
   assert.equal(caption.phase,"hold");
   assert.equal(tick,null);
@@ -219,9 +236,19 @@ let point;
 probe.grain=probe.paint=(x,y)=>{point={x,y};};
 probe.gather(single,stream,"air",5,ink);
 const startPoint=point;
+const step=.0001*probe.duration/1000;
 probe.collect(.0001);
-assert.ok(Math.abs((point.x-startPoint.x)/.000148-45)<.25);
-assert.ok(Math.abs((point.y-startPoint.y)/.000148+8)<.25);
+assert.ok(Math.abs((point.x-startPoint.x)/step-45)<.25);
+assert.ok(Math.abs((point.y-startPoint.y)/step+8)<.25);
+// Over the first 100 ms the incoming flow should still be travelling at
+// its previous speed, rather than starting a new animation at rest.
+probe.collect(100/probe.duration);
+assert.ok(Math.abs((point.x-startPoint.x)*10-45)<12);
+const firstTenth=point.x;
+stream.stamp=now-15;
+probe.gather(single,stream,"air",5,ink);
+assert.ok(point.x>startPoint.x && point.x<firstTenth);
+assert.equal(probe.start,now-15);
 for(let i=1;i<=10;i++){
   const last=point;
   probe.collect(.05*i);
@@ -231,6 +258,26 @@ probe.collect(1);
 assert.equal(point.x,37);
 assert.equal(point.y,16);
 probe.stop();
+
+// With and without the initial text, the exit tracks the number of
+// incoming particles. Additional flecks never change the first frame.
+for(const incoming of [38,65,500]){
+  const f=new Field(32,16,()=>.5);
+  for(let i=0;i<incoming;i++)f.make(12,1,32,1);
+  const c=new Lettering({getContext:()=>ctx,style:{}},pill);
+  c.gather(mask,f,"erosion",5,ink);
+  while(tick)next();
+  const expected=Math.min(incoming,3*dots.length);
+  assert.equal(c.fragments+dots.length,expected);
+  let visible=0;
+  c.paint=(_x,_y,a)=>{if(a>.002)visible++;};
+  c.depart(0);
+  assert.equal(visible,dots.length);
+  visible=0;
+  c.depart(.55);
+  assert.equal(visible,expected);
+  c.stop();
+}
 
 // Both fill modes disperse in the direction of the incoming stream.
 const centre=()=>{

@@ -271,15 +271,12 @@ const FlowGrains=(()=>{
         }
       }
       if(!edge) {
-        const inside=level*source*(1-thin/2),trailing=source*(1-thin)*(1-escape)*trail;
-        const total=inside+Math.max(0,w-level)*source*(1-thin)*escape+trailing;
-        for(let i=0;i<Math.min(maxCount,Math.floor(total));i++){
-          const pick=random()*total;
-          if(pick<inside) this.make((1-Math.sqrt(1-2*thin*random()*(1-thin/2)))/thin*level,pull,level,fresh);
-          else if(pick<inside+trailing) {
-            this.make(level,pull,level,fresh,passed);
-            x[i]+=random()*stop[i];
-          } else this.make(level+random()*Math.max(0,w-level),pull,level,fresh,far|passed);
+        // Start inside the filled portion, including after a seek. Only
+        // grains that actually cross the front can enter the space ahead.
+        const count=Math.min(maxCount,Math.floor(level*source*(1-thin/2)));
+        for(let i=0;i<count;i++){
+          const at=(1-Math.sqrt(1-2*thin*random()*(1-thin/2)))/thin;
+          this.make(at*level,pull,level,1);
         }
       } else {
         const old=Math.min(edge,level),start=Math.min(level,old+pull/(1-thin*old/level)*dt);
@@ -334,6 +331,7 @@ const FlowGrains=(()=>{
       }
       if(paused && this.fraction===next && !this.scatter && this.last){
         this.paused=true;
+        this.field.stamp=null;
         this.onLevel?.(this.level);
         if(this.frame)cancelAnimationFrame(this.frame);
         this.frame=0;
@@ -365,20 +363,11 @@ const FlowGrains=(()=>{
       const spread=this.scatter?clamp((now-this.scatter)/790):0;
       if(spread>=1){this.stop();return;}
       if(!this.scatter){
-        // Reserve the first 280 ms for the scale/fade of the intact caption.
-        // Derive this from playback progress so a pause or seek cannot restart it.
-        const delay=this.onLevel?Math.min(.14,.28/this.lead):0;
-        if(this.fraction<delay){
-          this.level=this.energy=this.velocity=0;
-          f.count=f.edge=f.due=f.feed=f.owed=0;
-          this.letters?.pressure?.step(0,0);
-          this.onLevel(0);
-          this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);
-          if(!this.paused)this.frame=requestAnimationFrame(this.tick);
-          return;
-        }
-        const progress=(this.fraction-delay)/(1-delay);
-        const goal=Math.max(1,Math.min(1,progress+(this.paused?0:.16/this.lead))*f.w);
+        // Bring in the clock compensation gradually, so the first flecks
+        // enter with the capsule instead of jumping several points ahead.
+        const start=clamp(this.fraction*this.lead/.24);
+        const ahead=this.paused?0:.16*start*start*(3-2*start)/this.lead;
+        const goal=Math.max(1,Math.min(1,this.fraction+ahead)*f.w);
         if(this.paused || this.level===0 || goal<this.level-4 || goal>this.level+40) {
           this.level=goal;this.velocity=0;
         }
@@ -390,6 +379,7 @@ const FlowGrains=(()=>{
         this.flow+=(Math.min(1.3,Math.pow(this.fraction,1.15)+Math.min(.4,Math.abs(this.velocity)/300))-this.flow)*Math.min(1,dt*1.5);
         if(this.style==="sweep" && this.letters)this.letters.cleared=Math.max(0,this.level-2);
         f.step(dt,this.level,this.flow,this.energy,this.cursor,this.letters);
+        f.stamp=this.paused?null:now;
         if(this.onLevel)this.onLevel(this.level);
         else this.line?.style.setProperty("--front",this.level.toFixed(1)+"px");
       }
