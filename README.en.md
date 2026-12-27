@@ -102,7 +102,7 @@ Paste a video link and open **Options → Integrations**. Flow keeps the origina
 | Mode | Result |
 | --- | --- |
 | Original | A regular download without Flow Skip processing |
-| Smart Skip | Full video with chapters. In IINA, press **Watch** during the three-second countdown or **Undo** after a skip |
+| Smart Skip | Full video with chapters. In IINA, press **Watch** during the countdown or click the banner after a skip to replay the segment |
 | Remove segments | An edited copy. Re-encoding video and audio takes additional time and disk space |
 
 Open the size preview, select a video and expand **Sponsor segments** to review or exclude individual markers. Missing markers leave the video intact. Data from [SponsorBlock](https://sponsor.ajay.app/) under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).

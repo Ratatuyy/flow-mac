@@ -364,6 +364,7 @@ class Details(ModalScreen):
                 average = (encoding.rate_label(w["average"]) if self.phase == "encoding"
                            else pretty_bytes(w["average"]) + _t("/с"))
             self.menu_facts = dict(state=state, percent=percent, amount=amount, average=average,
+                                   transferState=job["state"], transferID=job["id"],
                                    attempts=str(job["attempts"]), measurements=str(w["count"] if w else 0),
                                    peak=((encoding.rate_label(w["peak"]) if self.phase == "encoding" else
                                           pretty_bytes(w["peak"]) + _t("/с")) if w and w["count"] else "—"),

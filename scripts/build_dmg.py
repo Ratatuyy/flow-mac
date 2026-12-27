@@ -81,7 +81,7 @@ def build(output, identity, profile):
         notices(app / "Contents/Resources/Licenses")
         menu = app / "Contents/MacOS/FlowMenu"
         run("xcrun", "swiftc", "-swift-version", "5", "-O", "-parse-as-library",
-            "-target", arch + "-apple-macosx13.0", "flow/MenuBar.swift", "flow/MenuWorkspace.swift", "-o", menu)
+            "-target", arch + "-apple-macosx13.0", "flow/MenuBar.swift", "flow/MenuWorkspace.swift", "flow/GrainProgress.swift", "-o", menu)
         # A Homebrew runtime may silently target only the build Mac's OS.
         # Inspect the bundled interpreter and all extension modules too.
         libraries = [p for p in (app / "Contents/Frameworks").rglob("*")

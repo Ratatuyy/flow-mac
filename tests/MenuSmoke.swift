@@ -177,7 +177,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     }
     let resting = packageHeight(["pending", "pending", "pending"], nil)
     let loading = packageHeight(["active", "pending", "pending"], nil)
-    precondition(resting == 3 * 21 + 2 * 7 && loading == resting + 8)
+    precondition(resting == 3 * 21 + 2 * 7 && loading == resting + 12)
     precondition(packageHeight(["ok", "active", "pending"], 0.3) == loading)
     precondition(packageHeight(["ok", "failed", "active"], 1) == loading)
     precondition(packageHeight(["ok", "failed", "ok"], nil) == resting)
@@ -237,6 +237,11 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(origins[1] == old[1] && origins[2] == old[1])
     precondition(origins[2].toward(moved[2], fraction: 0.5).value == 8)
     precondition(origins[2].toward(moved[2], fraction: 1) == moved[2])
+    let layout = FlowSkipLayout.current { ["oscPosition": 1, "controlBarPositionHorizontal": 0.37,
+                                           "controlBarPositionVertical": 42][$0] as NSNumber? }
+    precondition(layout == FlowSkipLayout(mode: 1, x: 0.37, y: 0.1))
+    precondition(FlowSkipLayout.current { $0 == "enableControlBarAutoHide" ? 0 : nil }.delay == 0)
+    precondition(FlowSkipLayout.current { $0 == "controlBarAutoHideTimeout" ? 1.2 : nil }.delay == 1.2)
     let drag = RowMove(from: 1, count: 4, translation: CGSize(width: 13, height: 99))
     precondition(drag.to == 3 && drag.position(2).height == 27 && drag.position(0) == .zero)
     precondition(drag.position(1) == CGSize(width: 13, height: 126))
@@ -687,7 +692,38 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         precondition(saved.viewing.active == ["readRate", "position"])
         let old = #"{"indicators":["percent","speed","time","direction"],"sections":["progress","chart","details","upcoming","controls"],"hidden":["speed","time","direction"]}"#
         let legacy = try! JSONDecoder().decode(Preferences.self, from: Data(old.utf8))
-        precondition(legacy.valid && legacy.viewing.active == ["readRate"])
+        precondition(legacy.valid && legacy.viewing.active == ["readRate"] && legacy.barHeight == 9)
+        for height in Preferences.heights {
+            model.prefs.progressHeight = height
+            let restored = try! JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(model.prefs))
+            precondition(restored.barHeight == height)
+        }
+        precondition(Preferences(progressHeight: 7).barHeight == 9 && Preferences(progressHeight: 13).barHeight == 9)
+        model.prefs.progressHeight = 5
+        model.editingViewing = false
+        let previousLayout = model.layout
+        model.layout = previousLayout
+        model.persist()
+        let restored = Model(file: model.file)
+        precondition(restored.prefs.barHeight == 5 && restored.prefs.valid)
+        model.prefs.progressHeight = 9
+        precondition(TransferBar.isLive("uploading") && !TransferBar.isLive("paused"))
+        var plain = FlowGrainField(seed: 53)
+        plain.step(delta: 1/60, level: 116, flow: 0.5, energy: 0, height: 12, width: 300)
+        precondition(plain.grains.count == FlowGrainField.count(for: 116, width: 300))
+        var touched = plain
+        for _ in 0..<12 {
+            plain.step(delta: 1/60, level: 116, flow: 0.5, energy: 1, height: 12, width: 300)
+            touched.step(delta: 1/60, level: 116, flow: 0.5, energy: 1, height: 12, width: 300,
+                         cursor: SIMD2(40, 6))
+        }
+        func near(_ field: FlowGrainField) -> Int {
+            field.grains.filter { abs($0.x - 40) < 3 && abs($0.y - 6) < 3 }.count
+        }
+        precondition(near(touched) < near(plain))
+        var packed: [Float] = []
+        touched.write(into: &packed, level: 116, width: 300)
+        precondition(packed.count == touched.grains.count * 4 && packed.allSatisfy { $0.isFinite })
         model.settings = false
         model.prefs.playback = nil
         let event = #"{"playing":{"id":"a","title":"Test","paused":false,"values":{"readRate":"0 MB/s"}}}"#

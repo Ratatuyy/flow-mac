@@ -78,6 +78,9 @@ def test_package_and_optional_offer(tmp_path, monkeypatch):
         data = json.loads(archive.read("Info.json"))
         assert data["allowedDomains"] == ["sponsor.ajay.app"]
         assert "file-system" not in data["permissions"]
+        assert data["preferenceDefaults"]["fillStyle"] == "grains"
+        assert b"Telegram Messenger LLP" in archive.read("Dictator.LICENSE")
+        assert b"grains.js" in archive.read("overlay.html") and archive.read("grains.js")
     monkeypatch.setattr(install, "installed", lambda _: data["version"])
     install.offer(manual=True)
     assert len(calls) == 1

@@ -1272,8 +1272,7 @@ struct WorkspaceView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(page.field("install-heading")?.label ?? "Flow")
                         .font(.system(size: 14, weight: .medium)).lineLimit(1).minimumScaleFactor(0.83)
-                    if progress < 0 { ActivityLine(tint: tint) }
-                    else { TransferBar(fraction: progress, tint: tint).frame(height: 3) }
+                    TransferBar(fraction: progress < 0 ? nil : progress, tint: tint)
                     let label = progress < 0 ? step.label :
                         tr("Загружаем с GitHub", "Downloading from GitHub") + " · " + String(Int((progress * 100).rounded())) + "%"
                     RollingRate(value: label).font(.system(size: 12))
@@ -2180,7 +2179,7 @@ private struct FormBody: View {
                 .id(location).transition(.opacity)
                 .animation(reduced ? nil : .easeInOut(duration: 0.2), value: location)
         case "table": AnyView(table(f)).disabled(page.loading == "folder")
-        case "progress": ProgressView(value: f.progress).tint(tint)
+        case "progress": TransferBar(fraction: f.progress, tint: tint, task: f.id)
         case "manual":
             ForEach(Array(f.label.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
                 Text(paragraph.trimmingCharacters(in: CharacterSet(charactersIn: "# ")))
@@ -2313,7 +2312,8 @@ private struct FormBody: View {
             }
             Button(action: select) {
                 VStack(spacing: 7) {
-                    TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58)).frame(height: 5)
+                    TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58),
+                                running: TransferBar.isLive(reading?.state), task: reading.map { $0.id + $0.state })
                     HStack(spacing: 6) {
                         RollingRate(value: row[3]).foregroundStyle(secondaryInk)
                         Spacer(minLength: 0)
@@ -2925,7 +2925,7 @@ private extension FormBody {
                     RollingRate(value: info["time"] ?? "").foregroundStyle(secondaryInk)
                 }.font(.system(size: 12))
                 if let fraction = f.progress {
-                    TransferBar(fraction: fraction, tint: tint).frame(height: 5)
+                    ClassicBar(fraction: fraction, tint: tint).frame(height: 5)
                         .background {
                             if let buffered = f.buffered {
                                 GeometryReader { area in
@@ -3219,7 +3219,8 @@ private extension FormBody {
                      Item.percent(f.progress, en: model.data.en)).monospacedDigit()
             }
             if let fraction = f.progress {
-                TransferBar(fraction: fraction, tint: tint).frame(height: 4)
+                TransferBar(fraction: fraction, tint: tint, running: page.page != "history" && TransferBar.isLive(info["transferState"]),
+                            task: info["transferID"])
             }
             Text(info["amount"] ?? "").font(.system(size: 12)).foregroundStyle(secondaryInk)
             if page.page != "history" {
@@ -3392,17 +3393,18 @@ struct ActivityLine: View {
                                               startPoint: .leading, endPoint: .trailing))
                     .frame(width: geo.size.width * 0.38).offset(x: geo.size.width * 0.62 * phase)
             }
-        }.frame(height: 3).accessibilityHidden(true)
+        }.frame(height: 5).accessibilityHidden(true)
     }
 }
 
 struct PackageRows: View {
+    @Environment(\.progressHeight) private var height
     let rows: [[String]]
     let tint, ink: Color
     let fraction: Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    static let row: CGFloat = 21, gap: CGFloat = 7, extra: CGFloat = 8
+    static let row: CGFloat = 21, gap: CGFloat = 7, extra: CGFloat = 15
     static func reservedHeight(_ count: Int) -> CGFloat {
         // One progress slot travels through the list without resizing the window.
         CGFloat(count) * (row + gap) + extra
@@ -3428,19 +3430,25 @@ struct PackageRows: View {
                             Text(rows[i][0]).foregroundStyle(state == "pending" ? ink.opacity(0.68) : ink)
                             Spacer()
                         }.frame(height: Self.row)
-                        ZStack {
-                            let filled = active ? min(1, max(0, fraction ?? 0)) : (state == "ok" ? 1.0 : 0.0)
-                            GeometryReader { box in
-                                Capsule().fill(tint.opacity(0.17))
-                                Capsule().fill(tint).frame(width: box.size.width * filled)
-                            }.animation(reduced ? nil : .easeInOut(duration: 0.22), value: filled)
-                            if active && fraction == nil {
-                                ActivityLine(tint: tint).transition(.opacity)
+                        Group {
+                            if active, height != 5, !reduced, #available(macOS 14.0, *) {
+                                TransferBar(fraction: fraction, tint: tint, task: rows[i][0])
+                            } else {
+                                ZStack {
+                                    let filled = active ? min(1, max(0, fraction ?? 0)) : (state == "ok" ? 1.0 : 0.0)
+                                    GeometryReader { box in
+                                        Capsule().fill(tint.opacity(0.17))
+                                        Capsule().fill(tint).frame(width: box.size.width * filled)
+                                    }.animation(reduced ? nil : .easeInOut(duration: 0.22), value: filled)
+                                    if active && fraction == nil {
+                                        ActivityLine(tint: tint).transition(.opacity)
+                                    }
+                                }
+                                .animation(reduced ? nil : .easeInOut(duration: 0.2), value: active && fraction == nil)
+                                .frame(height: 5)
                             }
                         }
-                        .animation(reduced ? nil : .easeInOut(duration: 0.2), value: active && fraction == nil)
-                        .frame(height: 3)
-                        .frame(height: active ? Self.extra : 0, alignment: .bottom)
+                        .frame(height: active ? CGFloat(reduced ? 5 : height) + 3 : 0, alignment: .bottom)
                         .clipped().opacity(active ? 1 : 0)
                         .accessibilityHidden(true)
                     }

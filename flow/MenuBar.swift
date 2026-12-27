@@ -103,6 +103,13 @@ struct PlaybackLayout: Codable {
 }
 
 struct Preferences: Codable {
+    // Older settings omit this field. A thin track selects the classic renderer.
+    var progressHeight: Int?
+    static let heights = [5, 8, 9, 10, 11, 12]
+    var barHeight: Int {
+        guard let progressHeight, Self.heights.contains(progressHeight) else { return 9 }
+        return progressHeight
+    }
     var playback: PlaybackLayout?
     var viewing: PlaybackLayout {
         get {
@@ -141,7 +148,7 @@ struct Preferences: Codable {
         set {
             if editingViewing { prefs.viewing = newValue }
             else {
-                prefs = Preferences(playback: prefs.playback, indicators: newValue.indicators,
+                prefs = Preferences(progressHeight: prefs.progressHeight, playback: prefs.playback, indicators: newValue.indicators,
                                     sections: newValue.sections, hidden: newValue.hidden)
             }
         }
@@ -720,7 +727,7 @@ struct FileTitle: View {
     }
 }
 
-struct TransferBar: View {
+struct ClassicBar: View {
     let fraction: Double
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -887,6 +894,25 @@ private struct Editor: View {
             rows($model.layout.sections, top: false)
             Text(model.tr("Перетащите строки или используйте стрелки.", "Drag rows or use the arrows."))
                 .foregroundStyle(.secondary).font(.caption)
+            if !model.editingViewing, #available(macOS 14.0, *) {
+                HStack {
+                    Text(model.tr("Индикатор загрузки", "Progress bar"))
+                    Spacer()
+                    Menu {
+                        ForEach(Preferences.heights, id: \.self) { height in
+                            Button {
+                                model.prefs.progressHeight = height
+                                model.persist()
+                            } label: {
+                                if model.prefs.barHeight == height { Label(barTitle(height), systemImage: "checkmark") }
+                                else { Text(barTitle(height)) }
+                            }
+                        }
+                    } label: {
+                        MenuChoiceLabel(title: barTitle(model.prefs.barHeight))
+                    }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden)
+                }.font(.callout)
+            }
             if model.failure { Text(model.tr("Не удалось сохранить", "Could not save")).foregroundStyle(.red) }
             HStack(spacing: 15) {
                 Button(model.tr("Сбросить", "Reset")) {
@@ -904,6 +930,10 @@ private struct Editor: View {
                 }.glass().keyboardShortcut(.defaultAction)
             }.buttonStyle(Press())
         }
+    }
+    private func barTitle(_ height: Int) -> String {
+        let style = height == 5 ? model.tr("Полоска", "Classic") : model.tr("Частицы", "Particles")
+        return style + " · \(height) " + model.tr("пт", "pt")
     }
     func rows(_ order: Binding<[String]>, top: Bool) -> some View {
         let keys = order.wrappedValue
@@ -1117,6 +1147,7 @@ private struct Dashboard: View {
                 WorkspaceView(model: model, hub: hub, tint: tint).transition(pageTransition)
             }
         }
+        .environment(\.progressHeight, model.prefs.barHeight)
         .animation(reduced ? nil : .easeInOut(duration: 0.18), value: hub.route.isEmpty)
         .animation(reduced ? nil : .easeInOut(duration: 0.18), value: model.settings)
         .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
@@ -1214,7 +1245,7 @@ private struct Dashboard: View {
         case "progress":
             VStack(spacing: 7) {
                 if let fraction = model.progress(job) {
-                    TransferBar(fraction: fraction, tint: tint).frame(height: 5)
+                    TransferBar(fraction: fraction, tint: tint, running: TransferBar.isLive(job.state), task: job.id + job.state)
                 }
                 HStack {
                     RollingRate(value: job.amount).foregroundStyle(.secondary)
@@ -1571,6 +1602,52 @@ private struct Dashboard: View {
     }
 }
 
+// IINA exposes plugin preferences, but not its own control bar to JavaScript.
+// Pass only layout numbers into Flow Skip's private @data directory. The
+// player creates that directory; never create or edit IINA's preferences.
+struct FlowSkipLayout: Codable, Equatable {
+    let mode: Int
+    let x, y: Double
+    var delay = 2.5
+
+    static func current(_ value: (String) -> NSNumber?) -> Self {
+        let mode = value("oscPosition")?.intValue ?? 0
+        func fraction(_ name: String, _ fallback: Double) -> Double {
+            guard let n = value(name)?.doubleValue, (0...1).contains(n) else { return fallback }
+            return n
+        }
+        let automatic = value("enableControlBarAutoHide")?.boolValue ?? true
+        let delay = value("controlBarAutoHideTimeout")?.doubleValue ?? 2.5
+        return Self(mode: (0...2).contains(mode) ? mode : 0,
+                    x: fraction("controlBarPositionHorizontal", 0.5),
+                    y: fraction("controlBarPositionVertical", 0.1),
+                    delay: automatic ? min(600, max(0.1, delay)) : 0)
+    }
+
+    static func observe() -> DispatchSourceTimer {
+        let queue = DispatchQueue(label: "flow.skip.layout", qos: .utility)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+            "Library/Application Support/com.colliderli.iina/plugins/.data/com.flow.manager.skip")
+        let target = folder.appendingPathComponent("layout.json")
+        var saved: Self?
+        timer.setEventHandler {
+            guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.colliderli.iina").isEmpty,
+                  FileManager.default.fileExists(atPath: folder.path) else { saved = nil; return }
+            let layout = current { CFPreferencesCopyAppValue($0 as CFString, "com.colliderli.iina" as CFString) as? NSNumber }
+            guard saved != layout, folder.resolvingSymlinksInPath() == folder,
+                  let data = try? JSONEncoder().encode(layout) else { return }
+            do {
+                try data.write(to: target, options: .atomic)
+                saved = layout
+            } catch { return }
+        }
+        timer.schedule(deadline: .now(), repeating: 1, leeway: .milliseconds(200))
+        timer.resume()
+        return timer
+    }
+}
+
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model(file: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("menu.json"))
     private(set) var panel = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 180),
@@ -1693,7 +1770,11 @@ private struct Dashboard: View {
         return true
     }
 
+    private var skipLayout: DispatchSourceTimer?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if !FLOW_SMOKE
+        skipLayout = FlowSkipLayout.observe()
+        #endif
         NSApp.setActivationPolicy(.accessory)
         configurePanel()
         // Hovering the chart never needs a window resize. Coalesce structural changes
