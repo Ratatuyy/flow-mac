@@ -61,6 +61,19 @@ function readLayout(now) {
   } catch (_) { /* Standalone playback retains the last valid position. */ }
 }
 
+// Keep the idle banner inside the picture when fullscreen has black bars.
+let viewport = {}, viewportAt = 0;
+function picture(now) {
+  if (now < viewportAt) return viewport;
+  viewportAt = now + 400;
+  const full = !!core.window?.fullscreen;
+  const osd = mpv.getNative("osd-dimensions");
+  const inset = osd && osd.h>0 ? osd.mb/osd.h : null;
+  const aspect = mpv.getNumber("video-params/aspect");
+  viewport = {full, aspect:Number.isFinite(aspect) && aspect>0 ? aspect : 0, inset:Number.isFinite(inset)?Math.max(0,Math.min(.48,inset)):null};
+  return viewport;
+}
+
 let file, marks = [], allowed = new Set(), ready = false, mounted = false;
 let notice = null, last = null, undoUntil = 0, prevTime = null, seeking = false;
 let timer, generation = 0, seenPrefs = 0, inFlight = null;
@@ -82,7 +95,8 @@ function paint(value) {
   const fillStyle = pref.get("fillStyle");
   const payload = {
     name: names[m.c][lang()], duration, paused: !!value.paused,
-    lead: num("lead",15), classic: fillStyle==="bar", dissolve: fillStyle==="grains",
+    lead: num("lead",15), classic: fillStyle==="bar", dissolve: ["grains","sweep","air"].includes(fillStyle),
+    ...picture(Date.now()), fillStyle, after: num("after",30),
     undoLabel: m.c === "sponsor" ? tr("Вернуться к рекламе","Replay ad") : tr("Вернуть фрагмент","Replay"),
     result: m.c === "sponsor" ? tr("Реклама пропущена","Ad skipped") : tr("Пропущено ","Skipped ")+duration,
     title: done ? tr("Пропущено ","Skipped ")+duration : warning,
@@ -194,7 +208,7 @@ function reset() {
   marks = [];
   dismissed = null;
   allowed.clear();
-  seenPrefs = undoUntil = 0;
+  viewportAt = seenPrefs = undoUntil = 0;
   seeking = false;
   paint(null);
 }

@@ -7,11 +7,15 @@ const FlowGrains=(()=>{
   const clamp=x=>Math.min(1,Math.max(0,x));
   const reach=2.4, spread=8, touch=8, thin=.8, trail=16, escape=.12;
   const maxCount=6500;
-  const passed=1, far=2, fading=4, stroke=8;
+  const passed=1, far=2, fading=4;
   // The glyphs are stationary while the fill advances. Rasterize once per
   // layout and cache distance + normal in a narrow band around each stroke.
   class LetterField {
     static measure(line,w,h) {
+      const mask=this.raster(line,w,h);
+      return mask?new LetterField(mask):null;
+    }
+    static raster(line,w,h) {
       const tile=document.createElement("canvas");
       tile.width=Math.round(w*2);tile.height=Math.round(h*2);
       const ctx=tile.getContext("2d");
@@ -28,19 +32,28 @@ const FlowGrains=(()=>{
         ctx.setTransform(sx*rect.width/width,0,0,2,sx*(rect.left-box.left),sy*(base-box.top));
         ctx.fillText(label.textContent,0,0);
       }
-      return new LetterField(ctx.getImageData(0,0,tile.width,tile.height));
+      const close=line.querySelector(".dismiss svg");
+      if(close){
+        const rect=close.getBoundingClientRect();
+        ctx.setTransform(sx*rect.width/12,0,0,sy*rect.height/12,
+                         sx*(rect.left-box.left),sy*(rect.top-box.top));
+        ctx.beginPath();
+        ctx.lineCap="round";ctx.lineWidth=1.6;
+        ctx.moveTo(2,2);ctx.lineTo(10,10);ctx.moveTo(10,2);ctx.lineTo(2,10);
+        ctx.stroke();
+      }
+      return ctx.getImageData(0,0,tile.width,tile.height);
     }
     constructor({data,width,height}) {
       this.width=width;this.height=height;
+      this.mask={data,width,height};
       const n=width*height, radius=4;
       this.nx=new Float32Array(n);this.ny=new Float32Array(n);
       this.distance=new Float32Array(n).fill(3);
-      this.dust=[];
       // At two samples per point even small counters and spaces remain open.
       for(let y=0;y<height;y++)for(let x=0;x<width;x++){
         const i=y*width+x;
         if(data[4*i+3]<80)continue;
-        if(!((x+y)%2))this.dust.push((x+.5)/2,(y+.5)/2);
         for(let dy=-radius;dy<=radius;dy++)for(let dx=-radius;dx<=radius;dx++){
           if(x+dx<0 || x+dx>=width || y+dy<0 || y+dy>=height)continue;
           const j=i+dy*width+dx;
@@ -76,13 +89,6 @@ const FlowGrains=(()=>{
         if(a<-.7)vy+=(y<f.h*.5?1:-1)*impact*.58;
       }
       f.x[i]=x;f.y[i]=y;f.vx[i]=vx;f.vy[i]=vy;
-    }
-    release(f) {
-      for(let i=0;i<this.dust.length && f.count<maxCount;i+=2){
-        f.make(this.dust[i],0,f.w,1,stroke);
-        f.y[f.count-1]=this.dust[i+1];
-        f.age[f.count-1]=1;
-      }
     }
   }
   class Field {
@@ -182,7 +188,7 @@ const FlowGrains=(()=>{
         const target=pull*(past?1:pace[i]*(1-.06*across*across))/(1-thin*place);
         vx[i]+=(target-vx[i])*blend+ax*dt;vy[i]+=-vy[i]*blend+ay*dt;
         // Let the current return to the middle in spaces between words.
-        if(letters){
+        if(letters && x[i]>=(letters.cleared||0)){
           if(x[i]>h && Math.abs(across)>.35)vy[i]-=across*pull*.9*dt;
           letters.slide(this,i,dt);
         }
@@ -247,14 +253,14 @@ const FlowGrains=(()=>{
       this.tick=now=>this.animate(now);
       this.frame=0;this.cursor=null;
     }
-    begin(width,height,pale,line=null) {
+    begin(width,height,pale,line=null,sweep=false) {
       this.stop();
       if(!this.ctx || !width || !height)return false;
       const dpr=this.dpr=Math.min(2,window.devicePixelRatio||1);
       this.canvas.width=Math.round(width*dpr);this.canvas.height=Math.round(height*dpr);
       this.image=this.ctx.createImageData(this.canvas.width,this.canvas.height);
       this.field=new Field(width,height);
-      this.line=line;
+      this.line=line;this.sweep=sweep;
       this.letters=line?LetterField.measure(line,width,height):null;
       this.pale=pale;this.paused=false;this.last=0;this.scatter=0;
       this.fraction=null;
@@ -265,10 +271,13 @@ const FlowGrains=(()=>{
       if(!this.field || this.scatter)return;
       const next=Number.isFinite(progress)?clamp(progress):0;
       if(this.fraction!==null && Math.abs(this.fraction-next)>.2){
-        this.begin(this.field.w,this.field.h,this.pale,this.line);
+        const callback=this.onLevel;
+        this.begin(this.field.w,this.field.h,this.pale,this.line,this.sweep);
+        this.onLevel=callback;
       }
       if(paused && this.fraction===next && !this.scatter && this.last){
         this.paused=true;
+        this.onLevel?.(performance.now(),this.level,true);
         if(this.frame)cancelAnimationFrame(this.frame);
         this.frame=0;
         return;
@@ -278,24 +287,13 @@ const FlowGrains=(()=>{
       this.fraction=next;
       if(!this.frame)this.frame=requestAnimationFrame(this.tick);
     }
-    dissolve(text=true) {
+    dissolve() {
       if(!this.field || this.scatter)return;
-      if(text && this.line && this.letters){
-        this.letters.release(this.field);
-        this.line.classList.add("eroding");
-        this.erode(0);
-      }
       this.scatter=performance.now();this.paused=false;
       if(!this.frame)this.frame=requestAnimationFrame(this.tick);
     }
-    // The DOM and the new grains use one clock and exactly the same
-    // left-to-right front. No snapshots of the underlying video are taken.
-    erode(ms) {
-      this.line.style.setProperty("--start",((ms-100)/2.45).toFixed(1)+"%");
-      this.line.style.setProperty("--end",(ms/2.45).toFixed(1)+"%");
-    }
     stop(){
-      this.line?.classList.remove("eroding");
+      this.onLevel=null;
       if(this.frame)cancelAnimationFrame(this.frame);
       this.frame=0;this.field=this.image=this.line=this.letters=null;this.cursor=null;
       if(this.ctx)this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);
@@ -309,7 +307,6 @@ const FlowGrains=(()=>{
       this.last=now;
       const spread=this.scatter?clamp((now-this.scatter)/790):0;
       if(spread>=1){this.stop();return;}
-      if(this.scatter && this.line && this.line.classList.contains("eroding") && now-this.scatter<400)this.erode(now-this.scatter);
       if(!this.scatter){
         const goal=Math.max(1,Math.min(1,this.fraction+(this.paused?0:.16/this.lead))*f.w);
         if(this.paused || this.level===0 || goal<this.level-4 || goal>this.level+40) {
@@ -321,8 +318,10 @@ const FlowGrains=(()=>{
         this.velocity+=((goal-this.level)*90-this.velocity*19)*dt;
         this.level+=this.velocity*dt;
         this.flow+=(Math.min(1.3,Math.pow(this.fraction,1.15)+Math.min(.4,Math.abs(this.velocity)/300))-this.flow)*Math.min(1,dt*1.5);
+        if(this.sweep && this.letters)this.letters.cleared=Math.max(0,this.level-2);
         f.step(dt,this.level,this.flow,this.energy,this.cursor,this.letters);
-        this.line?.style.setProperty("--front",this.level.toFixed(1)+"px");
+        if(this.onLevel)this.onLevel(now,this.level,this.paused);
+        else this.line?.style.setProperty("--front",this.level.toFixed(1)+"px");
       }
       this.draw(spread);
       if(!this.paused)this.frame=requestAnimationFrame(this.tick);
@@ -338,20 +337,11 @@ const FlowGrains=(()=>{
         let alpha=tone[i]*clamp(age[i]*4)*clamp(left),cx=x[i],cy=y[i];
         if(scatter) {
           // The same particles coast apart. No random positions between frames.
-          if(flags[i]&stroke){
-            const ms=scatter*790-245*cx/w;
-            if(ms<=0)continue;
-            const t=clamp((ms-48)/400),e=t*t*(3-2*t);
-            alpha=1.55*tone[i]*clamp(ms/100)*(1-e);
-            cx+=(15+34*(tone[i]-.5))*e;
-            cy+=((cy-h/2)*1.5+(r[i]-.44)*165)*e;
-          } else {
-            const t=clamp((scatter-.12*cx/w)*1.14),e=t*t*(3-2*t);
-            cx+=(tone[i]-.43)*49*e+drift*3;
-            cy+=((cy-h/2)*1.4+(r[i]-.44)*126)*e;
-            cy+=(h*.5-cy)*drift*(.15+.48*(tone[i]-.55));
-            alpha*=1-e;
-          }
+          const t=clamp((scatter-.12*cx/w)*1.14),e=t*t*(3-2*t);
+          cx+=(tone[i]-.43)*49*e+drift*3;
+          cy+=((cy-h/2)*1.4+(r[i]-.44)*126)*e;
+          cy+=(h*.5-cy)*drift*(.15+.48*(tone[i]-.55));
+          alpha*=1-e;
         }
         if(alpha<=0)continue;
         cx*=scale;cy*=scale;

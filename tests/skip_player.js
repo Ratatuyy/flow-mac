@@ -13,10 +13,10 @@ const iina = {
   overlay: {loadFile(){}, setClickable(v){clickable=v;}, show(){}, postMessage(k,v){ if (k === "paint") banner=v; },
     onMessage(k,fn){ messages[k]=fn; }},
   event:{on(k,fn){ events[k]=fn; }},
-  mpv:{getNative(){return tags;},getFlag(){return paused;},
+  mpv:{getNative(k){return k==="osd-dimensions"?{h:1000,mb:65}:tags;},getFlag(){return paused;},
     getNumber(k){return {"time-pos":time,speed,duration:100}[k];},
     command(k,[s,mode]){assert.equal(k,"seek");assert.equal(mode,"absolute+exact");jumps.push(Number(s));}},
-  core:{seekTo(n){jumps.push(n);}, osd(){}},
+  core:{window:{fullscreen:true},seekTo(n){jumps.push(n);}, osd(){}},
   menu:{item(label,fn,opts){return {label,fn,opts};},addItem(it){controls.push(it);}},
   preferences:{get:k=>prefs[k], set(k,v){prefs[k]=v;}, sync(){}},
   http:{get(url){assert.ok(url.startsWith("https://sponsor.ajay.app/api/skipSegments/abcd?"));
@@ -55,6 +55,9 @@ assert.ok(Math.abs(banner.fill-.75)<.001);
 assert.equal(banner.classic,false);
 assert.equal(banner.dissolve,true);
 assert.equal(banner.lead,4);
+assert.equal(banner.inset,.065);
+assert.equal(banner.full,true);
+assert.equal(banner.fillStyle,"grains");
 paused=true;
 frame(5);
 assert.equal(banner.paused,true);
@@ -151,6 +154,16 @@ setImmediate(()=>{
   events["mpv.end-file"]();
   assert.equal(timers.size,0);
   speed=1;
+  for(const mode of ["sweep","air"]){
+    prefs.fillStyle=mode;
+    load();frame(3);
+    assert.equal(banner.dissolve,true);
+    assert.equal(banner.fillStyle,mode);
+    click();
+    frame(4);frame(5);
+    assert.equal(banner.manual,true);
+    click("close");
+  }
   prefs.fillStyle="silver";
   load();
   frame(3);

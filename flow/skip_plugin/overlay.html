@@ -9,28 +9,30 @@ body { margin:0; background:transparent; pointer-events:none; -webkit-user-selec
   letter-spacing:-.01em; color:white; text-shadow:0 1px 2px #0004 }
 #pill {
   width:min(14.4em,96vw); height:2.56em; border-radius:999px;
-  position:fixed; top:70%; left:50%; isolation:isolate; overflow:hidden;
-  background:rgb(87 97 110 / var(--density,.28));
-  -webkit-backdrop-filter:blur(6px) saturate(86%);
-  backdrop-filter:blur(6px) saturate(86%);
+  position:fixed; top:70%; left:50%; isolation:isolate;
   opacity:0; transform:translate(-50%,var(--offset,6px)) scale(.956);
-  transition:opacity 265ms ease, transform 295ms cubic-bezier(.5,0,.65,.5), width 220ms var(--ease)
+  transition:opacity 255ms ease, transform 295ms cubic-bezier(.5,0,.65,.5)
 }
 #pill.show {
   opacity:1; transform:translate(-50%,0) scale(1);
-  transition:opacity 205ms ease,transform 345ms var(--ease),width 245ms var(--ease),top .28s var(--ease),left .28s var(--ease)
+  transition:opacity 205ms ease,transform 345ms var(--ease),top .28s var(--ease),left .28s var(--ease)
 }
-#pill[data-kind="watch"] { width:min(10.3em,96vw) }
+#pill.show[data-kind="watch"] { width:min(10.3em,96vw); transition-property:opacity,transform,top,left,width;transition-duration:205ms,345ms,.28s,.28s,220ms }
 #pill.wide { width:min(18.7em,96vw) }
 #pill:not([data-material="pearl"]) {
-  -webkit-backdrop-filter:blur(6px) saturate(86%) brightness(.82);
-  backdrop-filter:blur(6px) saturate(86%) brightness(.82);
   text-shadow:0 .5px 1.25px #021224a8,0 0 4px #07132170;
 }
-#pill[data-material="flow"] {background:rgb(40 43 49 / var(--density))}
+#glass,.liquid {position:absolute; inset:0; border-radius:inherit; overflow:hidden; pointer-events:none}
+#glass {
+  background:rgb(87 97 110 / var(--density,.28));opacity:var(--glass,1);
+  -webkit-backdrop-filter:blur(6px) saturate(86%) brightness(.82);
+  backdrop-filter:blur(6px) saturate(86%) brightness(.82)
+}
+#pill[data-material="flow"] #glass {background:rgb(40 43 49 / var(--density))}
 #pill[data-accent="graphite"] {color:#eee}
 #pill[data-accent="slate"] {color:#def}
-#pill[data-material="pearl"] {background:rgb(242 245 250 / min(1,var(--density) + .25));
+#pill[data-material="pearl"] #glass {background:rgb(242 245 250 / min(1,var(--density) + .25));backdrop-filter:blur(6px) saturate(86%)}
+#pill[data-material="pearl"] {
   color:#1a2431; text-shadow:0 1px 2px #fffa}
 #pill[data-material="pearl"][data-accent="graphite"] {color:#262626}
 #pill[data-material="pearl"][data-accent="slate"] {color:#182536}
@@ -65,16 +67,20 @@ button:active { opacity:.55; transform:scale(.96) }
 #pill.grains #ad.on {
   -webkit-mask-image:linear-gradient(to right,#fffd calc(var(--front,0px) - 6px), #fffb calc(var(--front,0px) + 6px));
 }
-#pill.grains #ad.out { transform:translateY(-2px);transition:opacity 135ms ease-out,transform 165ms ease-out }
-#pill.grains #ad.eroding.out {
-  transition:none;opacity:1;transform:none;
-  -webkit-mask-image:linear-gradient(to right,transparent var(--start),#fffd var(--end));
+#letters {position:absolute;pointer-events:none;filter:drop-shadow(0 .5px 1px #061223af) drop-shadow(0 0 3px #06122344)}
+#pill[data-material="pearl"] #letters {filter:drop-shadow(0 .5px 1.2px #fff6)}
+/* Keep the actual buttons as stable click and accessibility targets. Only the
+   canvas paints the letters, from the very first grain to the last one. */
+#pill.typeset #ad,#pill.typeset #done {transition:none;transform:none;opacity:0}
+#pill.ended {opacity:0;visibility:hidden;transition:none}
+#pill.typeset[data-kind="done"] #letters {
+  filter:drop-shadow(0 .75px 1px #031523bb) drop-shadow(0 0 3px #03152377);
 }
-#pill.grains.scattering #done.on {
-  transition:opacity 270ms 365ms ease,transform 350ms 330ms var(--ease)
-}
-#pill.grains #done:not(.on) { transform:translateY(5px) }
-#pill.grains #done.on { transition:opacity 240ms 145ms ease,transform 365ms 125ms var(--ease) }
+#pill.typeset[data-kind="done"][data-material="pearl"]:not(.air) #letters {filter:drop-shadow(0 1px 1.2px #fffc)}
+#pill.grains #ad.out {transform:none;transition:opacity 165ms ease-out}
+#pill.grains #done:not(.on) {transform:none}
+#pill.grains #done.on {transition:opacity 240ms 145ms ease;transform:none}
+#done .wide {font-weight:470}
 #ad .time { opacity:.92; font-variant-numeric:tabular-nums }
 #ad button {margin-left:auto; padding:0 8px; margin-right:-8px}
 .dismiss {flex:0 0 2.7em; opacity:.82}
@@ -84,14 +90,18 @@ button:active { opacity:.55; transform:scale(.96) }
 #done span {pointer-events:none;grid-area:1/1;transition:opacity .15s ease}
 #done .wide:hover span:first-child,#done .wide:not(:hover) span:last-child {opacity:0}
 @media (prefers-reduced-motion:reduce) { * {transition:none !important} }
-@media (prefers-reduced-transparency:reduce) {#pill {background:#555960!important;color:white!important}}
+@media (prefers-reduced-transparency:reduce) {#pill #glass {background:#555960!important} #pill {color:white!important}}
 </style>
 <div id="pill" role="status">
-  <div id="ink"></div>
-  <canvas id="grains" aria-hidden="true"></canvas>
+  <div id="glass"></div>
+  <div class="liquid">
+    <div id="ink"></div>
+    <canvas id="grains" aria-hidden="true"></canvas>
+  </div>
+  <canvas id="letters" aria-hidden="true"></canvas>
   <div class="line" id="ad"><span id="category" class="label"></span><span class="label time"></span><button data-clickable data-op="primary"><span class="label"></span></button></div>
   <div class="line" id="done">
-    <button class="wide" data-clickable data-op="primary" aria-label="Вернуться к рекламе"><span>Реклама пропущена</span><span>Вернуться к рекламе</span></button>
+    <button class="wide" data-clickable data-op="primary" aria-label="Вернуться к рекламе"><span class="label">Реклама пропущена<i></i></span><span>Вернуться к рекламе</span></button>
     <button class="dismiss" data-clickable data-op="close" aria-label="Закрыть"><svg viewBox="0 0 12 12"><path d="M2 2l8 8 M10 2l-8 8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/></svg></button>
   </div>
   <div class="line" id="watch">
@@ -100,10 +110,12 @@ button:active { opacity:.55; transform:scale(.96) }
   </div>
 </div>
 <script src="grains.js"></script>
+<script src="lettering.js"></script>
 <script>
 const pill=document.querySelector('#pill'), ink=document.querySelector('#ink');
 const lines=[...document.querySelectorAll('.line')],buttons=[...document.querySelectorAll('button')];
 const grains=typeof FlowGrains==="undefined"?null:new FlowGrains.Banner(document.querySelector('#grains'));
+const lettering=new FlowType.Lettering(document.querySelector('#letters'),pill);
 const reduced=matchMedia('(prefers-reduced-motion:reduce)');
 let current, geometry="", frame=0, value=0, goal=0, last=0;
 for(const b of buttons) b.onclick=()=>{
@@ -137,12 +149,33 @@ addEventListener('mousemove',e=>{
   const box=pill.getBoundingClientRect(),x=e.clientX-box.left,y=e.clientY-box.top;
   grains.cursor=x>=-8 && y>=-8 && x<=box.width+8 && y<=box.height+8?{x,y}:null;
 },{passive:true,capture:true});
-addEventListener('resize',()=>{if(current){place();render(current,true);}});
-document.addEventListener('visibilitychange',()=>{
-  if(document.hidden)grains?.stop();
-  else if(current)render(current,true);
+function redraw(){
+  if(current){place();render(current,true,true);}
+}
+addEventListener('resize',redraw);
+const watch=document.querySelector('#ad button');
+pill.addEventListener("transitionend",event=>{
+  if(event.target===pill && event.propertyName==="opacity" && !current && !pill.classList.contains("show")){
+    pill.classList.add("ended");
+    lettering.stop();
+  }
 });
-reduced.addEventListener('change',()=>{if(current)render(current,true);});
+function watchHover(on){
+  if(lettering.phase==="warning" && lettering.style==="sweep"){
+    lettering.hover=on;
+    lettering.warning(performance.now(),lettering.level,current?.paused);
+  }
+}
+watch.addEventListener('mouseenter',()=>watchHover(true));
+watch.addEventListener('mouseleave',()=>watchHover(false));
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+    grains?.stop();lettering.stop();
+    if(!current){pill.classList.add("ended");pill.classList.remove("show");}
+  }
+  else redraw();
+});
+reduced.addEventListener('change',redraw);
 document.documentElement.addEventListener('mouseleave',()=>{if(grains)grains.cursor=null;activeUntil=0;settle()});
 pill.addEventListener('mouseleave',()=>settle());
 function place() {
@@ -160,7 +193,12 @@ function place() {
   }
   if (!visible && current.position==="auto") {
     x=w/2;
-    y=h-height-Math.min(52,Math.max(20,Math.round(h*.052)));
+    // OSD margins scale with the drawable. Before mpv has reported them,
+    // derive the picture edge from the displayed aspect ratio.
+    const bottom=current.inset==null ?
+      (current.aspect>0?Math.max(0,(h-w/current.aspect)/2):0) : current.inset*h;
+    const gap=Math.min(38,Math.max(17,Math.round((h-2*bottom)*.036)));
+    y=Math.round(h-bottom-height-gap);
     below=false;
   }
   pill.style.setProperty('--offset', below?'-6px':'6px');
@@ -177,19 +215,37 @@ function move(now) {
   last=now;
   if(value!==goal) frame=requestAnimationFrame(move);
 }
-function render(p,reset) {
-  if(document.hidden)return;
+function inkColor(){
+  return getComputedStyle(pill).color.match(/[0-9]+/g).slice(0,3).map(Number);
+}
+function render(p,reset,settled=false) {
+  if(document.hidden || !reset && (p.done || p.manual))return;
+  const pale=p.material==="pearl";
+  const animated=grains && !p.classic && !reduced.matches;
+  const text=animated && p.dissolve && lettering.ctx;
   if(p.done || p.manual){
     cancelAnimationFrame(frame);frame=0;
-    if(p.done && !reduced.matches)grains?.dissolve(p.dissolve);else grains?.stop();
+    if(p.done && text){
+      const mask=FlowGrains.LetterField.raster(document.querySelector("#done"),pill.offsetWidth,pill.offsetHeight);
+      if(mask){
+        lettering.gather(mask,grains.field,p.fillStyle,p.after,inkColor(),settled);
+        grains.stop();
+        return;
+      }
+    }
+    lettering.stop();
+    if(p.done && animated)grains.dissolve();else grains?.stop();
     return;
   }
   if(reset){
     cancelAnimationFrame(frame);frame=0;value=p.fill;
-    grains?.stop();
-    const use=grains && !p.classic && !reduced.matches &&
-      grains.begin(pill.offsetWidth,pill.offsetHeight,p.material==="pearl",document.querySelector("#ad"));
+    grains?.stop();lettering.stop();
+    const use=animated && grains.begin(pill.offsetWidth,pill.offsetHeight,pale,document.querySelector("#ad"),p.fillStyle==="sweep");
     pill.classList.toggle("grains",!!use);
+    if(use && text && grains.letters){
+      lettering.warn(grains.letters.mask,p.fillStyle,inkColor(),settled || p.paused || p.fill>.15 || p.lead<2);
+      grains.onLevel=(now,level,paused)=>lettering.warning(now,level,paused);
+    }
   }
   if(grains?.field)grains.update(p.fill,p.paused,p.lead);
   else {
@@ -209,10 +265,12 @@ function content(p){
   document.querySelector('#watch .wide').textContent=p.skip;
   const undo=document.querySelector('#done .wide');
   undo.setAttribute('aria-label',p.undoLabel);
-  undo.children[0].textContent=p.result;
+  undo.children[0].replaceChildren(document.createTextNode(p.result),document.createElement('i'));
+  undo.title=p.undoLabel;
   undo.children[1].textContent=p.undoLabel;
   for(const x of document.querySelectorAll('.dismiss'))x.setAttribute('aria-label',p.close);
-  pill.style.setProperty('--size',({small:"11.5px",large:"15.5px"})[p.size] || "12.5px");
+  const sizes=p.full?{small:13,regular:15,large:17.5}:{small:11.5,regular:12.5,large:15.5};
+  document.documentElement.style.setProperty('--size',(sizes[p.size]||sizes.regular)+'px');
   pill.style.setProperty('--density',Math.min(1,Math.max(10,p.opacity)/100+.08));
   pill.dataset.material=p.material;
   pill.dataset.accent=p.accent;
@@ -220,25 +278,32 @@ function content(p){
 }
 iina.onMessage('paint',p=>{
   if(p.hide){
-    pill.classList.remove('show');
     for(const b of buttons)b.disabled=true;
-    if(grains?.field && !reduced.matches && !document.hidden)grains.dissolve(false);else grains?.stop();
+    const ended=()=>{pill.classList.add("ended");pill.classList.remove("show");};
+    if(reduced.matches || document.hidden || !current?.done || !lettering.leave(ended)){
+      pill.classList.remove("show");
+      if(document.hidden || reduced.matches){ended();lettering.stop();}
+      else lettering.freeze();
+    }
+    grains?.stop();
     cancelAnimationFrame(frame);frame=0;
     current=null;
     return;
   }
+  if(!current)pill.classList.remove("ended");
   const kind=p.manual?'watch':p.done?'done':'ad';
   const fresh=!current || current.id!==p.id;
   const state=fresh || pill.dataset.kind!==kind;
-  const key=[p.size,p.wide,p.name,p.action,p.material,p.opacity,p.accent,p.classic,p.dissolve].join('/');
+  const key=[p.size,p.wide,p.name,p.action,p.material,p.opacity,p.accent,p.fillStyle,p.full].join('/');
   const reset=state || key!==geometry;
-  const layout=reset || current.position!==p.position ||
+  const layout=reset || current.position!==p.position || current.inset!==p.inset || current.aspect!==p.aspect ||
     ['mode','x','y','delay'].some(k=>p.layout[k]!==current.layout[k]);
   current=p;
   if(reset){
     geometry=key;
-    pill.classList.toggle("scattering",kind==="done" && p.dissolve && !fresh && !!grains?.field && !reduced.matches);
+    if(fresh){grains?.stop();lettering.stop();}
     pill.dataset.kind=kind;
+    pill.classList.toggle("air",p.fillStyle==="air");
     content(p);
     for(const line of lines) {
       line.classList.toggle('out',!fresh && line.classList.contains('on') && line.id!==kind);
@@ -255,7 +320,7 @@ iina.onMessage('paint',p=>{
     }
     place();
   }
-  render(p,reset);
+  render(p,reset,!state && reset);
   pill.classList.add('show');
 });
 let tries=0;

@@ -12,7 +12,7 @@ from .config import HOME
 from .i18n import translate as _t
 
 ROOT = Path(__file__).with_name("skip_plugin")
-FILES = ("Info.json", "main.js", "overlay.html", "pref.html", "grains.js", "Dictator.LICENSE")
+FILES = ("Info.json", "main.js", "overlay.html", "pref.html", "grains.js", "lettering.js", "Dictator.LICENSE")
 
 
 def package(target, language="ru"):

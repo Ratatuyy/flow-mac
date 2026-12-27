@@ -80,7 +80,8 @@ def test_package_and_optional_offer(tmp_path, monkeypatch):
         assert "file-system" not in data["permissions"]
         assert data["preferenceDefaults"]["fillStyle"] == "grains"
         assert b"Telegram Messenger LLP" in archive.read("Dictator.LICENSE")
-        assert b"grains.js" in archive.read("overlay.html") and archive.read("grains.js")
+        for script in ("grains.js", "lettering.js"):
+            assert script.encode() in archive.read("overlay.html") and archive.read(script)
     monkeypatch.setattr(install, "installed", lambda _: data["version"])
     install.offer(manual=True)
     assert len(calls) == 1
