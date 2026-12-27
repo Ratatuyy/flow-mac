@@ -130,6 +130,24 @@ for(const assembly of ["stream","all"]){
   assert.deepEqual(paths.filter(d=>d.to && !d.merge).map(d=>d.to),dots);
   assert.equal(paths.filter(d=>d.merge).length,total-dots.length-free.length);
 }
+// Half of the real stream supplies the caption. Surviving ink and extra
+// samples used for antialiasing are not new grains. Break up the left rim.
+const mix=new Field(128,32,()=>.5);
+for(const [x,y] of [[3,16],[57,16],[58,16],[59,16],[60,16],[62,16],[59,3],[59,29],[90,16],[121,16]]){
+  mix.make(x,20,128,1);
+  mix.y[mix.count-1]=y;
+}
+const stroke=Array.from({length:24},(_,i)=>({x:i?56+i/4:16,y:16,a:1}));
+const hybrid=routes(mix,dots.slice(0,2),stroke,128,32,"blend");
+assert.equal(hybrid.total,12);
+const live=hybrid.paths.filter(d=>d.r && d.a);
+assert.equal(live.length,10);
+const chosen=live.filter(d=>d.to);
+assert.equal(chosen.length,5);
+assert.ok(chosen.some(d=>d.x===3));
+assert.ok(chosen.every(d=>d.y===16 && d.x<65));
+assert.deepEqual(Array.from(hybrid.paths.filter(d=>d.to && !d.merge),d=>d.to),stroke);
+assert.deepEqual(hybrid,routes(mix,dots.slice(0,2),stroke,128,32,"blend"));
 const sparse=routes(null,dots.slice(0,3),dots,32,16);
 assert.equal(sparse.total,3);
 assert.equal(sparse.paths.filter(d=>d.a).length,3);
@@ -201,9 +219,38 @@ assert.ok(wash.broken[0]>=1.5);
 assert.equal(chips.count,6);
 assert.ok(chips.vx.subarray(0,chips.count).every(v=>v>0));
 assert.equal(wash.broken[1],0);
+// Even repeated, fast collisions of the fragments released by the first
+// letter cannot release its neighbour. Neither can scouts ahead of the wave.
+for(let i=0;i<60;i++){
+  wash.strike(1,18,80,.5,chips.flags[0]);
+  wash.strike(1,18,80,.5,0);
+  push();
+}
+assert.equal(wash.load[1],0);
+assert.equal(wash.momentum[1],0);
+// A chain of touching grains leading from the first face does carry
+// pressure. Remove one link and a fresh downstream grain stays isolated.
+function front(gap){
+  const f=new Field(32,16,()=>.5);
+  for(let x=9;x<=17;x++){
+    if(gap && x===13)continue;
+    f.make(x,20,29,1);
+  }
+  for(let frame=0;frame<f.count;frame++)f.pressures(29,wash);
+  return f.flags[f.count-1];
+}
+const isolated=front(true),connected=front(false);
+assert.notEqual(connected,isolated);
+wash.strike(1,18,80,.5,isolated);
+push();
+assert.equal(wash.load[1],0);
+wash.strike(1,18,80,.5,connected);
+push();
+assert.ok(wash.load[1]>0);
+const stored=wash.load[1];
 wash.protect=15;
 for(let i=0;i<45;i++){wash.strike(1,18,60,.5);push();}
-assert.equal(wash.load[1],0);
+assert.equal(wash.load[1],stored);
 assert.equal(chips.count,6);
 wash.step(2,1/60,chips,30,5);
 assert.ok(wash.load.every(v=>v===0) && wash.broken.every(v=>v===0));
@@ -350,9 +397,9 @@ tail.stop();
 // Different trajectories settle on exactly the same caption. No jump
 // when the per-frame motion stops or when the user resizes the window.
 let held;
-for(const assembly of ["stream","all"]){
+for(const assembly of ["stream","all","blend"]){
   caption.gather(single,pack,"erosion",5,ink,false,assembly);
-  assert.equal(caption.cloud.some(d=>!d.to),assembly==="stream");
+  assert.equal(caption.cloud.some(d=>!d.to),assembly!=="all");
   caption.collect(.999);
   const landed=snapshot();
   while(tick)next();

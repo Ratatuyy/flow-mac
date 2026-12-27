@@ -7,7 +7,7 @@ const FlowGrains=(()=>{
   const clamp=x=>Math.min(1,Math.max(0,x));
   const reach=2.4, spread=8, touch=8, thin=.8, trail=16, escape=.12;
   const maxCount=6500;
-  const passed=1, far=2, fading=4;
+  const passed=1, far=2, fading=4, chip=8, crest=16, contact=32;
   // The pressure grid follows the glyphs at 3 pt resolution. Time alone
   // cannot break a stroke: only normal impulses from real contacts add load.
   class Pressure {
@@ -64,6 +64,10 @@ const FlowGrains=(()=>{
       this.level=0;
       this.glyphs=mask.glyphs?.length?mask.glyphs:[{left:0,right:this.width}];
       const n=this.glyphs.length;
+      // Bearings and spaces vary with the font and language. Use the
+      // first ink of each glyph, not its typographic advance.
+      this.faces=Float32Array.from(this.glyphs,g=>g.right);
+      this.head=0;
       this.load=new Float32Array(n);
       this.pace=new Float32Array(n).fill(1);
       this.momentum=new Float32Array(n);
@@ -77,8 +81,10 @@ const FlowGrains=(()=>{
         this.columns[x]=i;
         if(x%2)continue;
         for(let y=0;y<height;y+=2){
-          if(data[4*(y*width+x)+3]>80)
+          if(data[4*(y*width+x)+3]>80){
+            if(Math.abs(y-height*.5)<height*.17)this.faces[i]=Math.min(this.faces[i],x/2);
             this.chips.push({x:x/2,y:y/2,i,at:.25+this.delay(i,x/2)});
+          }
         }
       }
     }
@@ -87,7 +93,10 @@ const FlowGrains=(()=>{
       const {left,right}=this.glyphs[i];
       return .36*clamp((x-left)/Math.max(1,right-left));
     }
-    strike(i,x,speed,r) {
+    strike(i,x,speed,r,flags=crest) {
+      // Only the oncoming body of the wave can wash away the caption.
+      // The separate action already meets the leading flow after the gap.
+      if(!this.glyphs[i].action && (!(flags&crest) || (flags&chip) || i!==this.head))return;
       if(x>=this.protect || speed<=0 || this.load[i]>=1)return;
       // Surface mass scales with area. Only the normal component of
       // an incoming collision compresses the stroke.
@@ -99,7 +108,7 @@ const FlowGrains=(()=>{
     step(level,dt,field,pull,lead=5) {
       const {hits,load,broken}=this;
       if(level<this.level-2){
-        hits.fill(0);load.fill(0);broken.fill(0);
+        hits.fill(0);load.fill(0);broken.fill(0);this.head=0;
         this.work.fill(0);this.momentum.fill(0);this.pace.fill(1);
       }
       this.level=level;
@@ -115,8 +124,13 @@ const FlowGrains=(()=>{
           // A faster flow breaks and entrains the glyph sooner. This is
           // independent of the word, its screen position and language.
           const impact=this.work[i]/this.momentum[i]*lead/5;
-          const exposure=i>0?clamp(2*broken[i-1]):0;
-          const rate=.39+.0011*impact*impact+.12*exposure*impact;
+          // The first letter holds the flow until it is compressed.
+          // Once released, that same moving front meets less resistance.
+          let rate=i===0 ? .57+.00145*impact*impact : 10+.19*impact;
+          if(this.glyphs[i].action){
+            const exposure=i>0?clamp(2*broken[i-1]):0;
+            rate=.39+.0011*impact*impact+.12*exposure*impact;
+          }
           // A long translated label can have several exposed faces.
           const sheltered=i>0 && broken[i-1]<.33 && front<.64+.235*this.glyphs[i].left/this.width;
           load[i]=Math.min(sheltered ? .86 : 1,load[i]+Math.min(.4,pressure*step*rate));
@@ -124,12 +138,15 @@ const FlowGrains=(()=>{
         }
         if(load[i]>=1)broken[i]=Math.min(1.6,broken[i]+elapsed*this.pace[i]);
       }
+      while(this.head<broken.length && broken[this.head]>=.28)this.head++;
+      this.face=this.faces[this.head]??this.width;
+      this.active=this.head<broken.length && !this.glyphs[this.head].action;
       hits.fill(0);
       // Hand the dislodged ink back to the live field. It flows into
       // the opening, hits the next letter and travels on into the caption.
       for(const {x,y,i,at} of this.chips){
         if(broken[i]<at || broken[i]-elapsed*this.pace[i]>=at || x>=this.protect || field.count>=maxCount)continue;
-        field.make(x,pull,level,.06);
+        field.make(x,pull,level,.06,chip);
         const j=field.count-1;
         field.y[j]=y;
         field.vx[j]*=.65;
@@ -161,11 +178,12 @@ const FlowGrains=(()=>{
         ctx.setTransform(sx*rect.width/width,0,0,2,sx*(rect.left-box.left),sy*(base-box.top));
         ctx.fillText(label.textContent,0,0);
         if(track){
+          const action=!!label.closest("button");
           let prefix="",left=sx*(rect.left-box.left)/2;
           for(const letter of label.textContent){
             prefix+=letter;
             const right=sx*(rect.left-box.left+rect.width*ctx.measureText(prefix).width/width)/2;
-            if(letter.trim())glyphs.push({left,right});
+            if(letter.trim())glyphs.push({left,right,action});
             left=right;
           }
         }
@@ -229,7 +247,7 @@ const FlowGrains=(()=>{
           const contactY=(py+.5)*.5-b*(dist+.25);
           const cell=this.pressure.cell(contactX,contactY);
           if(this.pressure.broken[cell]>.22+(this.pressure.delay?.(cell,contactX)||0) && contactX<this.pressure.protect)continue;
-          this.pressure.strike(cell,contactX,-impact,f.r[i]);
+          this.pressure.strike(cell,contactX,-impact,f.r[i],f.flags[i]);
         }
         x+=a*(margin-dist);y+=b*(margin-dist);
         vx-=a*impact*1.12;vy-=b*impact*1.12;
@@ -266,10 +284,18 @@ const FlowGrains=(()=>{
       this.vy[i]=0;this.age[i]=age;this.flags[i]=flags;
       this.stop[i]=3+Math.min(60,-trail*Math.log(Math.max(.0001,1-random())));
     }
-    pressures(level) {
+    pressures(level,wash) {
       const {head,next,x,y,fx,fy,r,room,count,rows,cols,flags}=this;
       head.fill(-1);fx.fill(0,0,count);fy.fill(0,0,count);
       for(let i=0;i<count;i++){
+        if(wash){
+          if((flags[i]&chip) || x[i]>wash.face+2 || Math.abs(y[i]-this.h*.5)>this.h*.17){
+            flags[i]&=~(crest|contact);
+          } else {
+            flags[i]|=contact;
+            if(x[i]<=wash.faces[0])flags[i]|=crest;
+          }
+        }
         const col=Math.max(0,Math.min(cols-1,Math.floor((x[i]+4)/reach)));
         const cell=col*rows+Math.max(0,Math.min(rows-1,Math.floor(y[i]/reach)));
         next[i]=head[cell];head[cell]=i;
@@ -292,6 +318,11 @@ const FlowGrains=(()=>{
                 if(d<reach*reach) {
                   const dist=Math.sqrt(d), range=room[i]+room[j];
                   if(dist<range){
+                    // Compression can travel between touching grains but
+                    // cannot jump over intact ink or via its fragments.
+                    if(wash?.head && (flags[i]&flags[j]&contact) && ((flags[i]^flags[j])&crest)){
+                      flags[i]|=crest;flags[j]|=crest;
+                    }
                     const f=58*(range-dist)/dist;
                     fx[i]-=a*f;fy[i]-=b*f;fx[j]+=a*f;fy[j]+=b*f;
                   }
@@ -315,7 +346,8 @@ const FlowGrains=(()=>{
       const pull=(13+20*Math.pow(flow,1.2))*energy;
       if(pressure)pressure.step(level,pressure.chips?contactTime:dt,this,pull,lead);
       const fresh=energy>0?0:1,fade=Math.min(10,Math.max(3,level*.3)),end=Math.max(level,w)+3;
-      this.pressures(level);
+      const wash=pressure?.active?pressure:null;
+      this.pressures(level,wash);
       const blend=1-Math.exp(-dt/.1),mid=h/2;
       for(let i=0;i<this.count;i++) {
         let ax=fx[i],ay=fy[i];
@@ -335,7 +367,17 @@ const FlowGrains=(()=>{
             flags[i]|=fading;age[i]=Math.min(.25,age[i]);
           }
         }
-        const jet=pressure?.drive?1+.68*pressure.drive*clamp(1.4-2*Math.abs(across)):1;
+        let jet=pressure?.drive?1+.68*pressure.drive*clamp(1.4-2*Math.abs(across)):1;
+        if(wash?.head){
+          // Only compressed neighbours accelerate into a newly opened
+          // stroke. Let the surrounding flow close the wake behind it.
+          const behind=wash.face-x[i];
+          if(flags[i]&crest)jet+=1.5*clamp(1-Math.abs(behind)/30);
+          if(behind>8){
+            const refill=clamp(1-Math.abs(behind-29)/21)*clamp(2.5-3*Math.abs(across));
+            ay-=across*pull*5*refill;
+          }
+        }
         const target=pull*jet*(past?1:pace[i]*(1-.06*across*across))/(1-thin*place);
         vx[i]+=(target-vx[i])*blend+ax*dt;vy[i]+=-vy[i]*blend+ay*dt;
         // Let the current return to the middle in spaces between words.

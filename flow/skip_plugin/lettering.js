@@ -48,11 +48,36 @@ const FlowType=(()=>{
     }
     return {paths:cloud,total:cloud.length,marks};
   }
+  // One distance tile per transition. Two short passes find the nearest
+  // stroke on a 1 pt grid without comparing every grain with every pixel.
+  function splitCloud(cloud,target,width,height){
+    const w=Math.ceil(width)+1,h=Math.ceil(height)+1;
+    const dist=new Uint16Array(w*h).fill(w+h);
+    const cell=d=>Math.round(d.y)*w+Math.round(d.x);
+    for(const to of target)dist[cell(to)]=0;
+    for(let i=0;i<dist.length;i++){
+      if(i%w)dist[i]=Math.min(dist[i],dist[i-1]+1);
+      if(i>=w)dist[i]=Math.min(dist[i],dist[i-w]+1);
+    }
+    for(let i=dist.length-1;i>=0;i--){
+      if((i+1)%w)dist[i]=Math.min(dist[i],dist[i+1]+1);
+      if(i+w<dist.length)dist[i]=Math.min(dist[i],dist[i+w]+1);
+    }
+    for(const d of cloud){
+      // Prefer nearby ink. Draw the curved tail into the first letters
+      // before the backing disappears. Soft variation avoids a cut line.
+      const tail=limit(1-d.x/height);
+      d.cost=dist[cell(d)]-height*.8*tail*tail+d.u*height*.35;
+    }
+    cloud.sort((a,b)=>a.cost-b.cost);
+    return cloud.splice(Math.ceil(cloud.length/2));
+  }
   // Assign by horizontal rank to keep nearby streams together. Every pixel
   // in the final antialiased lettering has one destination, including the X.
   function routes(field,source,target,width,height,assembly="stream",span=1.16) {
     if(!target.length)return {paths:[],total:0};
-    const bound=[],free=[];
+    const bound=[];
+    let free=[];
     if(field)for(let i=0;i<field.count;i++){
       const x=field.x[i],y=field.y[i];
       const edge=Math.max(0,height*.5-Math.min(x,width-x));
@@ -67,6 +92,9 @@ const FlowType=(()=>{
       if(assembly==="stream" && d.vx>0 && d.u<.1+.79*side*side)free.push(d);
       else bound.push(d);
     }
+    // Only live grains count towards the split. Any surviving warning ink
+    // is already part of the text and must not displace an incoming grain.
+    if(assembly==="blend")free=splitCloud(bound,target,width,height);
     for(const dot of source)bound.push({...dot,vx:0,vy:0});
     if(assembly==="wave" && bound.length)return wave(bound,target,width,height,span);
     bound.sort((a,b)=>a.x-b.x);
@@ -174,7 +202,8 @@ const FlowType=(()=>{
           if(t>=1)continue;
           // Compress first. Fragments peel off at different speeds and
           // accelerate in the direction of the incoming grains.
-          const travel=(8+15*d.u)*(pressure.pace?.[cell]??1);
+          const inWave=pressure.glyphs && !pressure.glyphs[cell].action;
+          const travel=(inWave?2+4*d.u:8+15*d.u)*(pressure.pace?.[cell]??1);
           const x=d.x+.45*strain+t*(.32+.68*t)*travel;
           const y=d.y+t*((d.v-.5)*11+(d.y-this.height*.5)*.35);
           this.paint(x,y,alpha*(1-ease(t)));
@@ -192,7 +221,8 @@ const FlowType=(()=>{
       this.stop();
       this.prepare(mask);
       this.ink=ink;this.style=style;
-      this.air=assembly==="wave" || ["air","erosion","wash"].includes(style);
+      this.blend=assembly==="blend";
+      this.air=this.blend || assembly==="wave" || ["air","erosion","wash"].includes(style);
       this.dots=samples(mask);
       this.duration=Math.min(this.air?1160:850,Math.max(360,after*580));
       const result=settled?{paths:[],total:0}:
@@ -216,7 +246,7 @@ const FlowType=(()=>{
       const w=this.width,h=this.height;
       this.clear(this.air?ease((time-.26)/.38):0);
       // Let the backing fade as the glyphs release into the moving stream.
-      if(this.air)this.pill.style.setProperty("--glass",1-ease(time/(this.marks ? .29 : .455)));
+      if(this.air)this.pill.style.setProperty("--glass",1-ease(time/(this.marks || this.blend ? .29 : .455)));
       if(time>=1){
         for(const d of this.dots)this.paint(d.x,d.y,d.a);
         this.cloud=this.marks=null;this.phase="hold";

@@ -96,7 +96,7 @@ function paint(value) {
   const fillStyle = pref.get("fillStyle"),assembly = pref.get("assembly");
   const payload = {
     name: names[m.c][lang()], duration, paused: !!value.paused,
-    lead: value.lead ?? warningSeconds(), assembly: ["all","wave"].includes(assembly) ? assembly : "stream",
+    lead: value.lead ?? warningSeconds(), assembly: ["all","wave","stream"].includes(assembly) ? assembly : "blend",
     classic: fillStyle==="bar", dissolve: ["grains","sweep","air","erosion","wash"].includes(fillStyle),
     ...picture(Date.now()), fillStyle, after: num("after",30),
     undoLabel: m.c === "sponsor" ? tr("Вернуться к рекламе","Replay ad") : tr("Вернуть фрагмент","Replay"),

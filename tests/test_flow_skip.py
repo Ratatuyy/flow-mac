@@ -78,12 +78,12 @@ def test_package_and_optional_offer(tmp_path, monkeypatch):
         data = json.loads(archive.read("Info.json"))
         assert data["allowedDomains"] == ["sponsor.ajay.app"]
         assert "file-system" not in data["permissions"]
-        assert data["preferenceDefaults"]["fillStyle"] == "erosion"
+        assert data["preferenceDefaults"]["fillStyle"] == "wash"
         assert data["preferenceDefaults"]["lead"] == 5
-        assert data["preferenceDefaults"]["assembly"] == "stream"
+        assert data["preferenceDefaults"]["assembly"] == "blend"
         preferences = archive.read("pref.html")
         assert b'data-option="lead"' in preferences and b'data-option="assembly"' in preferences
-        for key in (b"stream", b"wave", b"all", b"3", b"4", b"5", b"6", b"7"):
+        for key in (b"blend", b"stream", b"wave", b"all", b"3", b"4", b"5", b"6", b"7"):
             assert b'<option value="' + key + b'"' in preferences
         for style in (b"erosion", b"air", b"wash"):
             assert b'<option value="' + style + b'"' in preferences

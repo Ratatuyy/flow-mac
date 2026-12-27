@@ -55,10 +55,10 @@ assert.ok(Math.abs(banner.fill-.8)<.001);
 assert.equal(banner.classic,false);
 assert.equal(banner.dissolve,true);
 assert.equal(banner.lead,5);
-assert.equal(banner.assembly,"stream");
+assert.equal(banner.assembly,"blend");
 assert.equal(banner.inset,.065);
 assert.equal(banner.full,true);
-assert.equal(banner.fillStyle,"erosion");
+assert.equal(banner.fillStyle,"wash");
 paused=true;
 frame(5);
 assert.equal(banner.paused,true);
@@ -197,7 +197,7 @@ setImmediate(()=>{
   for(const [stored,lead] of [[1,3],[3,3],[4,4],[5,5],[6,6],[7,7],[15,7],[undefined,5]]){
     for(speed of [.5,1,2]){
       prefs.lead=stored;
-      prefs.assembly=lead===4?"all":lead===6?"wave":"stream";
+      prefs.assembly=lead===4?"all":lead===6?"wave":lead===5?"blend":"stream";
       prefs.fillStyle=lead===6?"wash":"erosion";
       load({...info,segments:[[30,36,"sponsor"]]});
       frame(30-(lead+.45)*speed);

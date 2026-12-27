@@ -304,7 +304,7 @@ iina.onMessage('paint',p=>{
     geometry=key;
     if(fresh){grains?.stop();lettering.stop();}
     pill.dataset.kind=kind;
-    pill.classList.toggle("air",p.assembly==="wave" || ["air","erosion","wash"].includes(p.fillStyle));
+    pill.classList.toggle("air",p.assembly==="wave" || p.assembly==="blend" || ["air","erosion","wash"].includes(p.fillStyle));
     content(p);
     for(const line of lines) {
       line.classList.toggle('out',!fresh && line.classList.contains('on') && line.id!==kind);
