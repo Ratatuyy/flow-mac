@@ -26,6 +26,7 @@ input{accent-color:gray}input[type=number]{width:44px}small{opacity:.75}select{m
 <label><span data-en="Position">Позиция</span><select data-option="position"><option value="auto" data-en="Follow IINA">Как в IINA</option><option value="floating" data-en="Floating">Плавающая</option><option value="bottom" data-en="Bottom">Снизу</option><option value="top" data-en="Top">Сверху</option></select></label>
 <label><span data-en="Size">Размер</span><select data-option="size"><option value="small" data-en="Small">Малый</option><option value="regular" data-en="Regular">Обычный</option><option value="large" data-en="Large">Крупный</option></select></label>
 <label><span data-en="Fill">Заполнение</span><select data-option="fillStyle">
+  <option value="wash" data-en="Wash away on contact">Смывание потоком</option>
   <option value="erosion" data-en="Gradual dissolve, floating text">Растворение без подложки</option>
   <option value="air" data-en="Floating text">Текст без подложки</option>
   <option value="grains" data-en="Particles and text">Частицы и текст</option>
@@ -35,6 +36,7 @@ input{accent-color:gray}input[type=number]{width:44px}small{opacity:.75}select{m
 </select></label>
 <label id="assembly"><span data-en="After skip">После пропуска</span><select data-option="assembly">
   <option value="stream" data-en="Flow past">Часть летит дальше</option>
+  <option value="wave" data-en="Wave through letters">Волна сквозь буквы</option>
   <option value="all" data-en="Gather all">Все в текст</option>
 </select></label>
 <label><span data-en="Material">Стекло</span><select data-option="material"><option value="smoke" data-en="Smoke">Дымчатое</option><option value="pearl" data-en="Pearl">Светлое</option><option value="flow" data-en="Flow">Flow</option></select></label>
@@ -64,7 +66,7 @@ function localize() {
   }
 }
 function showAssembly(style) {
-  document.getElementById("assembly").style.display = ["air","erosion","grains","sweep"].includes(style) ? "" : "none";
+  document.getElementById("assembly").style.display = ["air","erosion","wash","grains","sweep"].includes(style) ? "" : "none";
 }
 picker.addEventListener("change",localize);
 addEventListener("load",() => {

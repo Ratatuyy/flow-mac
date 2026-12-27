@@ -175,6 +175,55 @@ assert.ok(bar.letters.pressure.broken.every(x=>x===0));
 bar.begin(32,16,false,{},"air");
 assert.equal(bar.letters.pressure,undefined);
 bar.stop();
+
+// Whole letters collect actual impacts, including the top and bottom of
+// the same stroke. A neighbouring untouched letter must remain intact.
+const pair=ctx.createImageData(64,32);
+pair.glyphs=[{left:9,right:12},{left:16,right:20}];
+for(let y=9;y<22;y++)for(const x of [20,21,36,37])pair.data[(64*y+x)*4+3]=255;
+LetterField.measure=()=>new LetterField(pair);
+bar.begin(32,16,false,{},"wash");
+const wash=bar.letters.pressure;
+const chips=new Field(32,16,()=>.5);
+const push=()=>wash.step(29,1/60,chips,30,5);
+assert.equal(wash.cell(10,5),wash.cell(10,10));
+assert.notEqual(wash.cell(10),wash.cell(18));
+wash.strike(0,10,60,.5);
+for(let i=0;i<120;i++)push();
+assert.ok(wash.load[0]>0 && wash.load[0]<1);
+assert.equal(wash.broken[0],0);
+assert.equal(chips.count,0);
+for(let i=0;i<45;i++){
+  wash.strike(0,10,60,.5);
+  push();
+}
+assert.ok(wash.broken[0]>=1.5);
+assert.equal(chips.count,6);
+assert.ok(chips.vx.subarray(0,chips.count).every(v=>v>0));
+assert.equal(wash.broken[1],0);
+wash.protect=15;
+for(let i=0;i<45;i++){wash.strike(1,18,60,.5);push();}
+assert.equal(wash.load[1],0);
+assert.equal(chips.count,6);
+wash.step(2,1/60,chips,30,5);
+assert.ok(wash.load.every(v=>v===0) && wash.broken.every(v=>v===0));
+assert.ok(wash.momentum.every(v=>!v) && wash.work.every(v=>!v));
+// The very same glyph held at the very same fill level yields later and
+// peels more slowly under weaker impacts, independent of the caption text.
+function release(speed){
+  const f=new Field(32,16,()=>.5);
+  wash.step(1,1/60,f,30,5);
+  for(let frame=1;frame<=360;frame++){
+    wash.strike(0,10,speed,.5);
+    wash.step(29,1/60,f,30,5);
+    if(wash.broken[0]>0)return {frame,pace:wash.pace[0]};
+  }
+  assert.fail("Sustained impacts should release the glyph");
+}
+const weak=release(12),strong=release(60);
+assert.ok(weak.frame>strong.frame && weak.pace<strong.pace);
+assert.equal(strong.pace,1);
+bar.stop();
 LetterField.measure=measure;
 
 const snapshot=()=>Buffer.from(caption.image.data);
@@ -312,6 +361,45 @@ for(const assembly of ["stream","all"]){
   held=snapshot();
   caption.stop();
 }
+
+// Only an oncoming grain in the same horizontal lane can leave a mark.
+// The free grains keep their own velocity and never turn into the text.
+const passing=new Field(64,32,()=>.5);
+for(const [x,y] of [[15,16],[15,9],[15,24],[43,16]]){
+  const i=passing.count;
+  passing.make(x,1,64,1);
+  passing.y[i]=y;
+  passing.vx[i]=40;
+}
+const wave=routes(passing,[],samples(single),64,32,"wave",1);
+assert.equal(wave.marks.length,1);
+assert.equal(wave.marks[0].at,.55);
+assert.equal(wave.paths.filter(d=>d.stop!==undefined).length,1);
+assert.equal(wave.paths[0].stop,.55);
+assert.equal(wave.paths[0].y,16);
+const trace=new Lettering({getContext:()=>ctx,style:{}},pill);
+trace.gather(single,passing,"wash",5,ink,false,"wave");
+const particles=[],pixels=[];
+trace.grain=(x,y)=>particles.push([x,y]);
+trace.paint=(x,y,a)=>pixels.push([x,y,a]);
+trace.collect(.25);
+assert.equal(pixels.length,0);
+assert.equal(particles.length,4);
+assert.ok(particles[1][1]<11 && particles[2][1]>21);
+assert.ok(particles[1][0]>25 && particles[2][0]>25);
+trace.collect(.7);
+assert.deepEqual(pixels,[[37,16,1]]);
+trace.stop();
+assert.equal(trace.marks,null);
+assert.equal(tick,null);
+caption.gather(single,passing,"wash",5,ink,false,"wave");
+caption.collect(.999);
+const waveFrame=snapshot();
+while(tick)next();
+assert.deepEqual(waveFrame,snapshot());
+assert.deepEqual(snapshot(),held);
+assert.equal(caption.marks,null);
+caption.stop();
 
 // With and without the initial text, the exit tracks the number of
 // incoming particles. Additional flecks never change the first frame.

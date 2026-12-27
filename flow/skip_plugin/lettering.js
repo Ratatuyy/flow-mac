@@ -19,9 +19,38 @@ const FlowType=(()=>{
     }
     return dots;
   }
+  // A horizontal pass through the new glyph mask. Search only the
+  // one-point lane containing the pixel. A grain can leave several ink
+  // samples along its route, then merges at its last contact.
+  function wave(cloud,target,width,height,span){
+    const lanes=Array.from({length:Math.ceil(height)},()=>[]);
+    for(const d of cloud){
+      if(!d.r)d.vx=width/5;
+      if(d.vx>0 && d.a>.01)lanes[Math.floor(d.y)].push(d);
+    }
+    const marks=[];
+    for(const to of target){
+      const ideal=.14+.47*to.x/width+.21*to.u;
+      let best=null,score=Infinity,at=ideal;
+      for(const d of lanes[Math.floor(to.y)]){
+        const time=(to.x-d.x)/(d.vx*span);
+        if(time<0 || time>.86)continue;
+        const cost=Math.abs(time-ideal)+Math.abs(to.y-d.y)*.1;
+        if(cost<score){score=cost;best=d;at=time;}
+      }
+      if(best && (best.stop===undefined || best.stop<at)){
+        best.stop=at;
+        best.baseline=to.y;
+      }
+      // A seek can leave an empty lane. Fade in its missing coverage in
+      // place rather than pulling an unrelated particle across the text.
+      marks.push({to,at});
+    }
+    return {paths:cloud,total:cloud.length,marks};
+  }
   // Assign by horizontal rank to keep nearby streams together. Every pixel
   // in the final antialiased lettering has one destination, including the X.
-  function routes(field,source,target,width,height,assembly="stream") {
+  function routes(field,source,target,width,height,assembly="stream",span=1.16) {
     if(!target.length)return {paths:[],total:0};
     const bound=[],free=[];
     if(field)for(let i=0;i<field.count;i++){
@@ -35,10 +64,11 @@ const FlowType=(()=>{
       // Grains near the right edge would have to double back. Prefer
       // them for the through stream. No random choices between frames.
       const side=x/width;
-      if(assembly!=="all" && d.vx>0 && d.u<.1+.79*side*side)free.push(d);
+      if(assembly==="stream" && d.vx>0 && d.u<.1+.79*side*side)free.push(d);
       else bound.push(d);
     }
     for(const dot of source)bound.push({...dot,vx:0,vy:0});
+    if(assembly==="wave" && bound.length)return wave(bound,target,width,height,span);
     bound.sort((a,b)=>a.x-b.x);
     if(!bound.length && free.length)bound.push(free.shift());
     // Map every origin to a stroke in "all". Several origins can merge into
@@ -139,11 +169,13 @@ const FlowType=(()=>{
         if(pressure && !intact){
           const cell=pressure.cell(d.x,d.y);
           const strain=Math.min(1,pressure.load[cell]);
-          const t=limit((pressure.broken[cell]-.14*d.v)/(.85+.2*d.u));
+          const delay=pressure.delay?.(cell,d.x)||0;
+          const t=limit((pressure.broken[cell]-delay-.14*d.v)/(.85+.2*d.u));
           if(t>=1)continue;
           // Compress first. Fragments peel off at different speeds and
           // accelerate in the direction of the incoming grains.
-          const x=d.x+.45*strain+t*(.32+.68*t)*(8+15*d.u);
+          const travel=(8+15*d.u)*(pressure.pace?.[cell]??1);
+          const x=d.x+.45*strain+t*(.32+.68*t)*travel;
           const y=d.y+t*((d.v-.5)*11+(d.y-this.height*.5)*.35);
           this.paint(x,y,alpha*(1-ease(t)));
         } else {
@@ -160,15 +192,17 @@ const FlowType=(()=>{
       this.stop();
       this.prepare(mask);
       this.ink=ink;this.style=style;
-      this.air=style==="air" || style==="erosion";
+      this.air=assembly==="wave" || ["air","erosion","wash"].includes(style);
       this.dots=samples(mask);
-      const {paths,total}=settled?{paths:[],total:0}:routes(field,from,this.dots,this.width,this.height,assembly);
-      this.cloud=paths;
+      this.duration=Math.min(this.air?1160:850,Math.max(360,after*580));
+      const result=settled?{paths:[],total:0}:
+        routes(field,from,this.dots,this.width,this.height,assembly,this.duration/1000);
+      this.cloud=result.paths;
+      this.marks=result.marks;
       // Retain the population, not the whole moving cloud, during the hold.
       // Bound the work for very short translations or a rebuilt caption.
       const n=this.dots.length;
-      this.fragments=Math.min(2*n,Math.max(Math.round(.35*n),total-n));
-      this.duration=Math.min(this.air?1160:850,Math.max(360,after*580));
+      this.fragments=Math.min(2*n,Math.max(Math.round(.35*n),result.total-n));
       this.phase="collect";
       // Route construction and the seek should not insert a still frame.
       // Only carry a live frame interval, never a long player stall.
@@ -182,13 +216,17 @@ const FlowType=(()=>{
       const w=this.width,h=this.height;
       this.clear(this.air?ease((time-.26)/.38):0);
       // Let the backing fade as the glyphs release into the moving stream.
-      if(this.air)this.pill.style.setProperty("--glass",1-ease(time/.455));
+      if(this.air)this.pill.style.setProperty("--glass",1-ease(time/(this.marks ? .29 : .455)));
       if(time>=1){
         for(const d of this.dots)this.paint(d.x,d.y,d.a);
-        this.cloud=null;this.phase="hold";
+        this.cloud=this.marks=null;this.phase="hold";
         return;
       }
       const seconds=time*this.duration/1000;
+      if(this.marks){
+        this.pass(time,seconds);
+        return;
+      }
       for(const d of this.cloud){
         const to=d.to;
         if(!to){
@@ -220,6 +258,30 @@ const FlowType=(()=>{
         const a=d.merge?d.a*(1-ease((flow-.7)/.3)):d.a+(to.a-d.a)*rise;
         if(d.r && thin<1)this.grain(x,y,d.r,a*(1-thin));
         this.paint(x,y,a*(d.r?thin:1));
+      }
+    }
+    pass(time,seconds){
+      for(const d of this.cloud){
+        const captured=d.stop!==undefined;
+        const flight=captured?Math.min(d.stop*this.duration/1000,seconds):seconds;
+        // Keep the original velocity at handoff. Turbulence gradually
+        // breaks up the silhouette after the stream leaves the glass.
+        const spread=captured?0:time*time;
+        const x=d.x+d.vx*flight+spread*(d.u-.4)*18;
+        const edge=1-ease((x-this.width-3)/(margin-6));
+        if(!edge)continue;
+        const fade=captured?ease((time-d.stop)/.13):ease((time-.42-.15*d.v)/.42);
+        const drift=spread*((d.v-.5)*14+(d.y-this.height*.5)*.62);
+        const coast=d.vy*flight/(1+flight*(9+Math.abs(d.vy)));
+        const offset=captured?(d.baseline-d.y-coast)*ease(time/Math.max(.001,d.stop)):drift;
+        const y=d.y+coast+offset;
+        const a=d.a*edge*(1-fade);
+        if(a<.002)continue;
+        if(d.r)this.grain(x,y,d.r,a);
+        else this.paint(x,y,a);
+      }
+      for(const {to,at} of this.marks){
+        if(time>at)this.paint(to.x,to.y,to.a*ease((time-at)/.13));
       }
     }
     leave(finish){
@@ -279,7 +341,7 @@ const FlowType=(()=>{
     }
     stop(){
       this.freeze();
-      this.phase=this.finish=this.cloud=this.dots=null;
+      this.phase=this.finish=this.cloud=this.dots=this.marks=null;
       this.fragments=0;
       this.pill.classList.remove("typeset");
       this.pill.style.removeProperty("--glass");

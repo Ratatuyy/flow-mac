@@ -54,18 +54,101 @@ const FlowGrains=(()=>{
       }
     }
   }
+  // One pressure reservoir per printed character. A strike on the bowl
+  // also loads its stem, never a rectangular patch of the next letter.
+  class Wash {
+    constructor(mask) {
+      const {width,height,data}=mask;
+      this.width=this.protect=width/2;
+      this.turn=.28;
+      this.level=0;
+      this.glyphs=mask.glyphs?.length?mask.glyphs:[{left:0,right:this.width}];
+      const n=this.glyphs.length;
+      this.load=new Float32Array(n);
+      this.pace=new Float32Array(n).fill(1);
+      this.momentum=new Float32Array(n);
+      this.work=new Float32Array(n);
+      this.hits=new Float32Array(n);
+      this.broken=new Float32Array(n);
+      this.columns=new Uint16Array(width);
+      this.chips=[];
+      for(let x=0,i=0;x<width;x++){
+        while(i+1<n && x>=this.glyphs[i].right+this.glyphs[i+1].left)i++;
+        this.columns[x]=i;
+        if(x%2)continue;
+        for(let y=0;y<height;y+=2){
+          if(data[4*(y*width+x)+3]>80)
+            this.chips.push({x:x/2,y:y/2,i,at:.25+this.delay(i,x/2)});
+        }
+      }
+    }
+    cell(x) {return this.columns[Math.max(0,Math.min(this.columns.length-1,Math.floor(2*x)))];}
+    delay(i,x) {
+      const {left,right}=this.glyphs[i];
+      return .36*clamp((x-left)/Math.max(1,right-left));
+    }
+    strike(i,x,speed,r) {
+      if(x>=this.protect || speed<=0 || this.load[i]>=1)return;
+      // Surface mass scales with area. Only the normal component of
+      // an incoming collision compresses the stroke.
+      const impulse=speed*r*r;
+      this.hits[i]+=impulse;
+      this.momentum[i]+=impulse;
+      this.work[i]+=speed*impulse;
+    }
+    step(level,dt,field,pull,lead=5) {
+      const {hits,load,broken}=this;
+      if(level<this.level-2){
+        hits.fill(0);load.fill(0);broken.fill(0);
+        this.work.fill(0);this.momentum.fill(0);this.pace.fill(1);
+      }
+      this.level=level;
+      const front=level/this.width;
+      const step=dt*5/lead;
+      const elapsed=step*3.62;
+      for(let i=0;i<hits.length;i++){
+        if(hits[i]>0 && load[i]<1){
+          // Repeated contacts compact the leading edge. Downstream
+          // letters hold their shape while the previous one shields them.
+          const pressure=Math.min(1,hits[i]/6);
+          // Impulse-weighted impact speed, in five-second playback units.
+          // A faster flow breaks and entrains the glyph sooner. This is
+          // independent of the word, its screen position and language.
+          const impact=this.work[i]/this.momentum[i]*lead/5;
+          const exposure=i>0?clamp(2*broken[i-1]):0;
+          const rate=.39+.0011*impact*impact+.12*exposure*impact;
+          // A long translated label can have several exposed faces.
+          const sheltered=i>0 && broken[i-1]<.33 && front<.64+.235*this.glyphs[i].left/this.width;
+          load[i]=Math.min(sheltered ? .86 : 1,load[i]+Math.min(.4,pressure*step*rate));
+          if(load[i]>=1)this.pace[i]=.64+.36*clamp(impact/40);
+        }
+        if(load[i]>=1)broken[i]=Math.min(1.6,broken[i]+elapsed*this.pace[i]);
+      }
+      hits.fill(0);
+      // Hand the dislodged ink back to the live field. It flows into
+      // the opening, hits the next letter and travels on into the caption.
+      for(const {x,y,i,at} of this.chips){
+        if(broken[i]<at || broken[i]-elapsed*this.pace[i]>=at || x>=this.protect || field.count>=maxCount)continue;
+        field.make(x,pull,level,.06);
+        const j=field.count-1;
+        field.y[j]=y;
+        field.vx[j]*=.65;
+      }
+    }
+  }
   // The glyphs are stationary while the fill advances. Rasterize once per
   // layout and cache distance + normal in a narrow band around each stroke.
   class LetterField {
-    static measure(line,w,h) {
-      const mask=this.raster(line,w,h);
+    static measure(line,w,h,track=false) {
+      const mask=this.raster(line,w,h,track);
       return mask?new LetterField(mask):null;
     }
-    static raster(line,w,h) {
+    static raster(line,w,h,track=false) {
       const tile=document.createElement("canvas");
       tile.width=Math.round(w*2);tile.height=Math.round(h*2);
       const ctx=tile.getContext("2d");
       if(!ctx)return null;
+      const glyphs=[];
       const box=line.getBoundingClientRect();
       if(!box.width || !box.height)return null;
       const sx=tile.width/box.width,sy=tile.height/box.height;
@@ -77,6 +160,15 @@ const FlowGrains=(()=>{
         if(width<=0)continue;
         ctx.setTransform(sx*rect.width/width,0,0,2,sx*(rect.left-box.left),sy*(base-box.top));
         ctx.fillText(label.textContent,0,0);
+        if(track){
+          let prefix="",left=sx*(rect.left-box.left)/2;
+          for(const letter of label.textContent){
+            prefix+=letter;
+            const right=sx*(rect.left-box.left+rect.width*ctx.measureText(prefix).width/width)/2;
+            if(letter.trim())glyphs.push({left,right});
+            left=right;
+          }
+        }
       }
       const close=line.querySelector(".dismiss svg");
       if(close){
@@ -88,11 +180,13 @@ const FlowGrains=(()=>{
         ctx.moveTo(2,2);ctx.lineTo(10,10);ctx.moveTo(10,2);ctx.lineTo(2,10);
         ctx.stroke();
       }
-      return ctx.getImageData(0,0,tile.width,tile.height);
+      const {data,width,height}=ctx.getImageData(0,0,tile.width,tile.height);
+      return {data,width,height,glyphs};
     }
-    constructor({data,width,height}) {
+    constructor(mask) {
+      const {data,width,height}=mask;
       this.width=width;this.height=height;
-      this.mask={data,width,height};
+      this.mask=mask;
       const n=width*height, radius=4;
       this.nx=new Float32Array(n);this.ny=new Float32Array(n);
       this.distance=new Float32Array(n).fill(3);
@@ -130,16 +224,16 @@ const FlowGrains=(()=>{
         const k=py*width+px,dist=distance[k];
         if(dist>=margin)continue;
         const a=nx[k],b=ny[k],impact=Math.min(0,vx*a+vy*b);
-        if(this.pressure && this.pressure.drive){
+        if(this.pressure){
           const contactX=(px+.5)*.5-a*(dist+.25);
           const contactY=(py+.5)*.5-b*(dist+.25);
           const cell=this.pressure.cell(contactX,contactY);
-          if(this.pressure.broken[cell]>.22 && contactX<this.pressure.protect)continue;
+          if(this.pressure.broken[cell]>.22+(this.pressure.delay?.(cell,contactX)||0) && contactX<this.pressure.protect)continue;
           this.pressure.strike(cell,contactX,-impact,f.r[i]);
         }
         x+=a*(margin-dist);y+=b*(margin-dist);
         vx-=a*impact*1.12;vy-=b*impact*1.12;
-        if(a<-.7)vy+=(y<f.h*.5?1:-1)*impact*.58;
+        if(a<-.7)vy+=(y<f.h*.5?1:-1)*impact*(this.pressure?.turn??.58);
       }
       f.x[i]=x;f.y[i]=y;f.vx[i]=vx;f.vy[i]=vy;
     }
@@ -212,13 +306,14 @@ const FlowGrains=(()=>{
         }
       }
     }
-    step(dt,level,flow,energy,cursor,letters) {
+    step(dt,level,flow,energy,cursor,letters,lead=5) {
       if(!(level>0 && dt>0))return;
+      const contactTime=Math.min(1/24,dt);
       dt=Math.min(.025,dt);
       const {x,y,vx,vy,fx,fy,flags,age,stop,r,pace,random,source,w,h,edge}=this;
       const pressure=letters?.pressure;
-      if(pressure)pressure.step(level,dt);
       const pull=(13+20*Math.pow(flow,1.2))*energy;
+      if(pressure)pressure.step(level,pressure.chips?contactTime:dt,this,pull,lead);
       const fresh=energy>0?0:1,fade=Math.min(10,Math.max(3,level*.3)),end=Math.max(level,w)+3;
       this.pressures(level);
       const blend=1-Math.exp(-dt/.1),mid=h/2;
@@ -240,7 +335,7 @@ const FlowGrains=(()=>{
             flags[i]|=fading;age[i]=Math.min(.25,age[i]);
           }
         }
-        const jet=pressure?1+.68*pressure.drive*clamp(1.4-2*Math.abs(across)):1;
+        const jet=pressure?.drive?1+.68*pressure.drive*clamp(1.4-2*Math.abs(across)):1;
         const target=pull*jet*(past?1:pace[i]*(1-.06*across*across))/(1-thin*place);
         vx[i]+=(target-vx[i])*blend+ax*dt;vy[i]+=-vy[i]*blend+ay*dt;
         // Let the current return to the middle in spaces between words.
@@ -314,7 +409,8 @@ const FlowGrains=(()=>{
       this.image=this.ctx.createImageData(this.canvas.width,this.canvas.height);
       this.field=new Field(width,height);
       this.line=line;this.style=style;
-      this.letters=line?LetterField.measure(line,width,height):null;
+      this.letters=line?LetterField.measure(line,width,height,style==="wash"):null;
+      if(this.letters && style==="wash")this.letters.pressure=new Wash(this.letters.mask);
       if(this.letters && style==="erosion")this.letters.pressure=new Pressure(width,height);
       this.pale=pale;this.paused=false;this.last=0;this.scatter=0;
       this.fraction=null;
@@ -380,7 +476,7 @@ const FlowGrains=(()=>{
         if(this.style==="sweep" && this.letters)this.letters.cleared=Math.max(0,this.level-2);
         // The original flow was tuned for four seconds. Scale the feed and
         // horizontal pull with the front, leaving collisions in real time.
-        f.step(dt,this.level,this.flow,this.energy*4/this.lead,this.cursor,this.letters);
+        f.step(dt,this.level,this.flow,this.energy*4/this.lead,this.cursor,this.letters,this.lead);
         f.stamp=this.paused?null:now;
         if(this.onLevel)this.onLevel(this.level);
         else this.line?.style.setProperty("--front",this.level.toFixed(1)+"px");

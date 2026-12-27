@@ -161,7 +161,7 @@ pill.addEventListener("transitionend",event=>{
   }
 });
 function watchHover(on){
-  if(lettering.phase==="warning" && (lettering.style==="sweep" || lettering.style==="erosion")){
+  if(lettering.phase==="warning" && ["sweep","erosion","wash"].includes(lettering.style)){
     lettering.hover=on;
     lettering.warning(lettering.level,grains.letters);
   }
@@ -304,7 +304,7 @@ iina.onMessage('paint',p=>{
     geometry=key;
     if(fresh){grains?.stop();lettering.stop();}
     pill.dataset.kind=kind;
-    pill.classList.toggle("air",p.fillStyle==="air" || p.fillStyle==="erosion");
+    pill.classList.toggle("air",p.assembly==="wave" || ["air","erosion","wash"].includes(p.fillStyle));
     content(p);
     for(const line of lines) {
       line.classList.toggle('out',!fresh && line.classList.contains('on') && line.id!==kind);

@@ -155,7 +155,7 @@ setImmediate(()=>{
   events["mpv.end-file"]();
   assert.equal(timers.size,0);
   speed=1;
-  for(const mode of ["grains","sweep","air","erosion"]){
+  for(const mode of ["grains","sweep","air","erosion","wash"]){
     prefs.fillStyle=mode;
     load();frame(3);
     assert.equal(banner.dissolve,true);
@@ -197,8 +197,8 @@ setImmediate(()=>{
   for(const [stored,lead] of [[1,3],[3,3],[4,4],[5,5],[6,6],[7,7],[15,7],[undefined,5]]){
     for(speed of [.5,1,2]){
       prefs.lead=stored;
-      prefs.assembly=lead===4?"all":"stream";
-      prefs.fillStyle="erosion";
+      prefs.assembly=lead===4?"all":lead===6?"wave":"stream";
+      prefs.fillStyle=lead===6?"wash":"erosion";
       load({...info,segments:[[30,36,"sponsor"]]});
       frame(30-(lead+.45)*speed);
       assert.equal(delay,250);

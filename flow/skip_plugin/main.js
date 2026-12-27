@@ -93,11 +93,11 @@ function paint(value) {
   const done = value.done;
   const duration = seconds(m.b-(m.from ?? m.a));
   const warning = m.c === "sponsor" && !lang() ? duration+" рекламы" : names[m.c][lang()]+" "+duration;
-  const fillStyle = pref.get("fillStyle");
+  const fillStyle = pref.get("fillStyle"),assembly = pref.get("assembly");
   const payload = {
     name: names[m.c][lang()], duration, paused: !!value.paused,
-    lead: value.lead ?? warningSeconds(), assembly: pref.get("assembly")==="all" ? "all" : "stream",
-    classic: fillStyle==="bar", dissolve: ["grains","sweep","air","erosion"].includes(fillStyle),
+    lead: value.lead ?? warningSeconds(), assembly: ["all","wave"].includes(assembly) ? assembly : "stream",
+    classic: fillStyle==="bar", dissolve: ["grains","sweep","air","erosion","wash"].includes(fillStyle),
     ...picture(Date.now()), fillStyle, after: num("after",30),
     undoLabel: m.c === "sponsor" ? tr("Вернуться к рекламе","Replay ad") : tr("Вернуть фрагмент","Replay"),
     result: m.c === "sponsor" ? tr("Реклама пропущена","Ad skipped") : tr("Пропущено ","Skipped ")+duration,
