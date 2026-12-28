@@ -45,25 +45,44 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
 }
 
 @MainActor private func verifyGrainProgress(_ panel: NSPanel) async {
-    for index in 0...100 {
-        let x = Float(index) / 100
-        let back = FlowGrainSweep.sourcePosition(FlowGrainSweep.position(x))
-        precondition(abs(back - x) < 0.00001)
-        for life: Float in [0.03, 0.4, 0.95] {
-            let opacity = FlowGrainSweep.opacity(x, life: life)
-            precondition(abs(opacity - FlowGrainSweep.opacity(1 - x, life: life)) < 0.00001)
-            if index == 0 || index == 100 { precondition(opacity == 0) }
-            if index == 50 { precondition(opacity == 1) }
+    // Check the actual per-grain path on both runs. A translated texture or
+    // an abrupt reversal at the caps must not pass as independent motion.
+    var field = FlowGrainField(seed: 791)
+    var values = [Float]()
+    func positions(_ time: Float, cursor: SIMD2<Float>? = nil) -> [Float] {
+        field.writeSweep(into: &values, time: time, delta: 1/60, width: 300, height: 9, cursor: cursor)
+        return stride(from: 0, to: values.count, by: 4).map { i in
+            let x = values[i], y = values[i+1], radius = values[i+2]
+            let dx = max(0, abs(x - 150) - 145.5)
+            precondition(dx * dx + (y - 4.5) * (y - 4.5) <= (4.5 - radius) * (4.5 - radius))
+            return x
         }
     }
-    let span = FlowGrainSweep.span(300)
     for index in 0...60 {
-        let t = Double(index) / 60
-        let left = FlowGrainSweep.origin(300, time: t)
-        let right = FlowGrainSweep.origin(300, time: 1 + t)
-        precondition(abs(left + right + span - 300) < 0.00001)
-        precondition(abs(left - FlowGrainSweep.origin(300, time: 2 - t)) < 0.00001)
+        let t = Float(index) / 60
+        let x = FlowGrainSweep.position(t)
+        precondition(abs(x + FlowGrainSweep.position(t+1) - 1) < 0.00001)
+        precondition(abs(x - FlowGrainSweep.position(2-t)) < 0.00001)
     }
+    for leg in [Float(0), 1] {
+        let edge = positions(leg)
+        let mid = positions(leg + 0.5)
+        let next = positions(leg + 0.5 + 1/60)
+        let speeds = zip(mid, next).map { (leg == 0 ? 1 : -1) * ($1 - $0) }
+        precondition(speeds.filter { $0 > 1 }.count > speeds.count * 9 / 10)
+        precondition(speeds.max()! - speeds.min()! > 2)
+        let crowded = edge.filter { leg == 0 ? $0 < 45 : $0 > 255 }
+        precondition(crowded.count > edge.count / 2)
+        precondition(mid.filter { abs($0 - 150) < 22.5 }.count < crowded.count)
+        precondition(mid.contains { $0 < 70 } && mid.contains { $0 > 230 })
+        let after = positions(leg + 0.025)
+        let arrivals = zip(edge, after).filter { $0.0 < $0.1 }.count
+        precondition(arrivals > edge.count / 4 && arrivals < edge.count * 3 / 4)
+    }
+    let beforeTouch = positions(0.5)
+    for _ in 0..<10 { _ = positions(0.5, cursor: SIMD2(150, 4.5)) }
+    let afterTouch = positions(0.5, cursor: SIMD2(150, 4.5))
+    precondition(afterTouch.filter { abs($0 - 150) < 3 }.count < beforeTouch.filter { abs($0 - 150) < 3 }.count)
     precondition(TransferBar.isLive("done") && !TransferBar.isLive("paused"))
     guard #available(macOS 14.0, *),
           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -80,7 +99,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     guard FlowGrainRenderer.shared != nil else { return }
     let start = bar.sample
     try? await Task.sleep(nanoseconds: 150_000_000)
-    precondition(start.moving && !start.grains.isEmpty && start.offset < bar.sample.offset)
+    precondition(start.moving && !start.grains.isEmpty && start.grains != bar.sample.grains)
     for value in [0.0, 0.01, 0.4, 0.999, 1] {
         set(value)
         precondition(abs(bar.sample.level - value * 300) < 0.0001)
