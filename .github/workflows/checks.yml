@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      use_intel_mac:
+        description: Run the same macOS checks on an Intel Mac if Apple Silicon hosts are unavailable
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +30,7 @@ jobs:
         os: [ubuntu-latest]
         include:
           - python: '3.13'
-            os: macos-latest
+            os: ${{ inputs.use_intel_mac && 'macos-26-intel' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
