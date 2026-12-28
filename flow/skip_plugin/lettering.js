@@ -113,31 +113,29 @@ const FlowType=(()=>{
     return {paths:paths.concat(free),total:n+free.length};
   }
 
-  // The simulator is rectangular, but only the capsule is visible.
-  // Keep the real grains still hidden behind its left cap. Replay the
-  // last fraction of a second of inflow with a diminishing weight, using
-  // each grain's flight time from x=0 and its actual incoming velocity.
+  // A few grains are already in flight behind the left cap at handoff.
+  // Keep only those real trajectories. Replaying visible grains here
+  // makes a second, glowing outline as the rest of the cloud moves on.
   function inflow(field,height,span){
     const queue=[];
     if(!field)return queue;
-    const mid=height/2, cut=Math.min(.32,span*.32);
+    const mid=height/2;
     for(let i=0;i<field.count;i++){
       const x=field.x[i],y=field.y[i],vx=field.vx[i],vy=field.vy[i];
-      if(x>=mid || vx<=0)continue;
-      const r=field.r[i];
-      const weight=field.tone[i]*limit(field.age[i]*4)*ease(vx/20)*ease(Math.min(y,height-y)/(mid*.42));
-      if(!weight)continue;
-      if((mid-x)**2+(mid-y)**2>mid*mid){
-        // Already in flight. It must cross the old arc before it can show.
-        queue.push({x,y,vx,vy,r,a:weight*.32});
-      }
-      // Continue the actual cadence into the remaining gap behind the
-      // emitter. A time shift preserves spacing even at the curved ends.
-      const lag=cut+.95/vx;
-      const age=cut-x/vx;
-      if(x>=0 && age>0){
-        queue.push({x:x-vx*lag,y:y-vy*lag,vx,vy,r,a:weight*.32*(1-ease(age/cut))});
-      }
+      if(x>=mid || vx<=0 || noise(i)>.125)continue;
+      const dx=mid-x,dy=mid-y;
+      if(dx*dx+dy*dy<=mid*mid)continue;
+      // Intersect the flight with the old cap once, allowing for the
+      // antialiasing radius. Each point has its own short lifetime.
+      const r=field.r[i],radius=mid-r-.25;
+      const speed2=vx*vx+vy*vy;
+      const along=dx*vx+dy*vy;
+      const delta=speed2*radius*radius-(dx*vy-dy*vx)**2;
+      if(radius<=0 || delta<=0 || along<=0)continue;
+      const enter=(along-Math.sqrt(delta))/speed2/span;
+      if(enter>.26 || x+vx*enter*span>mid)continue;
+      const a=field.tone[i]*limit(field.age[i]*4)*.37;
+      if(a>0)queue.push({x,y,vx,vy,r,a,enter,life:.10+.15*noise(i+975)});
     }
     return queue;
   }
@@ -290,25 +288,21 @@ const FlowType=(()=>{
         return;
       }
       if(this.inlet)this.feed(time,seconds);
+      const jitter=this.motion==="soft" ? .68 : this.motion==="balanced" ? .74 : .8;
+      const spread=this.motion==="soft" ? .16 : this.motion==="balanced" ? .58 : 1;
       for(const d of this.cloud){
         const to=d.to;
         if(!to){
           // Missed the letters. Coast at the actual incoming speed until
           // transparent, including across the old right edge of the pill.
           const x=d.x+d.vx*seconds;
-          // Both versions keep the established glyph paths. Only the
-          // through stream changes. No sideways kick in free flight.
-          const soft=this.motion==="soft";
+          // Change only vertical travel. Brightness and horizontal speed
+          // stay identical to the original across the whole cloud.
           const y=this.motion==="inertia" ? d.y+d.vy*seconds :
-            d.y+d.vy*seconds/(1+seconds*5)+time*time*((d.v-.5)*h*(soft ? .68:.8)+(d.y-h*.5)*(soft ? .16:1));
-          // Flat walls aligned the outermost grains before the skip.
-          // Feather that layer as it clears the glass, without a lateral
-          // force or a sudden change of speed.
-          const skin=this.motion ? 1-ease((Math.min(d.y,h-d.y)-.8)/(h*.24)):0;
-          const veil=1-skin*ease(time/.32)*(soft ? .57:.94);
+            d.y+d.vy*seconds/(1+seconds*5)+time*time*((d.v-.5)*h*jitter+(d.y-h*.5)*spread);
           const fade=ease((time-.32-.2*d.v)/.47);
           const edge=1-ease((x-w-3)/(margin-6));
-          if(edge>0 && fade<1)this.grain(x,y,d.r,d.a*edge*veil*(1-fade));
+          if(edge>0 && fade<1)this.grain(x,y,d.r,d.a*edge*(1-fade));
           continue;
         }
         // Fly at stream speed until the stroke comes into reach. Then
@@ -333,16 +327,13 @@ const FlowType=(()=>{
       }
     }
     feed(time,seconds){
-      const fade=1-ease((time-.14)/.45);
-      if(!fade)return;
       const mid=this.height/2;
       for(const d of this.inlet){
+        const age=(time-d.enter)/d.life;
+        if(age<=0 || age>=1)continue;
         const x=d.x+d.vx*seconds,y=d.y+d.vy*seconds;
-        if(x<=0)continue;
-        // Even the antialiased rim stays inside the old cap. Feather
-        // the first three points of travel so the lip never flashes.
-        const depth=mid-Math.sqrt(Math.max(0,mid-x)**2+(mid-y)**2)-d.r-.25;
-        if(depth>0)this.grain(x,y,d.r,d.a*fade*ease(depth/3));
+        if(Math.max(0,mid-x)**2+(mid-y)**2>(mid-d.r-.25)**2)continue;
+        this.grain(x,y,d.r,d.a*ease(age*5)*(1-ease((age-.4)/.6)));
       }
     }
     pass(time,seconds){
@@ -379,16 +370,16 @@ const FlowType=(()=>{
     depart(time){
       this.clear(this.air?1:0);
       if(!this.air)this.pill.style.setProperty("--glass",1-ease(time/.88));
+      const flight=this.matchExit && this.motion==="inertia";
+      const spread=!this.matchExit ? 1 : flight ? .87 : this.motion==="balanced" ? .9 : .8;
       let split=0;
       for(const d of this.dots){
         const delay=.22*d.x/this.width+.085*d.v;
         const t=limit((time-delay)/(1-delay));
         // Preserve the original delays, breakup, curl and fade. Releasing
         // a little earlier keeps more of the forward momentum in flight.
-        const flight=this.matchExit && this.motion==="inertia";
         const travel=t*t*(2-t)+(flight ? .32:0)*t*t*(1-t);
         const curl=t*t*(1-t)*4;
-        const spread=this.matchExit?(flight ? .87:.8):1;
         const x=d.x+travel*(10+29*d.u);
         const y=d.y+travel*spread*((d.v-.53)*35+(d.y-this.height*.5)*.65)+curl*(d.u-.5)*5;
         const fade=d.a*(1-ease(t));

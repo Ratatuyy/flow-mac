@@ -496,11 +496,11 @@ for(let x=1;x<=30;x++)for(let y=2;y<=14;y+=2){
   water.y[water.count-1]=y;
 }
 let settledFrame,fragmentCount;
-// Use one initial field for all three takes. Both the pixel assignments and
+// Use one initial field for all takes. Both the pixel assignments and
 // the trajectories that actually form the letters must match the reference.
 const expectedRoutes=routes(water,[],dots,32,16,"blend");
 const expectedFrames=[];
-for(const motion of ["classic","inertia","soft"]){
+for(const motion of ["classic","inertia","soft","balanced"]){
   const moving=motion!=="classic";
   caption.gather(mask,water,"wash",4,ink,false,"blend",motion,true);
   assert.deepEqual(caption.cloud,expectedRoutes.paths);
@@ -520,6 +520,16 @@ for(const motion of ["classic","inertia","soft"]){
     // Visible residuals must clear the arc including their antialiased
     // radius. No particle may appear in empty space outside the old cap.
     assert.ok(caption.inlet.length && caption.inlet.length<=water.count);
+    // Every late arrival must have been hidden at handoff. Repeating the
+    // trajectories of visible grains leaves a luminous second silhouette.
+    const origins=new Set();
+    for(const d of caption.inlet){
+      assert.ok(Math.hypot(8-d.x,8-d.y)>8);
+      const i=water.x.findIndex((x,i)=>i<water.count && x===d.x && water.y[i]===d.y &&
+        water.vx[i]===d.vx && water.vy[i]===d.vy);
+      assert.ok(i>=0 && !origins.has(i));
+      origins.add(i);
+    }
     let points=0,peak=0;
     probe.inlet=caption.inlet;
     probe.grain=(x,y,r,a)=>{
@@ -545,7 +555,10 @@ for(const motion of ["classic","inertia","soft"]){
       probe.collect(t);
       assert.ok(Math.abs(pos.x-(5+17*1.16*t))<1e-6);
       if(motion==="inertia")assert.equal(pos.y,3);
-      else assert.ok(3-pos.y>0 && 3-pos.y<t*t);
+      else {
+        const push=motion==="soft" ? .16 : .58;
+        assert.ok(Math.abs(pos.y-(3-5*push*t*t))<1e-6);
+      }
     }
     if(motion==="inertia"){
       probe.cloud[0].vy=3;
@@ -599,6 +612,30 @@ for(const motion of ["classic","inertia","soft"]){
   assert.equal(tick,null);
   assert.equal(caption.inlet,null);
 }
-assert.equal(arrivals.size,3);
-assert.equal(exits.size,3);
+assert.equal(arrivals.size,4);
+assert.equal(exits.size,4);
+
+// Only displacement can change the width of the cloud. A veil based on
+// position would alter opacity at the rim even with identical particles.
+const paths={};
+for(const motion of ["classic","balanced","soft","inertia"]){
+  const probe=new Lettering({getContext:()=>ctx,style:{}},pill);
+  probe.gather(mask,null,"wash",4,ink,false,"blend",motion,true);
+  probe.freeze();
+  probe.cloud=[.9,3,8,13,15.1].map(y=>({x:7,y,vx:12,vy:1.2,u:.31,v:.59,a:.73,r:.46}));
+  const list=paths[motion]=[];
+  probe.grain=(x,y,r,a)=>list.push({x,y,r,a});
+  for(const t of [0,.12,.33,.45,.6])probe.collect(t);
+  assert.equal(list.length,25);
+  probe.stop();
+}
+for(const [i,d] of paths.classic.entries()){
+  for(const motion of ["balanced","soft","inertia"]){
+    const p=paths[motion][i];
+    assert.equal(p.a,d.a);
+    assert.equal(p.x,d.x);
+    assert.equal(p.r,d.r);
+  }
+  assert.ok(Math.abs(paths.balanced[i].y-(d.y+paths.soft[i].y)/2)<1e-6);
+}
 console.log("Flow Skip particles, impact, sweep, momentum, hold and exit verified");

@@ -89,7 +89,7 @@ def test_package_and_optional_offer(tmp_path, monkeypatch):
         for key in (b"blend", b"stream", b"wave", b"all", b"3", b"4", b"5", b"6", b"7"):
             assert b'<option value="' + key + b'"' in preferences
         assert b'data-option="motion"' in preferences and b'data-pref-key="matchExit"' in preferences
-        for style in (b"soft", b"inertia", b"classic", b"erosion", b"air", b"wash"):
+        for style in (b"soft", b"balanced", b"inertia", b"classic", b"erosion", b"air", b"wash"):
             assert b'<option value="' + style + b'"' in preferences
         assert b"Telegram Messenger LLP" in archive.read("Dictator.LICENSE")
         for script in ("grains.js", "lettering.js"):

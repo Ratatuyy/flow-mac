@@ -1,7 +1,7 @@
 {
   "name": "Flow Skip",
   "identifier": "com.flow.manager.skip",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "author": {"name":"Flow", "url":"https://github.com/Ratatuyy/flow-mac"},
   "description": "Skip selected chapters in Flow videos. SponsorBlock · CC BY-NC-SA 4.0",
   "localized": {"ru":{"description":"Умный пропуск выбранных фрагментов в видео Flow. SponsorBlock · CC BY-NC-SA 4.0"}},
