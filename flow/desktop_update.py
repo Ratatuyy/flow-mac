@@ -33,6 +33,15 @@ def quarantine(path):
     run("/usr/bin/xattr", "-w", "com.apple.quarantine", value, str(path))
 
 
+def ensure_quarantine(path):
+    # Python's os.listxattr is Linux-only. Ask macOS which attributes ditto
+    # copied, preserving the original flag, timestamp and download source.
+    names = subprocess.check_output(["/usr/bin/xattr", str(path)], timeout=10,
+                                    stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if b"com.apple.quarantine" not in names.splitlines():
+        quarantine(path)
+
+
 def check_bundle(candidate, version):
     info = plistlib.loads((candidate / "Contents/Info.plist").read_bytes())
     exe = candidate / mac_agent.MAIN
@@ -100,10 +109,7 @@ def install_image(file, version, report):
             backup = Path(tempfile.mkdtemp(prefix=".previous-", dir=base))
             candidate = backup / "Flow.app"
             run("/usr/bin/ditto", str(source), str(candidate))
-            # ditto can already have carried the download quarantine. Preserve
-            # its provenance and the OS assessment rather than stamping it twice.
-            if "com.apple.quarantine" not in os.listxattr(candidate):
-                quarantine(candidate)
+            ensure_quarantine(candidate)
             check_bundle(candidate, version)
         finally:
             run("/usr/bin/hdiutil", "detach", str(mount))

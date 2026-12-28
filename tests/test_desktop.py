@@ -1,5 +1,6 @@
 """Offline checks for the installed desktop entry points."""
 import plistlib
+import sys
 
 import pytest
 
@@ -131,3 +132,58 @@ def test_terminal_shortcut_in_new_zsh_window(tmp_path, monkeypatch):
     assert source.read_bytes() == b"unchanged"
     assert shell.configure(home, "bash")
     assert (home / ".bash_profile").read_bytes() == shell.LINE
+
+
+@pytest.mark.parametrize("attributes", [b"", b"com.apple.provenance\n", b"com.apple.quarantine\n", None])
+def test_image_update_preserves_system_verification(tmp_path, monkeypatch, attributes):
+    import subprocess
+    from flow import desktop_update as updater
+
+    app = bundle(tmp_path, monkeypatch).parents[2]
+    image = tmp_path / "Flow test.dmg"
+    image.touch()
+    monkeypatch.setattr(desktop, "frozen", lambda: True)
+    monkeypatch.setattr(desktop, "application", lambda: app)
+    monkeypatch.setattr(updater, "location", lambda: (tmp_path, None))
+    events = []
+    monkeypatch.setattr(updater, "check_bundle", lambda path, version: events.append(("check", path)))
+    monkeypatch.setattr(updater, "run", lambda *args: events.append(tuple(args)))
+    monkeypatch.setattr(updater, "switch_and_launch", lambda base, app, path, *args: events.append(("switch", path)))
+
+    def inspect(args, **kwargs):
+        assert args[0] == "/usr/bin/xattr"
+        assert args[1] == events[-1][-1] and events[-1][0] == "/usr/bin/ditto"
+        events.append(("read", args[1]))
+        if attributes is None:
+            raise subprocess.CalledProcessError(1, args)
+        return attributes
+
+    monkeypatch.setattr(subprocess, "check_output", inspect)
+    if attributes is None:
+        with pytest.raises(subprocess.CalledProcessError):
+            updater.install_image(image, "2.0.0", lambda _: None)
+        assert events[-1][:2] == ("/usr/bin/hdiutil", "detach")
+        assert not any(e[0] == "switch" for e in events)
+        return
+    assert updater.install_image(image, "2.0.0", lambda _: None)
+    action, candidate = events[-1]
+    assert action == "switch" and ("check", candidate) in events
+    writes = [e for e in events if e[0] == "/usr/bin/xattr"]
+    assert len(writes) == int(b"com.apple.quarantine" not in attributes)
+    if writes:
+        assert writes[0][1:3] == ("-w", "com.apple.quarantine") and writes[0][-1] == str(candidate)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended attributes")
+def test_native_quarantine_roundtrip(tmp_path):
+    import subprocess
+    from flow import desktop_update as updater
+
+    candidate = tmp_path / "Test App.app"
+    candidate.mkdir()
+    updater.ensure_quarantine(candidate)
+    read = ["/usr/bin/xattr", "-p", "com.apple.quarantine", str(candidate)]
+    original = subprocess.check_output(read)
+    assert b";Flow;" in original
+    updater.ensure_quarantine(candidate)
+    assert subprocess.check_output(read) == original
