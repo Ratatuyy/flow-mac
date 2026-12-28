@@ -496,35 +496,65 @@ for(let x=1;x<=30;x++)for(let y=2;y<=14;y+=2){
   water.y[water.count-1]=y;
 }
 let settledFrame,fragmentCount;
-for(const motion of ["classic","current","ripple","gust"]){
+// Use one initial field for all three takes. Both the pixel assignments and
+// the trajectories that actually form the letters must match the reference.
+const expectedRoutes=routes(water,[],dots,32,16,"blend");
+const expectedFrames=[];
+for(const motion of ["classic","inertia","soft"]){
   const moving=motion!=="classic";
   caption.gather(mask,water,"wash",4,ink,false,"blend",motion,true);
-  const total=caption.cloud.filter(d=>d.r && d.a);
-  assert.equal(total.filter(d=>d.to).length,Math.ceil(total.length/2));
-  if(moving){
-    const feed=caption.inlet;
-    assert.ok(feed.length>0 && feed.length<=512);
-    assert.ok(feed.every(d=>d.born>0 && d.born<.4));
-    assert.ok(feed.some(d=>d.born>.14));
-    assert.ok(new Set(feed.map(d=>d.x)).size>5);
-    // Two parallel grains in the upper and lower halves stay parallel.
-    // Motion comes from the stream, not a push away from the middle.
-    const probe=new Lettering({getContext:()=>ctx,style:{}},pill);
-    probe.motion=motion;probe.width=128;
-    const samples=[];
-    probe.grain=(x,y,r,a)=>samples.push([x,y,a]);
-    const sample={x:20,y:5,vx:31,vy:0,u:.7,v:.39,life:.64,a:.9,r:.48};
-    probe.coast(sample,0,0,1);
-    probe.coast(sample,1e-6,1e-6,1);
-    assert.ok(Math.abs((samples[1][0]-20)*1e6-31)<.001);
-    probe.coast(sample,.4,.43,1);
-    probe.coast({...sample,y:31},.4,.43,1);
-    assert.ok(Math.abs(samples[3][1]-samples[2][1]-26)<.001);
-    assert.ok(samples[2][0]>30);
-    if(motion==="current")assert.ok(Math.abs(samples[2][1]-5)<1);
-    probe.coast(sample,.99,1.15,1);
-    assert.equal(samples.length,4);
+  assert.deepEqual(caption.cloud,expectedRoutes.paths);
+  const probe=new Lettering({getContext:()=>ctx,style:{}},pill);
+  caption.freeze();
+  probe.gather(mask,water,"wash",4,ink,false,"blend",motion,true);
+  probe.freeze();
+  probe.cloud=probe.cloud.filter(d=>d.to);
+  probe.inlet=null;
+  for(const [i,t] of [0,.05,.2,.4,.63,.81,.95].entries()){
+    probe.collect(t);
+    const pixels=Buffer.from(probe.image.data);
+    if(!moving)expectedFrames.push(pixels);
+    else assert.deepEqual(pixels,expectedFrames[i]);
   }
+  if(moving){
+    // Visible residuals must clear the arc including their antialiased
+    // radius. No particle may appear in empty space outside the old cap.
+    assert.ok(caption.inlet.length && caption.inlet.length<=water.count);
+    let points=0,peak=0;
+    probe.inlet=caption.inlet;
+    probe.grain=(x,y,r,a)=>{
+      assert.ok(Math.hypot(Math.max(0,8-x),8-y)+r+.25<=8);
+      assert.ok(a>0 && a<.4);
+      points++;
+    };
+    probe.feed(0,0);
+    assert.equal(points,0);
+    for(let i=1;i<60;i++){
+      points=0;
+      probe.feed(i/60,i*1.16/60);
+      peak=Math.max(peak,points);
+    }
+    assert.ok(peak>0 && points===0);
+    // The free-flight version keeps both velocity components. The soft
+    // version preserves horizontal velocity and reduces the outward push.
+    probe.inlet=null;
+    probe.cloud=[{x:5,y:3,vx:17,vy:0,u:.7,v:.5,a:.88,r:.44}];
+    let pos;
+    probe.grain=(x,y)=>{pos={x,y};};
+    for(const t of [.001,.2,.44,.64]){
+      probe.collect(t);
+      assert.ok(Math.abs(pos.x-(5+17*1.16*t))<1e-6);
+      if(motion==="inertia")assert.equal(pos.y,3);
+      else assert.ok(3-pos.y>0 && 3-pos.y<t*t);
+    }
+    if(motion==="inertia"){
+      probe.cloud[0].vy=3;
+      probe.collect(.5);
+      assert.ok(Math.abs(pos.y-(3+3*.58))<1e-6);
+    }
+  }
+  probe.stop();
+  caption.advance(caption.start);
   caption.collect(.43);
   const mid=snapshot();
   arrivals.add(mid.toString("base64"));
@@ -569,6 +599,6 @@ for(const motion of ["classic","current","ripple","gust"]){
   assert.equal(tick,null);
   assert.equal(caption.inlet,null);
 }
-assert.equal(arrivals.size,4);
-assert.equal(exits.size,4);
+assert.equal(arrivals.size,3);
+assert.equal(exits.size,3);
 console.log("Flow Skip particles, impact, sweep, momentum, hold and exit verified");

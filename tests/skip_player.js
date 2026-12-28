@@ -56,8 +56,8 @@ assert.equal(banner.classic,false);
 assert.equal(banner.dissolve,true);
 assert.equal(banner.lead,5);
 assert.equal(banner.assembly,"blend");
-assert.equal(banner.motion,"current");
-assert.equal(banner.matchExit,false);
+assert.equal(banner.motion,"soft");
+assert.equal(banner.matchExit,true);
 assert.equal(banner.after,4);
 assert.equal(banner.inset,.065);
 assert.equal(banner.full,true);
@@ -228,14 +228,14 @@ setImmediate(()=>{
   speed=1;
   prefs.lead=5;
   prefs.assembly="blend";
-  for(const [motion,after] of [["current",4],["ripple",5],["gust",3],["classic",1],["unknown",4]]){
+  for(const [motion,after] of [["soft",4],["inertia",5],["classic",1],["unknown",4]]){
     prefs.after=after;
     prefs.motion=motion;
     prefs.matchExit=motion!=="classic";
     load({...info,segments:[[5,13,"sponsor"]]});
     frame(4);frame(5);
     assert.equal(banner.done,true);
-    assert.equal(banner.motion,motion==="unknown"?"current":motion);
+    assert.equal(banner.motion,motion==="unknown"?"soft":motion);
     assert.equal(banner.matchExit,prefs.matchExit);
     assert.equal(banner.after,after);
     now+=after*1000-33;

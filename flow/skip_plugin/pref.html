@@ -41,9 +41,8 @@ input{accent-color:gray}input[type=number]{width:44px}small{opacity:.75}select{m
   <option value="all" data-en="Gather all">Все в текст</option>
 </select></label>
 <label id="motion"><span data-en="Motion">Движение</span><select data-option="motion">
-  <option value="current" data-en="Current">Течение</option>
-  <option value="ripple" data-en="Ripple">Волна</option>
-  <option value="gust" data-en="Gust">Порыв</option>
+  <option value="soft" data-en="Soft drift">Мягкий разлёт</option>
+  <option value="inertia" data-en="Inertia">По инерции</option>
   <option value="classic" data-en="Original">Прежнее</option>
 </select></label>
 <label id="matchExit"><input type="checkbox" data-type="bool" data-pref-key="matchExit"><span data-en="Match exit to motion">Так же при исчезновении</span></label>
@@ -87,6 +86,7 @@ addEventListener("load",() => {
     const option = element.dataset.option;
     window.iina.preferences.get(option,value => {
       element.value = option === "lead" ? Math.max(3,Math.min(7,Math.round(Number(value) || 5))) : value;
+      if (option === "motion" && !element.value) element.value = "soft";
       showAssembly();
       if (element === picker) localize();
     });
