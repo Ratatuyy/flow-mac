@@ -1375,6 +1375,60 @@ async def test_watch_play_button_uses_selected_second_without_overwriting_resume
         assert watch_positions(root) == {"Clip.mp4": 20}
 
 
+@pytest.mark.parametrize("local", [True, False])
+async def test_watch_resume_updates_immediately_behind_picker_and_hidden_panel(app, monkeypatch, tmp_path, local):
+    from flow.watch import watch_positions
+    from flow.watch_view import Viewing
+
+    root = str(tmp_path) if local else "test-drive:Films"
+    rel = "Season/Clip.mp4"
+    mode = "downloads" if local else "drive"
+    if not local:
+        save_config({"watch_root": root})
+
+    def sample(browser):
+        entry = dict(Name="Clip.mp4", Path="Clip.mp4", IsDir=False, Size=42, Info={})
+        browser.show_folder(dict(root=root, path="Season", entries=[entry], positions={}), browser.generation, mode)
+
+    # Drive and local player IPC report at different cadences. Feed the
+    # controller directly, without granting it time for a periodic refresh.
+    monkeypatch.setattr(WatchBrowser, "sample_viewing", lambda self: None)
+    async with app.run_test(size=(140, 46)) as pilot:
+        await open_sample_library(app, pilot, monkeypatch, sample)
+        browser = app.query_one(WatchBrowser)
+        session = browser.viewing = Viewing(root, browser.entries[0], local, False)
+        watch_positions(root, rel, 30)
+        browser.receive_viewing(session, dict(player=dict(fresh=True, position=30, duration=120)))
+        row = find(app.view(), "watch-files")["media"][0]
+        assert row["position"] == "0:30" and row["fraction"] == .25
+        # A seek back to zero is a valid measurement. Stale samples cannot
+        # restore an earlier playhead or replace the known duration.
+        watch_positions(root, rel, 0)
+        browser.receive_viewing(session, dict(player=dict(fresh=True, position=0)))
+        browser.receive_viewing(session, dict(player=dict(fresh=False, position=60, duration=240)))
+        row = find(app.view(), "watch-files")["media"][0]
+        assert not row["position"] and row["fraction"] is None and row["duration"] == 120
+        await act(app, pilot, "watch-files", "choose", 0)
+        assert app.screen.monitoring
+        assert app.apply(dict(op="visible", value=False))
+        watch_positions(root, rel, 60)
+        browser.receive_viewing(session, dict(player=dict(fresh=True, position=60, paused=True)))
+        assert browser.positions[rel] == 60
+        # The final persisted seek can land after the most recent playback
+        # snapshot. The very first visible frame must use the saved position.
+        watch_positions(root, rel, 90)
+        browser.receive_viewing(session, dict(player=dict(state="inactive")))
+        assert app.apply(dict(op="visible", value=True))
+        item = find(app.view(), "watch-item")["media"][0]
+        assert not app.screen.monitoring and item["fraction"] == .75 and item["position"] == "1:30"
+        view = await act(app, pilot, "watch-dismiss")
+        assert find(view, "watch-files")["media"][0] == item
+        assert app.apply(dict(op="visible", value=False))
+        watch_positions(root, rel, 15)
+        assert app.apply(dict(op="visible", value=True))
+        assert find(app.view(), "watch-files")["media"][0]["position"] == "0:15"
+
+
 async def test_old_watch_service_requires_consent_only_for_timeline(app, monkeypatch):
     operations = []
 
@@ -1537,7 +1591,13 @@ async def test_skip_menu_preview_and_exclusions(app, tmp_path, monkeypatch):
         assert panel.options(source)["skip_excluded"] and not panel.options(source+"x").get("skip_excluded")
         assert find(app.view(), "skip-summary")["rows"][0][-1] == "off"
         await act(app, pilot, "skip-exclude", "choose", 0)
+        # The same option is selected twice. Wait for the Select.Changed
+        # handler to run even when the controller is under load.
+        async with asyncio.timeout(4):
+            while panel.options(source)["skip_excluded"]:
+                await pilot.pause(.02)
         assert not panel.options(source)["skip_excluded"]
+        assert find(app.view(), "skip-summary")["rows"][0][-1] != "off"
         await tab(app, pilot, "settings")
         assert app.apply(dict(op="tab", value="settings", id="skip"))
         await pilot.pause(.18)

@@ -44,6 +44,63 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     return scroller
 }
 
+@MainActor private func verifyGrainProgress(_ panel: NSPanel) async {
+    for index in 0...100 {
+        let x = Float(index) / 100
+        let back = FlowGrainSweep.sourcePosition(FlowGrainSweep.position(x))
+        precondition(abs(back - x) < 0.00001)
+        for life: Float in [0.03, 0.4, 0.95] {
+            let opacity = FlowGrainSweep.opacity(x, life: life)
+            precondition(abs(opacity - FlowGrainSweep.opacity(1 - x, life: life)) < 0.00001)
+            if index == 0 || index == 100 { precondition(opacity == 0) }
+            if index == 50 { precondition(opacity == 1) }
+        }
+    }
+    let span = FlowGrainSweep.span(300)
+    for index in 0...60 {
+        let t = Double(index) / 60
+        let left = FlowGrainSweep.origin(300, time: t)
+        let right = FlowGrainSweep.origin(300, time: 1 + t)
+        precondition(abs(left + right + span - 300) < 0.00001)
+        precondition(abs(left - FlowGrainSweep.origin(300, time: 2 - t)) < 0.00001)
+    }
+    precondition(TransferBar.isLive("done") && !TransferBar.isLive("paused"))
+    guard #available(macOS 14.0, *),
+          !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+    let bar = FlowGrainView()
+    bar.frame = NSRect(x: 8, y: 20, width: 300, height: 9)
+    panel.contentView!.addSubview(bar)
+    defer { bar.removeFromSuperview() }
+    func set(_ progress: Double?, running: Bool = true) {
+        bar.update(value: progress, ink: .systemGreen, running: running, task: "download", rtl: false)
+    }
+    set(nil)
+    bar.layoutSubtreeIfNeeded()
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    guard FlowGrainRenderer.shared != nil else { return }
+    let start = bar.sample
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    precondition(start.moving && !start.grains.isEmpty && start.offset < bar.sample.offset)
+    for value in [0.0, 0.01, 0.4, 0.999, 1] {
+        set(value)
+        precondition(abs(bar.sample.level - value * 300) < 0.0001)
+    }
+    try? await Task.sleep(nanoseconds: 1_150_000_000)
+    let filled = bar.sample
+    set(1)
+    try? await Task.sleep(nanoseconds: 160_000_000)
+    precondition(filled.moving && bar.sample.moving && bar.sample.grains != filled.grains)
+    precondition(stride(from: 0, to: filled.grains.count, by: 4).contains {
+        filled.grains[$0] >= 296 && filled.grains[$0] < 300 && filled.grains[$0 + 3] > 0.3
+    })
+    set(1, running: false)
+    precondition(!bar.sample.moving)
+    set(1)
+    precondition(bar.sample.moving)
+    bar.isHidden = true
+    precondition(!bar.sample.moving)
+}
+
 // Exercise AppKit delivery without a controller, a global mouse event or a
 // real download. The selector must not swallow scroll or commit mid-drag.
 @MainActor private func verifySegments(_ panel: NSPanel) async {
@@ -242,6 +299,26 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(layout == FlowSkipLayout(mode: 1, x: 0.37, y: 0.1))
     precondition(FlowSkipLayout.current { $0 == "enableControlBarAutoHide" ? 0 : nil }.delay == 0)
     precondition(FlowSkipLayout.current { $0 == "controlBarAutoHideTimeout" ? 1.2 : nil }.delay == 1.2)
+    do {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let folder = root.appendingPathComponent("plugin", isDirectory: true)
+        let target = folder.appendingPathComponent("layout.json")
+        let missing = try layout.publish(to: folder, previous: nil)
+        precondition(!missing)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        _ = try layout.publish(to: folder, previous: nil)
+        try fm.removeItem(at: target)
+        _ = try layout.publish(to: folder, previous: layout)
+        let restored = try JSONDecoder().decode(FlowSkipLayout.self, from: Data(contentsOf: target))
+        precondition(restored == layout)
+        let alias = root.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: folder)
+        let followed = try layout.publish(to: alias, previous: nil)
+        precondition(!followed)
+    } catch { preconditionFailure("Layout publication: \(error)") }
     let drag = RowMove(from: 1, count: 4, translation: CGSize(width: 13, height: 99))
     precondition(drag.to == 3 && drag.position(2).height == 27 && drag.position(0) == .zero)
     precondition(drag.position(1) == CGSize(width: 13, height: 126))
@@ -375,6 +452,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         let monitorHeight = app.panel.frame.height
         capture(host, "monitor")
         await verifySegments(app.panel)
+        await verifyGrainProgress(app.panel)
         await verifyHistory(app.panel, model: model)
         await verifyTimeline(app.panel)
         precondition(host.view.bounds.width <= 340 && host.view.bounds.height <= 425)
@@ -724,6 +802,9 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         var packed: [Float] = []
         touched.write(into: &packed, level: 116, width: 300)
         precondition(packed.count == touched.grains.count * 4 && packed.allSatisfy { $0.isFinite })
+        for i in stride(from: 0, to: packed.count, by: 4) where packed[i+3] > 0 {
+            precondition(packed[i] < 116, "Particles passed their measured progress")
+        }
         model.settings = false
         model.prefs.playback = nil
         let event = #"{"playing":{"id":"a","title":"Test","paused":false,"values":{"readRate":"0 MB/s"}}}"#

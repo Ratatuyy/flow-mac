@@ -49,10 +49,10 @@ function spans(meta) {
 
 // Only read the layout numbers from our plugin's private data directory.
 // No general file access, shell commands, or paths supplied by video metadata.
-let layout = {mode:0,x:.5,y:.1,delay:2.5}, layoutAt = 0;
+let layout = {mode:0,x:.5,y:.025,delay:2.5}, layoutAt = 0;
 function readLayout(now) {
   if (now < layoutAt || !iina.file) return;
-  layoutAt = now + 800;
+  layoutAt = now + 350;
   try {
     const path = "@data/layout.json";
     if (!iina.file.exists(path)) return;
@@ -75,9 +75,10 @@ function picture(now) {
   return viewport;
 }
 
-let file, marks = [], allowed = new Set(), ready = false, mounted = false;
+let file, marks = [], allowed = null, ready = false, mounted = false;
+let opening = null, override = null, returning = null, prevAt = 0, frameTime = 1/24;
 let notice = null, last = null, undoUntil = 0, prevTime = null, seeking = false;
-let timer, generation = 0, seenPrefs = 0, inFlight = null;
+let timer, metadataProbe = null, generation = 0, seenPrefs = 0, inFlight = null;
 let dismissed = null, token = 0, rendered = "";
 let tracking = false, canObserve = false;
 function paint(value, anticipate = false) {
@@ -110,7 +111,9 @@ function paint(value, anticipate = false) {
     undoLabel: m.c === "sponsor" ? tr("Вернуться к рекламе","Replay ad") : tr("Вернуть фрагмент","Replay"),
     result: m.c === "sponsor" ? tr("Реклама пропущена","Ad skipped") : tr("Пропущено ","Skipped ")+duration,
     title: done ? tr("Пропущено ","Skipped ")+duration : warning,
-    wide: warning.length > 14 || m.b-m.a >= 60,
+    // A mm:ss duration fits the regular pill. Expanding it for every
+    // minute-long ad used to stretch the same stream across an empty gap.
+    wide: warning.length > 14,
     action: done ? tr("Отменить","Undo") : tr("Смотреть","Watch"),
     manual: !!value.manual, skip: tr("Пропустить","Skip"), close: tr("Закрыть","Dismiss"),
     material: pref.get("material"), layout, token,
@@ -129,24 +132,51 @@ function stats(m, sign) {
   pref.set("count", Math.max(0, num("count",1e9)+sign));
   pref.sync();
 }
+// mpv reads start after on_preloaded and before it decodes the first frame.
+// Change only an unset/zero start, never an explicit resume or other seek.
+// Restore our own setting as soon as playback starts, also on failed loads.
+function releaseStart() {
+  const saved = override;
+  override = null;
+  if (saved && mpv.getString("start") === saved.value) mpv.set("start",saved.original);
+}
+function preload() {
+  releaseStart();
+  opening = null;
+  if (!pref.get("enabled")) return;
+  const original = mpv.getString("start");
+  if (original !== "none" && original !== "0") return;
+  const meta = decode(mpv.getNative("metadata"),mpv.getNumber("duration"));
+  const mark = meta && spans(meta)[0];
+  if (!mark || mark.a !== 0 || mark.b >= meta.duration) return;
+  mpv.set("start",String(mark.b));
+  const value = mpv.getString("start");
+  if (value === original) return;
+  override = {original,value};
+  opening = {meta,mark};
+}
 function restore() {
-  if (!last) return;
+  if (!last || inFlight || returning) return;
   const m = last;
-  allowed.add(m.a);
-  last = inFlight = dismissed = null;
+  returning = {mark:m, at:Date.now()};
+  dismissed = null;
   paint(null);
-  stats(m,-1);
   mpv.command("seek",[String(m.from ?? m.a),"absolute+exact"]);
 }
 function skip(m, now, from=m.a) {
-  last = inFlight = {...m,from};
-  undoUntil = now+num("after",30)*1000;
+  allowed = dismissed = null;
+  inFlight = {mark:{...m,from}, at:now, retries:1};
   mpv.command("seek",[String(m.b),"absolute+exact"]);
-  stats(last,1);
+}
+function confirm(m, now) {
+  last = m;
+  undoUntil = now+num("after",30)*1000;
+  stats(m,1);
+  readLayout(now);
   paint(!pref.get("quiet") && pref.get("undo") && now<undoUntil ? {mark:last,done:true,fill:1} : null);
 }
 function act(input) {
-  if (!notice || !input || input.token !== token ||
+  if (inFlight || !notice || !input || input.token !== token ||
       input.id !== generation+":"+notice.mark.a || !pref.get("enabled") || pref.get("quiet")) return;
   const m = notice.mark;
   if (notice.done && input.op === "close") { paint(null); return; }
@@ -157,7 +187,7 @@ function act(input) {
     if (input.op === "close") { dismissed = m; paint(null); }
   } else if (input.op === "primary") {
     if (notice.done) restore();
-    else { allowed.add(m.a); paint(null); }
+    else { allowed = m; paint(null); }
   }
 }
 
@@ -171,19 +201,64 @@ function tick() {
     marks = spans(file);
     seenPrefs = now+750;
   }
+  // time-pos can already be the requested target while mpv is still seeking.
+  // Wait for a settled position before recording a skip or a manual choice.
+  if (mpv.getFlag("seeking")) return 32;
   const prev = prevTime;
+  const elapsed = prev === null ? 0 : Math.max(0,(now-prevAt)/1000);
   prevTime = t;
-  const manual = seeking || (prev !== null && (t < prev-.25 || t-prev > Math.max(1.5,speed)));
+  prevAt = now;
+  const moved = prev !== null && (t < prev-.12 ||
+    t-prev > Math.max(1.5,speed,elapsed*speed+.5));
+  const manual = seeking || moved;
   seeking = false;
-  if (!pref.get("enabled")) { paint(null); return; }
-  // Automatic skips can play again after rewinding. Explicit "Watch" and
-  // "Undo" decisions last until the next file, even across another seek.
-  if (inFlight && (t >= inFlight.b || t < inFlight.a - .25)) inFlight = null;
-  if (dismissed && (t < dismissed.a || t >= dismissed.b)) dismissed = null;
-  const m = marks.find(row => row.b > t && (!inFlight || row.a !== inFlight.a));
+  if (!pref.get("enabled")) { inFlight = returning = allowed = null; paint(null); return; }
+  const undoing = !!returning;
+  if (returning) {
+    const m = returning.mark;
+    if (t >= m.a-frameTime && t < m.b) {
+      allowed = m;
+      last = null;
+      stats(m,-1);
+    } else if (now-returning.at < 750) return 32;
+    returning = null;
+  }
+  if (inFlight) {
+    const {mark,at} = inFlight;
+    if (t >= mark.b-frameTime/2 && t <= mark.b+Math.max(.45,elapsed*speed+.1)) {
+      inFlight = null;
+      confirm(mark,now);
+      return 32;
+    }
+    if (t >= mark.a-.2 && t < mark.b && !moved) {
+      if (now-at < 300) return 32;
+      if (inFlight.retries > 0) {
+        inFlight.retries--;
+        inFlight.at = now;
+        mpv.command("seek",[String(mark.b),"absolute+exact"]);
+        return 32;
+      }
+      // Failed seek. Keep a manual skip available without retrying in a loop.
+      allowed = mark;
+    }
+    inFlight = null;
+    paint(null);
+  }
+  // Seeking away dismisses the previous confirmation, not its menu hotkey.
+  if (notice?.done && (moved || t < notice.mark.b-frameTime)) paint(null);
+  // Watch/Undo belongs to a single traversal, including a deliberate seek
+  // into the segment. Crossing its end or rewinding before it arms it again.
+  const replay = prev !== null && t <= .08 && prev > t+.12;
+  if (allowed && !undoing && (t >= allowed.b || (t < allowed.a && (manual || prev >= allowed.a)) ||
+      (replay && allowed.a === 0))) allowed = null;
+  if (dismissed && (!allowed || t < dismissed.a || t >= dismissed.b)) dismissed = null;
+  // A paused exact seek may land on the closest frame just before the end.
+  const m = marks.find(row => row.b > t && !(last?.a === row.a && t >= row.b-frameTime/2));
   const quiet = pref.get("quiet");
-  if (m && t >= m.a && (manual || (prev === null && t > m.a+.3))) allowed.add(m.a);
-  if (m && allowed.has(m.a) && t >= m.a) {
+  const explicit = prev === null && mpv.getString && Number(mpv.getString("start")) > 0;
+  const fromStart = m && m.a === 0 && ((!explicit && prev === null) || replay || t <= .08);
+  if (m && t >= m.a && !fromStart && (manual || (prev === null && t > m.a+.3))) allowed = m;
+  if (m && allowed?.a === m.a && t >= m.a) {
     if (!quiet && dismissed?.a !== m.a) {
       readLayout(now);
       paint({mark:m,manual:true,fill:0});
@@ -194,13 +269,20 @@ function tick() {
   const secondsBefore = !quiet && pref.get("notice") ? warningSeconds() : 0;
   const lead = secondsBefore*speed;
   if (notice?.done) readLayout(now);
-  const upcoming = m && !allowed.has(m.a);
-  if (upcoming && !paused && t >= m.a-.025*speed) {
+  const upcoming = m && allowed?.a !== m.a;
+  // Budget one display refresh for the hand-off to the overlay. Keep the
+  // countdown tied to media time, including speed changes and pauses.
+  const presentation = paused ? 0 : Math.min(.06,frameTime/2 + speed/60);
+  // mpv's reported time can be a frame behind the surface. Allow for a
+  // timer tick and the queued frames IINA can display while seeking. Keep
+  // the target exact and do not anticipate other types of chapter cuts.
+  const advance = Math.min(.2,frameTime + (m?.c==="sponsor" ? .075 : .018)*speed);
+  if (upcoming && !paused && t >= m.a-advance) {
     readLayout(now);
     skip(m,now);
-  } else if (upcoming && lead && t >= m.a-lead) {
+  } else if (upcoming && lead && t >= m.a-lead-presentation) {
     readLayout(now);
-    paint({mark:m,done:false,paused,lead:secondsBefore,fill:Math.min(1,1-(m.a-t)/lead)});
+    paint({mark:m,done:false,paused,lead:secondsBefore,fill:Math.max(0,Math.min(1,1-(m.a-t)/lead))});
   } else if (notice?.done && now < undoUntil && !quiet && pref.get("undo")) {
     paint(notice);
   } else {
@@ -209,21 +291,23 @@ function tick() {
       until>=0 && until<Math.min(layout.delay,5)+.25 && pref.get("position")==="auto";
     paint(null,anticipate && layout.delay>0);
   }
-  // Use the fine timer one coarse tick before the warning, even at 2x.
-  return upcoming && m.a-t < lead+.3*speed;
+  // Poll more closely at the boundary even when notices are disabled.
+  if (upcoming && !paused && (m.a-t < .2*speed ||
+      (lead && m.a-t > lead && m.a-t < lead+.12*speed))) return 12;
+  if (upcoming && m.a-t < lead+.3*speed) return 32;
 }
 function step() {
   if (!file) return;
-  const near = tick() || notice;
-  timer = setTimeout(step, notice?.manual ? 120 : near ? 32 : 250);
+  const wait = tick();
+  timer = setTimeout(step, wait || (notice?.manual ? 120 : notice ? 32 : 250));
 }
 function reset() {
   generation++;
   if (timer) clearTimeout(timer);
-  timer = file = prevTime = last = inFlight = null;
+  timer = metadataProbe = file = prevTime = last = inFlight = null;
   marks = [];
   dismissed = null;
-  allowed.clear();
+  allowed = returning = null;
   viewportAt = seenPrefs = undoUntil = 0;
   seeking = false;
   paint(null);
@@ -231,11 +315,21 @@ function reset() {
 function readFile() {
   reset();
   const current = generation;
+  const prepared = opening;
+  opening = null;
+  const fps = mpv.getNumber("container-fps");
+  frameTime = Number.isFinite(fps) && fps >= 10 ? 1/fps : 1/24;
   function attempt(n) {
     if (current !== generation) return;
-    file = decode(mpv.getNative("metadata"),mpv.getNumber("duration"));
-    if (file) { readLayout(Date.now()); step(); }
-    else if (n < 3) timer = setTimeout(() => attempt(n+1), 450);
+    file = prepared?.meta || decode(mpv.getNative("metadata"),mpv.getNumber("duration"));
+    if (file) {
+      metadataProbe = null;
+      // If mpv ignored start, seek as soon as its actual position settles.
+      if (prepared) inFlight = {mark:prepared.mark,at:0,retries:1};
+      readLayout(Date.now());
+      step();
+    } else if (n < 8) timer = setTimeout(() => attempt(n+1), n<3 ? 60 : 400);
+    else metadataProbe = () => attempt(n);
   }
   attempt(0);
 }
@@ -264,7 +358,21 @@ function mount() {
 event.on("iina.window-loaded",mount);
 event.on("iina.file-started",reset);
 event.on("iina.file-loaded",readFile);
-event.on("mpv.end-file",reset);
+// Synchronous IINA hooks are continued by the host after the callback.
+if (mpv.addHook && mpv.getString && mpv.set) {
+  mpv.addHook("on_preloaded",50,preload);
+  mpv.addHook("on_unload",50,() => { releaseStart(); opening = null; });
+}
+function wake() {
+  if (!file) return;
+  if (timer) clearTimeout(timer);
+  step();
+}
+event.on("mpv.playback-restart",() => { releaseStart(); wake(); });
+event.on("mpv.metadata.changed",() => metadataProbe?.());
+event.on("mpv.pause.changed",wake);
+event.on("mpv.speed.changed",wake);
+event.on("mpv.end-file",() => { releaseStart(); opening = null; reset(); });
 event.on("mpv.seek",() => { if (file) seeking = true; });
 event.on("iina.window-will-close",() => { reset(); mounted = ready = false; });
 

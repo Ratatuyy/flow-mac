@@ -5,6 +5,8 @@ const assert = require("node:assert/strict"), vm = require("node:vm");
 const dir = path.join(__dirname, "../flow/skip_plugin");
 const prefs = JSON.parse(fs.readFileSync(path.join(dir,"Info.json"))).preferenceDefaults;
 const events = {}, messages = {}, controls = [], jumps = [], tags = {}, timers = new Map();
+const hooks = {};
+let startOption="none", playerSeeking=false;
 let delay, clickable = false, serial = 0, time = 0, paused = false, speed = 1, banner, now = 0, respond;
 const click = (op="primary",message=banner) => messages.action({op,id:message.id,token:message.token});
 const iina = {
@@ -13,7 +15,10 @@ const iina = {
   overlay: {loadFile(){}, setClickable(v){clickable=v;}, show(){}, postMessage(k,v){ if (k === "paint") banner=v; },
     onMessage(k,fn){ messages[k]=fn; }},
   event:{on(k,fn){ events[k]=fn; }},
-  mpv:{getNative(k){return k==="osd-dimensions"?{h:1000,mb:65}:tags;},getFlag(){return paused;},
+  mpv:{getNative(k){return k==="osd-dimensions"?{h:1000,mb:65}:tags;},getFlag(k){return k==="seeking"?playerSeeking:paused;},
+    addHook(k,p,fn){hooks[k]=fn;},
+    getString(k){assert.equal(k,"start");return startOption;},
+    set(k,v){assert.equal(k,"start");startOption=v;},
     getNumber(k){return {"time-pos":time,speed,duration:100}[k];},
     command(k,[s,mode]){assert.equal(k,"seek");assert.equal(mode,"absolute+exact");jumps.push(Number(s));}},
   core:{window:{fullscreen:true},seekTo(n){jumps.push(n);}, osd(){}},
@@ -70,6 +75,8 @@ paused=false;
 frame(5);
 frame(5);
 assert.deepEqual(jumps,[13]);
+assert.equal(prefs.count,0);
+frame(13);
 assert.equal(prefs.saved,8);
 assert.equal(banner.id,warningId);
 assert.equal(banner.title,"Пропущено 8 с");
@@ -80,9 +87,9 @@ assert.equal(jumps.length,1);
 click();
 assert.deepEqual(jumps,[13,5]);
 assert.equal(clickable,false);
+frame(5.1);
 assert.equal(prefs.count,0);
 assert.equal(prefs.saved,0);
-frame(5.1);
 assert.equal(banner.manual,true);
 assert.equal(banner.skip,"Пропустить");
 assert.equal(jumps.length,2);
@@ -114,13 +121,14 @@ assert.equal(jumps.length,3);
 assert.equal(banner.manual,true);
 frame(7);
 click("skip");
+frame(13);
 assert.equal(jumps.pop(),13);
 assert.equal(prefs.saved,6);
 assert.equal(banner.title,"Пропущено 6 с");
 click();
 assert.equal(jumps.pop(),7);
-assert.equal(prefs.saved,0);
 frame(7);
+assert.equal(prefs.saved,0);
 assert.equal(banner.manual,true);
 click("close");
 frame(8);
@@ -137,6 +145,7 @@ events["mpv.seek"]();
 frame(3);
 frame(5);
 assert.equal(jumps.pop(),13);
+frame(13);
 controls[0].fn();
 assert.equal(jumps.at(-1),5);
 assert.equal(controls[0].opts.keyBinding,"Alt+z");
@@ -177,6 +186,7 @@ setImmediate(()=>{
   frame(4);
   assert.equal(banner.classic,true);
   frame(5);
+  frame(13);
   click("close");
   assert.equal(clickable,false);
   frame(13);
@@ -188,6 +198,7 @@ setImmediate(()=>{
   assert.equal(delay,32);
   frame(4);
   frame(5);
+  frame(13);
   assert.equal(banner.action,"Undo");
   now+=6000;
   frame(14);
@@ -208,6 +219,9 @@ setImmediate(()=>{
       frame(30-(lead+.2)*speed);
       assert.equal(delay,32);
       assert.equal(clickable,false);
+      frame(30-(lead+.1)*speed);
+      assert.equal(delay,12);
+      assert.equal(clickable,false);
       frame(30-lead*speed);
       assert.equal(clickable,true);
       assert.equal(banner.lead,lead);
@@ -217,6 +231,7 @@ setImmediate(()=>{
       assert.equal(banner.fill,.5);
       frame(30-.25*speed);
       frame(30);
+      frame(36);
       assert.equal(jumps.pop(),36);
       assert.equal(banner.done,true);
       assert.equal(banner.assembly,prefs.assembly);
@@ -233,7 +248,7 @@ setImmediate(()=>{
     prefs.motion=motion;
     prefs.matchExit=motion!=="classic";
     load({...info,segments:[[5,13,"sponsor"]]});
-    frame(4);frame(5);
+    frame(4);frame(5);frame(13);
     assert.equal(banner.done,true);
     assert.equal(banner.motion,["unknown","current",undefined].includes(motion)?"glide":motion);
     assert.equal(banner.matchExit,prefs.matchExit);
@@ -263,6 +278,170 @@ setImmediate(()=>{
   assert.equal(clickable,true);
   events["mpv.end-file"]();
   assert.equal(clickable,false);
+  // Start at the end of an opening sponsor without rendering its first frame.
+  // Simulate the ordering of IINA callbacks, including mpv's own initial seek.
+  prefs.language="ru";
+  prefs.lead=5;
+  prefs.after=4;
+  prefs.count=prefs.saved=0;
+  jumps.length=0;
+  const opening={...info,segments:[[0,8.605,"sponsor"],[30,36,"sponsor"]]};
+  tags.COMMENT="FlowSkip1:"+JSON.stringify(opening);
+  hooks.on_preloaded();
+  assert.equal(startOption,"8.605");
+  events["iina.file-started"]();
+  time=8.605;
+  playerSeeking=true;
+  events["iina.file-loaded"]();
+  events["mpv.seek"]();
+  assert.equal(prefs.count,0);
+  playerSeeking=false;
+  time=8.62;
+  events["mpv.playback-restart"]();
+  assert.equal(startOption,"none");
+  assert.deepEqual(jumps,[]);
+  assert.equal(prefs.count,1);
+  assert.equal(prefs.saved,8.605);
+  assert.equal(banner.done,true);
+  click();
+  assert.deepEqual(jumps,[0]);
+  events["mpv.seek"]();
+  frame(0);
+  assert.equal(banner.manual,true);
+  assert.equal(prefs.count,0);
+  frame(.75);
+  frame(1.5);
+  assert.deepEqual(jumps,[0]);
+  // Restarting from zero is different from intentionally seeking inside it.
+  events["mpv.seek"]();
+  frame(0);
+  assert.deepEqual(jumps,[0,8.605]);
+  frame(8.62);
+  events["mpv.seek"]();
+  frame(2);
+  assert.equal(banner.manual,true);
+  frame(9);
+  events["mpv.seek"]();
+  frame(0);
+  assert.equal(jumps.length,3);
+  frame(8.62);
+  assert.equal(banner.done,true);
+  events["mpv.seek"]();
+  frame(22);
+  assert.equal(banner.hide,true);
+  frame(25);
+  assert.equal(banner.fill,0);
+  click();
+  frame(30);
+  assert.equal(banner.manual,true);
+  click("close");
+  frame(31);
+  assert.equal(banner.hide,true);
+  events["mpv.seek"]();
+  frame(24);
+  frame(25);
+  assert.equal(banner.action,"Смотреть");
+  frame(29.85);
+  assert.equal(delay,12);
+  assert.equal(jumps.length,3);
+  frame(29.90);
+  assert.equal(jumps.pop(),36);
+  assert.equal(prefs.count,2);
+  playerSeeking=true;
+  events["mpv.seek"]();
+  frame(36);
+  assert.equal(prefs.count,2);
+  playerSeeking=false;
+  events["mpv.playback-restart"]();
+  assert.equal(prefs.count,3);
+  assert.equal(banner.done,true);
+  events["mpv.seek"]();
+  frame(24);
+  assert.equal(banner.hide,true);
+  controls[0].fn();
+  assert.equal(jumps.pop(),30);
+  frame(30);
+  assert.equal(banner.manual,true);
+  frame(33);
+  frame(36);
+  events["mpv.seek"]();
+  frame(24);
+  frame(25);
+  frame(29.96);
+  assert.equal(jumps.pop(),36);
+  frame(36);
+  assert.equal(prefs.count,3);
+  events["mpv.end-file"]();
+  // Explicit resume and option changes by other plugins must survive.
+  startOption="3";
+  hooks.on_preloaded();
+  assert.equal(startOption,"3");
+  time=3;
+  events["iina.file-loaded"]();
+  assert.equal(banner.manual,true);
+  events["mpv.playback-restart"]();
+  assert.equal(startOption,"3");
+  events["mpv.end-file"]();
+  startOption="none";
+  hooks.on_preloaded();
+  startOption="45";
+  hooks.on_unload();
+  assert.equal(startOption,"45");
+  startOption="none";
+  hooks.on_preloaded();
+  hooks.on_unload();
+  assert.equal(startOption,"none");
+  // Metadata may arrive after playback starts. It must not turn an opening
+  // sponsor into a manual seek or accept file-supplied arbitrary commands.
+  tags.COMMENT="";
+  hooks.on_preloaded();
+  events["iina.file-loaded"]();
+  frame(.3);
+  for(let n=1;n<=8;n++)frame(n*.4);
+  assert.equal(timers.size,0);
+  tags.COMMENT="FlowSkip1:"+JSON.stringify(opening);
+  events["mpv.metadata.changed"]();
+  assert.equal(jumps.pop(),8.605);
+  frame(8.62);
+  assert.equal(banner.done,true);
+  // A rejected seek retries once without claiming a skip or looping.
+  const savedCount=prefs.count;
+  jumps.length=0;
+  load({...info,segments:[[12,18,"sponsor"]]});
+  frame(11.95);
+  frame(12);
+  assert.equal(jumps.length,1);
+  now+=300;frame(12.3);
+  now+=300;frame(12.6);
+  now+=300;frame(12.9);
+  assert.deepEqual(jumps,[18,18]);
+  assert.equal(prefs.count,savedCount);
+  assert.equal(banner.manual,true);
+  click("skip");
+  frame(18);
+  assert.equal(prefs.count,savedCount+1);
+  events["mpv.end-file"]();
+  // The clock must remain tied to playback under slow polling, speed
+  // changes, and pause. A delayed tick isn't itself a deliberate seek.
+  jumps.length=0;
+  load({...info,segments:[[12,18,"sponsor"]]});
+  frame(6);
+  speed=2;
+  events["mpv.speed.changed"]();
+  assert.equal(banner.fill,.4);
+  paused=true;
+  events["mpv.pause.changed"]();
+  assert.equal(banner.paused,true);
+  now+=5000;frame(6);
+  assert.equal(banner.fill,.4);
+  paused=false;
+  events["mpv.pause.changed"]();
+  now+=3100;frame(12.2);
+  assert.deepEqual(jumps,[18]);
+  frame(18);
+  speed=1;
+  events["mpv.end-file"]();
+  assert.equal(timers.size,0);
   console.log("Flow Skip player events verified");
 });
 
@@ -270,6 +449,8 @@ setImmediate(()=>{
 // The controls and the ink live in different layers of IINA's WebView.
 {
   const page=fs.readFileSync(path.join(dir,"overlay.html"),"utf8");
+  assert.match(page, /id="done">[^]*?class="dismiss" data-clickable data-op="primary"/);
+  assert.match(page, /id="watch">[^]*?class="dismiss" data-clickable data-op="close"/);
   const js=page.match(/<script>([\s\S]*?)<\/script>/)[1];
   const listeners={},actions=[];
   const pill={addEventListener(){},matches:()=>false,
@@ -316,6 +497,13 @@ setImmediate(()=>{
   queued();
   run('current={position:"auto",layout:{mode:0,x:.5,y:.1},inset:0};place()');
   assert.equal(pill.style['--y'],"281px");
+  pill.offsetWidth=180;
+  run('drawnWidth=180;drawnHeight=32;');
+  box.innerWidth=900;
+  listeners.resize({type:"resize"});
+  assert.equal(pill.style['--x'],"450px","a resize must move the live field without rebuilding it");
+  box.innerWidth=800;
+  listeners.resize({type:"resize"});
   assert.equal(box.iina._hitTest(130,129),true);
   assert.equal(box.iina._hitTest(110,128),false);
   queued();
@@ -330,6 +518,8 @@ setImmediate(()=>{
     clock+=2495;run("settle()");
     assert.equal(pill.style['--y'],top,"hold until the IINA idle timeout");
     clock+=6;run("settle()");
+    assert.equal(pill.style['--y'],top,"ignore one-frame reversals at the start of the fade");
+    clock+=65;run("settle()");
     assert.equal(pill.style['--y'],"401px");
     box.iina._hitTest(451,170);
     assert.equal(pill.style['--y'],top);
@@ -341,7 +531,17 @@ setImmediate(()=>{
   box.iina._hitTest(470,210);queued();
   clock+=3100;run("current.inset=.1;settle()");
   assert.equal(pill.style['--y'],"356px","stay inside the picture");
+  run("current.inset=.2;controls(true)");
+  assert.equal(pill.style['--y'],"311px","lower controls in a black bar must not pull the banner down");
+  run("current.layout.mode=1;place()");
+  assert.equal(pill.style['--y'],"107px","stay in the picture below the upper controls");
+  run("controls(false)");
   run("current.inset=0;current.layout.mode=0;current.layout.x=.3;current.layout.y=.9;delay=0;settle()");
   assert.equal(pill.style['--y'],"104px","use the space below a high island");
   assert.equal(pill.style['--x'],"240px");
+  run('delay=2500;activeUntil=performance.now()-120;px=py=undefined;controls(false)');
+  box.iina._hitTest(390,180);
+  assert.equal(run("visible"),false,"a first hit test during auto-hide is not mouse movement");
+  box.iina._hitTest(391,180);
+  assert.equal(run("visible"),true,"real movement must lift immediately");
 }

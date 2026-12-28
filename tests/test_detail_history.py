@@ -208,9 +208,15 @@ async def test_live_tooltip_survives_chart_refresh(monkeypatch, tmp_path):
 
 
 async def test_details_estimates_upload_eta_when_heartbeat_has_no_eta(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
     monkeypatch.setattr('flow.ui.remotes', lambda: [])
     db = Database();jid = own(db, tmp_path);db.update(jid, state='uploading')
-    sample(db, jid, time.time(), 10, 100)
+    # There is no worker to renew this heartbeat during UI startup.
+    at = time.time()
+    clock = SimpleNamespace(time=lambda: at + 1)
+    monkeypatch.setattr('flow.queue_stats.time', clock)
+    sample(db, jid, at, 10, 100)
     app = FlowApp()
     async with app.run_test(size=(120, 42)) as pilot:
         app.push_screen(Details(db.get(jid)));await pilot.pause()

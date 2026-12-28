@@ -9,8 +9,8 @@ body { margin:0; background:transparent; pointer-events:none; -webkit-user-selec
   letter-spacing:-.01em; color:white; text-shadow:0 1px 2px #0004 }
 #pill {
   width:min(14.4em,96vw); height:2.56em; border-radius:999px;
-  position:fixed; top:0; left:0; isolation:isolate;
-  translate:var(--x,50vw) var(--y,70vh);
+  position:fixed; top:0; left:0; isolation:isolate; will-change:opacity;
+  translate:var(--x,50vw) var(--y,calc(100vh - 3.9em));
   opacity:0; transform:translate(-50%,0) scale(.922);
   transition:opacity 255ms ease, transform 295ms cubic-bezier(.5,0,.65,.5)
 }
@@ -27,15 +27,11 @@ body { margin:0; background:transparent; pointer-events:none; -webkit-user-selec
 }
 #glass,.liquid {position:absolute; inset:0; border-radius:inherit; overflow:hidden; pointer-events:none}
 #glass {
-  /* A uniform translucent tint keeps the picture visible. WebKit can switch
-     backdrop roots when the parent reaches full opacity, darkening one frame. */
-  background:rgb(96 103 112 / var(--density,.28));opacity:var(--glass,1)
-}
-#pill[data-material="flow"] #glass {
-  background:rgb(40 43 49 / var(--density));
+  background:rgb(87 97 110 / var(--density,.28));opacity:var(--glass,1);
   -webkit-backdrop-filter:blur(6px) saturate(86%) brightness(.82);
   backdrop-filter:blur(6px) saturate(86%) brightness(.82)
 }
+#pill[data-material="flow"] #glass {background:rgb(40 43 49 / var(--density))}
 #pill[data-accent="graphite"] {color:#eee}
 #pill[data-accent="slate"] {color:#def}
 #pill[data-material="pearl"] #glass {background:rgb(242 245 250 / min(1,var(--density) + .25));backdrop-filter:blur(6px) saturate(86%)}
@@ -109,7 +105,7 @@ button:active { opacity:.55; transform:scale(.96) }
   <div class="line" id="ad"><span id="category" class="label"></span><span class="label time"></span><button data-clickable data-op="primary"><span class="label"></span></button></div>
   <div class="line" id="done">
     <button class="wide" data-clickable data-op="primary" aria-label="Вернуться к рекламе"><span class="label">Реклама пропущена<i></i></span><span>Вернуться к рекламе</span></button>
-    <button class="dismiss" data-clickable data-op="close" aria-label="Закрыть"><svg viewBox="0 0 12 12"><path d="M2 2l8 8 M10 2l-8 8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/></svg></button>
+    <button class="dismiss" data-clickable data-op="primary" aria-label="Вернуться к рекламе"><svg viewBox="0 0 12 12"><path d="M2 2l8 8 M10 2l-8 8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/></svg></button>
   </div>
   <div class="line" id="watch">
     <button class="wide" data-clickable data-op="skip">Пропустить</button>
@@ -140,7 +136,9 @@ function controls(show) {
 function settle() {
   clearTimeout(hideTimer); hideTimer=0;
   if(!delay){controls(true);return;}
-  const remaining=activeUntil-performance.now();
+  // When the OSC fades out, WebKit may issue a new hit test in the next
+  // frame. Let it settle before descending. Lifts still start immediately.
+  const remaining=activeUntil+64-performance.now();
   if(remaining>1) { hideTimer=setTimeout(settle,remaining);return; }
   if(!onControls && !nearPill && !pill.matches(':hover')) controls(false);
 }
@@ -184,7 +182,11 @@ function observePointer(){
   function observe(x,y){
     const button=!!current && hit.call(this,x,y);
     if(Number.isFinite(x) && Number.isFinite(y) && (x!==px || y!==py)){
+      // The fading controls may expose a stationary pointer to WebKit for
+      // the first time. A hit test alone then isn't evidence of movement.
+      const initial=px===undefined;
       px=x;py=y;movedAt=performance.now();
+      if(initial && delay && Math.abs(movedAt-activeUntil)<400)return button;
       if(!visible && !pending)activity({clientX:x,clientY:y},movedAt);
       else if(!pending)pending=requestAnimationFrame(()=>{
         pending=0;
@@ -196,8 +198,14 @@ function observePointer(){
   try { iina._hitTest=observe; observed=iina._hitTest===observe; } catch (_) {}
   return observed;
 }
-function redraw(){
-  if(current){place();render(current,true,true);}
+let drawnWidth=0,drawnHeight=0;
+function redraw(event){
+  if(!current)return;
+  place();
+  // IINA resizes the video surface when it changes the controls. Moving
+  // an unchanged capsule must not restart the stream or finish the caption.
+  if(event?.type==="resize" && drawnWidth===pill.offsetWidth && drawnHeight===pill.offsetHeight)return;
+  render(current,true,true);
 }
 addEventListener('resize',redraw);
 const watch=document.querySelector('#ad button');
@@ -226,7 +234,7 @@ reduced.addEventListener('change',redraw);
 document.documentElement.addEventListener('mouseleave',()=>{
   if(grains)grains.cursor=null;
   if(pending)cancelAnimationFrame(pending);
-  px=py=undefined;pending=0;nearPill=onControls=false;activeUntil=0;settle();
+  px=py=undefined;pending=0;nearPill=onControls=false;activeUntil=performance.now();settle();
 });
 pill.addEventListener('mouseleave',()=>settle());
 function island(l){
@@ -254,18 +262,18 @@ function place() {
   // Clear the lower controls during their fade-in. The longer journey to
   // the top bar and the return to the picture edge can ease in gradually.
   const long=y<h*.5, lifting=visible && !long;
-  pill.style.setProperty('--travel',long?'450ms':lifting?'180ms':'385ms');
+  pill.style.setProperty('--travel',long?'450ms':lifting?'180ms':'321ms');
   pill.style.setProperty('--path',long?'cubic-bezier(.29,.22,.24,1)':
     lifting?'cubic-bezier(.25,.59,.18,1)':descent);
-  if (!visible && current.position==="auto") {
-    x=w/2;
-    // OSD margins scale with the drawable. Before mpv has reported them,
-    // derive the picture edge from the displayed aspect ratio.
-    const bottom=current.inset==null ?
-      (current.aspect>0?Math.max(0,(h-w/current.aspect)/2):0) : current.inset*h;
-    const gap=Math.min(38,Math.max(17,Math.round((h-2*bottom)*.036)));
-    y=Math.round(h-bottom-height-gap);
-  }
+  // Reserve the picture margin even when the controls are visible. A bar
+  // wholly inside the letterbox must not pull the banner out of the picture.
+  const bottom=current.inset==null ?
+    (current.aspect>0?Math.max(0,(h-w/current.aspect)/2):0) : current.inset*h;
+  const gap=Math.min(38,Math.max(17,Math.round((h-2*bottom)*.036)));
+  const low=Math.round(h-bottom-height-gap);
+  if (!visible && current.position==="auto") { x=w/2; y=low; }
+  else if (mode===1) y=Math.max(y,Math.round(bottom+gap));
+  else if (mode===2 || !long) y=Math.min(y,low);
   pill.style.setProperty('--x',x+'px');
   pill.style.setProperty('--y',Math.max(4,Math.min(h-height-4,y))+'px');
 }
@@ -284,6 +292,7 @@ function inkColor(){
 }
 function render(p,reset,settled=false) {
   if(document.hidden || !reset && (p.done || p.manual))return;
+  if(reset){drawnWidth=pill.offsetWidth;drawnHeight=pill.offsetHeight;}
   const pale=p.material==="pearl";
   const animated=grains && !p.classic && !reduced.matches;
   const text=animated && p.dissolve && lettering.ctx;
@@ -292,7 +301,7 @@ function render(p,reset,settled=false) {
     if(p.done && text){
       const mask=FlowGrains.LetterField.raster(document.querySelector("#done"),pill.offsetWidth,pill.offsetHeight);
       if(mask){
-        lettering.gather(mask,grains.field,p.fillStyle,p.after,inkColor(),settled,p.assembly,p.motion,p.matchExit);
+        lettering.gather(mask,grains.field,p.fillStyle,p.after,inkColor(),settled || !grains.field,p.assembly,p.motion,p.matchExit);
         grains.stop();
         return;
       }
@@ -335,7 +344,10 @@ function content(p){
   undo.children[0].replaceChildren(document.createTextNode(p.result),document.createElement('i'));
   undo.title=p.undoLabel;
   undo.children[1].textContent=p.undoLabel;
-  for(const x of document.querySelectorAll('.dismiss'))x.setAttribute('aria-label',p.close);
+  const replay=document.querySelector('#done .dismiss');
+  replay.setAttribute('aria-label',p.undoLabel);
+  replay.title=p.undoLabel;
+  document.querySelector('#watch .dismiss').setAttribute('aria-label',p.close);
   const sizes=p.full?{small:13,regular:15,large:17.5}:{small:11.5,regular:12.5,large:15.5};
   document.documentElement.style.setProperty('--size',(sizes[p.size]||sizes.regular)+'px');
   pill.style.setProperty('--density',Math.min(1,Math.max(10,p.opacity)/100+.08));

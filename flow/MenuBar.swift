@@ -1640,23 +1640,29 @@ struct FlowSkipLayout: Codable, Equatable {
                     delay: automatic ? min(600, max(0.1, delay)) : 0)
     }
 
+    // IINA can replace the plugin's data directory while the menu stays
+    // alive. An unchanged layout in memory does not mean the file survived.
+    func publish(to folder: URL, previous: Self?) throws -> Bool {
+        let target = folder.appendingPathComponent("layout.json")
+        let fm = FileManager.default
+        guard previous != self || !fm.fileExists(atPath: target.path) else { return true }
+        guard folder.resolvingSymlinksInPath().path == folder.path,
+              fm.fileExists(atPath: folder.path) else { return false }
+        try JSONEncoder().encode(self).write(to: target, options: .atomic)
+        return true
+    }
+
     static func observe() -> DispatchSourceTimer {
         let queue = DispatchQueue(label: "flow.skip.layout", qos: .utility)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             "Library/Application Support/com.colliderli.iina/plugins/.data/com.flow.manager.skip")
-        let target = folder.appendingPathComponent("layout.json")
         var saved: Self?
         timer.setEventHandler {
             guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.colliderli.iina").isEmpty,
                   FileManager.default.fileExists(atPath: folder.path) else { saved = nil; return }
             let layout = current { CFPreferencesCopyAppValue($0 as CFString, "com.colliderli.iina" as CFString) as? NSNumber }
-            guard saved != layout, folder.resolvingSymlinksInPath() == folder,
-                  let data = try? JSONEncoder().encode(layout) else { return }
-            do {
-                try data.write(to: target, options: .atomic)
-                saved = layout
-            } catch { return }
+            saved = (try? layout.publish(to: folder, previous: saved)) == true ? layout : nil
         }
         timer.schedule(deadline: .now(), repeating: 1, leeway: .milliseconds(200))
         timer.resume()

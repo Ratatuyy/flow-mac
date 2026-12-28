@@ -6,6 +6,35 @@ import AppKit
 import Metal
 import QuartzCore
 
+// The same stream runs continuously in both modes. For an unknown duration
+// the soft ends of the stream trade places without restarting its simulation.
+struct FlowGrainSweep {
+    static func span(_ width: CGFloat) -> CGFloat { width * 0.64 }
+    static func origin(_ width: CGFloat, time: Double) -> CGFloat {
+        width * (0.5 - 0.36 * cos(time * .pi)) - span(width) / 2
+    }
+
+    // The download field thins linearly towards the front. Its integrated
+    // density gives a uniform stream whose two ends have the same weight.
+    static func position(_ x: Float) -> Float {
+        let thinning = FlowGrainField.thinning
+        return x * (1 - x * thinning / 2) / (1 - thinning / 2)
+    }
+
+    static func sourcePosition(_ x: Float) -> Float {
+        let thinning = FlowGrainField.thinning
+        return (1 - sqrtf(max(0, 1 - 2 * thinning * x * (1 - thinning / 2)))) / thinning
+    }
+
+    static func opacity(_ x: Float, life: Float) -> Float {
+        // Each grain lives for a different portion of the sweep. Taper the
+        // number of visible grains, not just the brightness of a moving strip.
+        let bell = max(0, 4 * x * (1 - x))
+        let exposure = min(1, max(0, (bell * bell - 0.75 * life) * 4))
+        return exposure * exposure * (3 - 2 * exposure)
+    }
+}
+
 struct FlowGrainField {
     struct Grain {
         var x: Float
@@ -16,7 +45,8 @@ struct FlowGrainField {
         var tone: Float
         var pace: Float
         var age: Float
-        var stop: Float
+        let stop: Float
+        let life: Float
         var far: Bool
         var passed: Bool
         var fading: Bool
@@ -72,24 +102,16 @@ struct FlowGrainField {
         return Float(state >> 40) / 16_777_216
     }
 
-    private mutating func sample() -> Float {
-        let thinning = FlowGrainField.thinning
-        return (1 - sqrtf(max(0, 1 - 2 * thinning * random() * (1 - thinning / 2)))) / thinning
-    }
-
-    private mutating func fate(_ grain: inout Grain) {
-        grain.far = false
-        grain.passed = false
-        grain.stop = 3 + min(60, -FlowGrainField.trail * logf(max(0.0001, 1 - random())))
-    }
-
     private mutating func make(height: Float) -> Grain {
         let depth = random()
         let radius = 0.34 + 0.2 * random()
         let inset = radius + 0.6
-        var grain = Grain(x: 0, y: inset + random() * max(0, height - inset * 2), vx: 0, vy: 0, radius: radius, tone: 0.55 + 0.33 * depth + 0.12 * random(), pace: 0.97 + 0.06 * depth, age: 1, stop: 3, far: false, passed: false, fading: false)
-        fate(&grain)
-        return grain
+        let y = inset + random() * max(0, height - inset * 2)
+        let tone = 0.55 + 0.33 * depth + 0.12 * random()
+        let life = random()
+        let stop = 3 + min(60, -FlowGrainField.trail * logf(max(0.0001, 1 - life)))
+        return Grain(x: 0, y: y, vx: 0, vy: 0, radius: radius, tone: tone, pace: 0.97 + 0.06 * depth,
+                     age: 1, stop: stop, life: life, far: false, passed: false, fading: false)
     }
 
     private mutating func arrange(columns: Int, rows: Int) {
@@ -324,7 +346,7 @@ struct FlowGrainField {
                 var grain = make(height: height)
                 let pick = random() * (inside + beyond)
                 if pick < inside {
-                    grain.x = sample() * level
+                    grain.x = FlowGrainSweep.sourcePosition(random()) * level
                 } else if pick < inside + trailing {
                     grain.x = level + random() * grain.stop
                     grain.passed = true
@@ -369,17 +391,35 @@ struct FlowGrainField {
         seeded = true
     }
 
-    func write(into values: inout [Float], level: Float, width: Float) {
+    func write(into values: inout [Float], level: Float, width: Float, sweeping: Bool = false) {
         values.removeAll(keepingCapacity: true)
         values.reserveCapacity(grains.count * FlowGrainField.stride)
-        let fade = FlowGrainField.fade(for: level)
-        let end = max(level, width) + 2
+        guard level > 0, width > 0 else { return }
+        // Taper just inside the measured front. The taper shrinks to zero
+        // as the front reaches the end cap, so 100% fills the whole track.
+        let feather = min(8, level * 0.12, max(0, width - level))
         for grain in grains {
-            let left = grain.far ? (end - grain.x) / 12 : (min(end, level + grain.stop - 1) - grain.x) / fade
-            values.append(grain.x)
+            let exposure: Float
+            if sweeping {
+                guard grain.x > 0, grain.x < width else { continue }
+                let x = FlowGrainSweep.position(grain.x / width)
+                exposure = FlowGrainSweep.opacity(x, life: grain.life)
+                guard exposure > 0 else { continue }
+                values.append(x * width)
+            } else {
+                let distance = level - grain.x
+                if distance <= 0 {
+                    exposure = 0
+                } else if distance < feather {
+                    exposure = min(1, distance / feather + grain.life * 0.3)
+                } else {
+                    exposure = 1
+                }
+                values.append(grain.x)
+            }
             values.append(grain.y)
             values.append(grain.radius)
-            values.append(grain.tone * min(1, grain.age * 4) * min(1, max(0, left)))
+            values.append(grain.tone * min(1, grain.age * 4) * exposure)
         }
     }
 }
@@ -565,20 +605,22 @@ final class FlowGrainView: NSView {
     private weak var clip: NSClipView?
     private var rtl = false
     private var task: String?
-    private var timeline: CGFloat { indefinite ? track.bounds.width * 0.38 : track.bounds.width }
-    private var goal: CGFloat { max(0, timeline * fraction) }
+    private var timeline: CGFloat { indefinite ? FlowGrainSweep.span(track.bounds.width) : track.bounds.width }
+    // Keep the front on the current measured fraction. The simulation fades
+    // new grains in without predicting or delaying the next progress sample.
+    private var level: CGFloat { timeline * fraction }
+    #if FLOW_SMOKE
+    var sample: (moving: Bool, level: CGFloat, offset: CGFloat, grains: [Float]) {
+        (link != nil, level, offset, packed)
+    }
+    #endif
     private let track = CALayer()
     private let fill = CALayer()
     private var canvas: CAMetalLayer?
     private var link: CADisplayLink?
     private var fraction: Double = 0
     private var color: NSColor = .clear
-    private var level: CGFloat = -1
-    private var velocity: CGFloat = 0
     private var last: CFTimeInterval = 0
-    private var lead: CGFloat = -1
-    private var noted: CFTimeInterval = 0
-    private var period: CFTimeInterval = 1
     private var flow: Double = 0
     private var energy: CGFloat = 0
     private var field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
@@ -609,26 +651,23 @@ final class FlowGrainView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private var target: CGFloat {
-        if indefinite { return timeline }
-        return fraction >= 1 ? timeline + 14 : max(min(12, timeline), goal)
-    }
+    private var animating: Bool { running && (indefinite || fraction > 0) }
 
     @objc private func rendererReady() {
-        place(animated: true)
+        place()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        place(animated: true)
+        place()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        place(animated: true)
+        place()
     }
 
-    private func place(animated: Bool) {
+    private func place() {
         let width = track.frame.width
         guard width > 0 else { stop(); return }
         let moving = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion &&
@@ -639,11 +678,6 @@ final class FlowGrainView: NSView {
             FlowGrainRenderer.warm()
         }
         let flows = renderer != nil
-        if !animated || level < 0 || !flows {
-            level = target
-            lead = target
-            velocity = 0
-        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -651,7 +685,7 @@ final class FlowGrainView: NSView {
         fill.anchorPoint = CGPoint(x: rtl ? 1 : 0, y: 0)
         fill.position = CGPoint(x: rtl ? width : 0, y: 0)
         fill.backgroundColor = color.cgColor
-        fill.bounds = CGRect(x: 0, y: 0, width: goal, height: track.bounds.height)
+        fill.bounds = CGRect(x: 0, y: 0, width: level, height: track.bounds.height)
         fill.isHidden = flows
         CATransaction.commit()
         guard let renderer else {
@@ -673,13 +707,11 @@ final class FlowGrainView: NSView {
         layer.contentsScale = scale
         layer.drawableSize = CGSize(width: max(1, track.bounds.width * scale), height: max(1, track.bounds.height * scale))
         CATransaction.commit()
-        if running && (indefinite || fraction > 0 && (fraction < 1 || abs(level-target) > 0.3)) {
+        if animating {
             start()
         } else {
             stop()
-            if !running || !animated || fraction <= 0 { reset() }
-            level = target
-            lead = target
+            if fraction <= 0 { reset() }
             if fraction > 0 || indefinite {
                 field.step(delta: 1/60, level: Float(level), flow: 0, energy: 0,
                            height: Float(track.bounds.height), width: Float(timeline))
@@ -690,14 +722,16 @@ final class FlowGrainView: NSView {
 
     @objc private func viewportChanged() {
         if visibleRect.isEmpty { stop() }
-        else if link == nil && running && (indefinite || fraction > 0 && fraction < 1) { place(animated: true) }
+        else if link == nil && animating { place() }
     }
     override func viewDidHide() { super.viewDidHide(); stop() }
-    override func viewDidUnhide() { super.viewDidUnhide(); place(animated: false) }
+    override func viewDidUnhide() { super.viewDidUnhide(); place() }
 
     private func start() {
-        guard link == nil else {
-            return
+        guard link == nil else { return }
+        if field.grains.isEmpty {
+            field.step(delta: 1/60, level: Float(level), flow: 0, energy: 0,
+                       height: Float(track.bounds.height), width: Float(timeline))
         }
         let link = displayLink(target: self, selector: #selector(tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
@@ -709,15 +743,10 @@ final class FlowGrainView: NSView {
 
     private func reset() {
         field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
-        level = target
-        lead = target
-        velocity = 0
         flow = 0
         energy = 0
-        offset = 0
+        offset = indefinite ? FlowGrainSweep.origin(track.bounds.width, time: 0) : 0
         offsetTime = 0
-        period = 1
-        noted = 0
     }
 
     func stop() {
@@ -735,39 +764,20 @@ final class FlowGrainView: NSView {
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty else { stop(); return }
         let delta = CGFloat(min(0.05, max(0, now - last)))
         last = now
-        let goal = target
-        let ends = !indefinite && (fraction <= 0 || fraction >= 1)
+        var touch = cursor
         if indefinite {
             offsetTime += delta
-            offset = (track.bounds.width-timeline) * (0.5 - 0.5 * cos(offsetTime * 4.4))
-        }
-        let active: CGFloat = ends ? 0 : 1
-        energy += (active - energy) * min(1, delta * 4)
-        if ends, abs(goal - level) < 0.3, abs(velocity) < 2, abs(energy - active) < 0.02 {
-            level = goal
-            lead = goal
-            velocity = 0
-            energy = active
-            if fraction <= 0 {
-                field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
-            } else {
-                field.step(delta: 1 / 60, level: Float(level), flow: Float(flow), energy: 0, height: Float(track.bounds.height), width: Float(track.bounds.width))
+            offset = FlowGrainSweep.origin(track.bounds.width, time: offsetTime)
+            if let spot = cursor, timeline > 0 {
+                let x = (spot.x - Float(offset)) / Float(timeline)
+                touch = (0...1).contains(x) ?
+                    SIMD2(FlowGrainSweep.sourcePosition(x) * Float(timeline), spot.y) : nil
             }
-            stop()
-            render()
-            return
         }
-        if ends || lead < 0 || abs(goal - lead) > 36 {
-            lead = goal
-        } else {
-            let left = max(Double(delta), noted + period - now)
-            lead += (goal - lead) * min(1, delta / CGFloat(left))
-        }
-        velocity += ((lead - level) * 90 - velocity * 19) * delta
-        level += velocity * delta
-        let wanted = min(1.3, pow(fraction, 1.15) + min(0.4, Double(abs(velocity)) / 300))
+        energy += (1 - energy) * min(1, delta * 4)
+        let wanted = indefinite ? 0.6 : pow(fraction, 1.15)
         flow += (wanted - flow) * min(1, Double(delta) * 1.5)
-        field.step(delta: Float(delta), level: Float(level), flow: Float(flow), energy: Float(energy), height: Float(track.bounds.height), width: Float(timeline), cursor: cursor.map { $0 - SIMD2(Float(offset),0) })
+        field.step(delta: Float(delta), level: Float(level), flow: Float(flow), energy: Float(energy), height: Float(track.bounds.height), width: Float(timeline), cursor: touch)
         render()
     }
 
@@ -776,8 +786,8 @@ final class FlowGrainView: NSView {
         var uniforms = FlowGrainUniforms()
         uniforms.ink = FlowGrainRenderer.components(color)
         uniforms.size = SIMD4(Float(track.bounds.width), Float(track.bounds.height), Float(canvas.contentsScale), Float(offset))
-        field.write(into: &packed, level: Float(level), width: Float(timeline))
-        canvas.opacity = fraction <= 0 ? Float(energy) : 1
+        field.write(into: &packed, level: Float(level), width: Float(timeline), sweeping: indefinite)
+        canvas.opacity = fraction > 0 ? 1 : 0
         renderer.submit(uniforms, grains: packed, into: canvas, permit: permit, final: link == nil)
     }
 
@@ -785,29 +795,21 @@ final class FlowGrainView: NSView {
         let next = value.map { $0.isFinite ? min(1, max(0, $0)) : 0 } ?? 1
         let changed = self.task != task || indefinite != (value == nil) || next < fraction - 0.001
         guard changed || next != fraction || ink != color || self.running != running || self.rtl != rtl else {
-            if link == nil, running, (indefinite || next > 0 && next < 1) { place(animated: true) }
+            if link == nil, animating { place() }
             return
-        }
-        if changed {
-            stop()
-            reset()
         }
         self.task = task
         self.indefinite = value == nil
         self.running = running
         self.rtl = rtl
-        setAccessibilityValue(next)
-        if next != self.fraction {
-            let now = CACurrentMediaTime()
-            let gap = now - noted
-            if noted > 0, gap > 0.05, gap < 4 {
-                period = min(2.5, max(0.2, period * 0.5 + gap * 0.5))
-            }
-            noted = now
-        }
+        setAccessibilityValue(value == nil ? nil : next)
         self.fraction = next
         self.color = ink
-        place(animated: !changed)
+        if changed {
+            stop()
+            reset()
+        }
+        place()
     }
 
     override func updateTrackingAreas() {
@@ -863,7 +865,7 @@ final class FlowGrainView: NSView {
             }
             NotificationCenter.default.addObserver(self, selector: #selector(rendererReady), name: NSWindow.didChangeOcclusionStateNotification, object: window)
         }
-        place(animated: false)
+        place()
     }
 
     override func layout() {
@@ -878,7 +880,7 @@ final class FlowGrainView: NSView {
         fill.cornerRadius = thickness / 2
         reset()
         CATransaction.commit()
-        place(animated: false)
+        place()
     }
 }
 
@@ -900,7 +902,9 @@ struct TransferBar: View {
 
     static func isLive(_ state: String?) -> Bool {
         guard let state else { return true }
-        return ["analyzing","downloading","uploading","processing","verifying","seeding"].contains(state)
+        // Completed items can remain visible while their batch is in progress.
+        // History uses a separate static presentation.
+        return ["analyzing","downloading","uploading","processing","verifying","seeding","done"].contains(state)
     }
 
     var body: some View {

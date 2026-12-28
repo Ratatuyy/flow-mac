@@ -820,6 +820,7 @@ class FlowApp(App):
         self.previous_analysis = []
         self.previous_analysis_destination = None
         self.last_queue = None
+        self.pending_queue_selection = None
         self.transfer_graphs = TransferGraphs()
         self.worker_failure = ""
         self.analysis_problem = None
@@ -1149,17 +1150,9 @@ class FlowApp(App):
         self.storage_refresh()
 
     def show_queue(self, job_id=None):
+        self.pending_queue_selection = job_id
         self.query_one("#tabs", TabbedContent).active = "queue"
         self.refresh_queue()
-        if job_id:
-            def reveal():
-                if not self.query("#jobs"):
-                    return
-                table = self.query_one("#jobs", DataTable)
-                if any(key.value == job_id for key in table.rows):
-                    table.move_cursor(row=table.get_row_index(job_id), scroll=True)
-
-            self.call_after_refresh(reveal)
 
     def action_theme_switch(self):
         if len(self.screen_stack) > 1:
@@ -1616,6 +1609,14 @@ class FlowApp(App):
                     ids = [j["id"] for j in rows]
                     table.move_cursor(row=ids.index(selected_id) if selected_id in ids else min(cursor, len(ids) - 1))
             self.last_queue = snapshot
+        # The menu can defer refreshing while hidden. Select once on the
+        # first real refresh, before publishing the row actions. DataTable
+        # handles scrolling after layout without overriding a later click.
+        if self.pending_queue_selection is not None:
+            jid, self.pending_queue_selection = self.pending_queue_selection, None
+            table = self.query_one("#jobs", DataTable)
+            if jid in table.rows:
+                table.move_cursor(row=table.get_row_index(jid), scroll=True)
         cfg = config()
         active = sum(j["state"] not in ("done", "cancelled", "error", "paused") for j in jobs)
         key = self.capacity_targets(cfg)

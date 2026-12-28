@@ -19,6 +19,7 @@ from .safety import FlowError, join
 from .storage import entry_order
 from .watch_catalog import file_label
 from .watch_library import FolderCache, download_root, local_entries, local_info, local_item, media_kind
+from .playback_stats import number
 from .playback_view import PlaybackGraph, presentation
 from .viewing_trace import ViewingTrace
 from .i18n import translate as _t
@@ -354,6 +355,7 @@ class WatchBrowser(Vertical):
         self.legacy_server = False
         self.cache = FolderCache()
         self.entries = []
+        self.by_path = {}
         self.shown = []
         self.show_progress = True
         self.positions = {}
@@ -432,15 +434,45 @@ class WatchBrowser(Vertical):
         here = isinstance(screen, WatchActions) and screen.is_mounted and screen.session is session
         if failed or not session.update(data):
             self.viewing = None
+            # IINA may have saved a final seek between the last UI poll and
+            # closing its window. Refresh before the time chooser reappears.
+            self.refresh_positions(include_picker=True)
             if here:
                 if screen.other_root:
                     screen.dismiss()
                 else:
                     screen.session = None
                     screen.show_monitor(False)
-        elif here and self.app.visible_panel:
-            screen.show_playback(session.data or data)
+        else:
+            if data and data.get('player', {}).get('fresh'):
+                self.update_playing_row(session, data['player'])
+            if here and self.app.visible_panel:
+                screen.show_playback(session.data or data)
         self.app.viewing_changed(self)
+
+    def update_playing_row(self, session, player):
+        """Share the current sample with the library even behind a sheet or hidden panel."""
+        if self.root != session.root or self.local != session.local:
+            return
+        rel = session.entry['rel']
+        entry = self.by_path.get(rel)
+        if not entry or any(entry.get(k) != session.entry.get(k) for k in ('Size', 'mtime')):
+            return
+        # The metadata probe may still be running or unavailable. Keep this
+        # fallback in memory only; a later catalog result replaces it.
+        duration = number(player.get('duration'))
+        pos = number(player.get('position'))
+        info = entry.get('Info') or {}
+        changed = False
+        if duration and not info.get('duration'):
+            entry['Info'] = {**info, 'duration': duration}
+            session.entry['Info'] = entry['Info']
+            changed = True
+        if pos is not None and pos != self.positions.get(rel):
+            self.positions[rel] = pos
+            changed = True
+        if changed:
+            self.update_row(entry)
 
     def return_to_viewing(self, key):
         session = self.viewing
@@ -566,6 +598,7 @@ class WatchBrowser(Vertical):
         self.entries = ([{**f, 'rel': join(self.folder, f['Path']) if self.folder else f['Path']}
                          for f in data['entries']] if remember else data['entries'])
         self.entries.sort(key=entry_order)
+        self.by_path = {entry['rel']: entry for entry in self.entries}
         if self.local:
             self.totals = dict(state='ready', bytes=sum(e['Size'] for e in self.entries if not e['IsDir']))
         elif remember:
@@ -631,15 +664,19 @@ class WatchBrowser(Vertical):
         self.render_files()
 
     def update_info(self, rel, info, generation):
-        if generation != self.generation:
+        if generation != self.generation or rel not in self.by_path:
             return
+        entry = self.by_path[rel]
+        entry['Info'] = info
+        self.update_row(entry)
+
+    def update_row(self, entry):
         table = self.query_one('#watch-files', DataTable)
-        for entry in self.entries:
-            if entry['rel'] == rel:
-                entry['Info'] = info
-                if rel in table.rows:
-                    table.update_cell(rel, 'file', self.row_label(entry))
-                break
+        rel = entry['rel']
+        if rel in table.rows:
+            label = self.row_label(entry)
+            if table.get_cell(rel, 'file') != label:
+                table.update_cell(rel, 'file', label)
 
     def row_label(self, entry):
         icon = {'folder': '▱', 'file': '▤', 'audio': '♫'}.get(media_kind(entry), '▷')
@@ -720,6 +757,7 @@ class WatchBrowser(Vertical):
             return
         else:
             self.pending_probe = entry['rel']
+            self.refresh_positions()
             self.app.push_screen(WatchActions(self, entry))
 
     @on(Input.Changed, '#watch-search')
@@ -836,18 +874,20 @@ class WatchBrowser(Vertical):
         if self.is_mounted:
             self.update_buttons()
 
-    def refresh_positions(self):
+    def refresh_positions(self, *, include_picker=False):
         if self.loading_folder or not self.loaded or not self.is_mounted or not getattr(self.app, "visible_panel", True):
             return
         if getattr(self.app, 'companion', False):
             from textual.widgets import TabbedContent
-            if len(self.app.screen_stack) > 1 or self.app.query_one(TabbedContent).active != 'library':
+            screen = self.app.screen
+            picker = include_picker and isinstance(screen, WatchActions) and not screen.other_root
+            if not picker and (len(self.app.screen_stack) > 1 or self.app.query_one(TabbedContent).active != 'library'):
                 return
         from .watch import watch_positions
         positions = watch_positions(self.root)
         cfg = config()
-        key = (positions, cfg['watch_show_progress'], cfg['watch_table_background'])
-        if key != getattr(self, 'last_progress', None):
-            self.last_progress = key
+        plain = not cfg['watch_table_background']
+        if (positions != self.positions or cfg['watch_show_progress'] != self.show_progress
+                or self.query_one('#watch-files').has_class('plain-list') != plain):
             self.positions = positions
             self.render_files()

@@ -208,6 +208,28 @@ async def test_add_from_google_drive_uses_native_destination_and_normal_queue(mo
         assert table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value == job["id"]
 
 
+async def test_queue_selects_new_job_before_first_frame_without_stealing_a_later_click(tmp_path, monkeypatch):
+    from flow.config import config
+    from flow.db import Database
+
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    db = Database()
+    first = db.add("direct", "https://example.test/active", "Active", str(tmp_path), config())
+    db.update(first, state="downloading")
+    app = FlowApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        added = db.add("cloud", "cloud:Collection", "Collection", str(tmp_path), config())
+        app.show_queue(added)
+        assert app.selected_job()["id"] == added
+        table = app.query_one("#jobs", DataTable)
+        table.move_cursor(row=table.get_row_index(first))
+        await pilot.pause()
+        assert app.selected_job()["id"] == first
+        # Selecting an existing item also works when the rows are unchanged.
+        app.show_queue(added)
+        assert app.selected_job()["id"] == added
+
+
 async def test_late_source_change_after_drive_reset_does_not_touch_closed_form(monkeypatch):
     monkeypatch.setattr("flow.ui.remotes", lambda: [])
     app = FlowApp(["https://example.test/item"])

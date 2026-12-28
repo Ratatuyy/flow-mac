@@ -235,7 +235,9 @@ def test_local_copy_resumes_verified_partial_without_resetting_progress(tmp_path
 
 def test_capability_urls_are_not_written_to_httpx_info_logs(caplog):
     import logging
-    caplog.set_level(logging.INFO)
+    # Worker startup sets httpx to WARNING. Exercise the filter at INFO
+    # regardless of which worker tests ran first, then restore that level.
+    caplog.set_level(logging.INFO, logger="httpx")
     logger = logging.getLogger("httpx")
     logger.info("HTTP Request: PUT %s", module.API + "/upload/drive/v3/files?upload_id=secret-capability")
     logger.info("Ordinary diagnostic")

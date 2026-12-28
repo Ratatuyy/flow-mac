@@ -1,4 +1,4 @@
-# Flow 1.29.0 · User guide
+# Flow 1.29.1 · User guide
 
 ## Get started
 
@@ -24,7 +24,7 @@ In Add, paste a video URL and expand Integrations. Original keeps your normal do
 
 Sponsor segments are selected by default. Expand the category list to add others. In the size preview, choose a video and open Sponsor segments to inspect the timeline or exclude specific sections. If SponsorBlock is unavailable or has no matching markers, Flow keeps the whole video.
 
-Confirm plugin installation in IINA. To retry, open Settings → Flow Skip. Press Watch during the countdown to keep watching. After a skip, click the message or press ⌥Z to go back. IINA plugin settings include timing, appearance, categories and the shortcut. Refresh SponsorBlock marks updates the current session only.
+Confirm plugin installation in IINA. To retry, open Settings → Flow Skip. When starting from the beginning, Flow Skip can skip an ad marked from the first frame. Click the confirmation, its × or press ⌥Z to replay it. Watch and seeking into the segment apply to this pass only. Rewinding before it enables skipping again. IINA plugin settings include timing, appearance, categories and the shortcut. Refresh SponsorBlock marks updates the current session only.
 
 Open IINA → Settings → Plugins → Flow Skip. The warning appears five seconds before a marked segment. Choose a lead time from three to seven seconds. Moving the pointer deflects the particles. If you choose Watch, use Skip to skip the rest or click × to dismiss the banner. Soft glide is the default motion.
 

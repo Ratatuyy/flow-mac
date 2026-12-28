@@ -847,6 +847,7 @@ class Workspace(FlowApp):
                     self.prewarmed = False
                     self.storage_refresh()
                 self.refresh_queue()
+                self.query_one("#watch-browser").refresh_positions(include_picker=True)
                 if getattr(self.screen, "monitoring", False):
                     session = getattr(self.screen, "session", None)
                     if session and session.data:
