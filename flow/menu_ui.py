@@ -676,8 +676,7 @@ class Workspace(FlowApp):
             return
         if name.startswith("palette-") and name[8:] in PALETTES:
             palette = PALETTES[name[8:]]
-            data.update(text=palette.label, on="chosen" in widget.classes,
-                        facts=dict(accent=palette.primary, surface=palette.surface))
+            data.update(text=palette.label, on="chosen" in widget.classes, palette=menu_theme(name[8:]))
         if name == "preview-info":
             data["rows"] = [re.split(r"  +", line, maxsplit=1) for line in data["text"].splitlines()]
         if name == "watch-refresh":

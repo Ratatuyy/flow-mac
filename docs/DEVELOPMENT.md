@@ -107,7 +107,7 @@ Flow проверяет лимит отдачи 1 КБ/с и отсутстви�
 fixture="$(mktemp -d)"
 swiftc -swift-version 5 -O -parse-as-library -D FLOW_SMOKE \
   -target "$(uname -m)-apple-macosx13.0" \
-  flow/MenuBar.swift flow/MenuWorkspace.swift tests/MenuSmoke.swift \
+  flow/MenuBar.swift flow/MenuWorkspace.swift flow/GrainProgress.swift tests/MenuSmoke.swift \
   -o "$fixture/MenuSmoke" && "$fixture/MenuSmoke"
 ```
 

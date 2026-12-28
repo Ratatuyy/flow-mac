@@ -11,15 +11,45 @@ input{accent-color:gray}input[type=number]{width:44px}small{opacity:.75}select{m
 <label><input type="checkbox" data-type="bool" data-pref-key="enabled"><span data-en="Skip automatically">Пропускать</span></label>
 <label><input type="checkbox" data-type="bool" data-pref-key="quiet"><span data-en="No banners">Тихий режим</span></label>
 <label><input type="checkbox" data-type="bool" data-pref-key="notice"><span data-en="Warn before">Предупреждать</span></label>
-<label><input type="number" data-type="int" min="0" max="15" data-pref-key="lead"><span data-en="seconds before">секунд до</span></label>
+<label><span data-en="Lead time">За</span><select data-option="lead">
+  <option value="3" data-en="3 s">3 с</option>
+  <option value="4" data-en="4 s">4 с</option>
+  <option value="5" data-en="5 s">5 с</option>
+  <option value="6" data-en="6 s">6 с</option>
+  <option value="7" data-en="7 s">7 с</option>
+</select></label>
 <label><input type="checkbox" data-type="bool" data-pref-key="undo"><span data-en="Show undo">Кнопка возврата</span></label>
 <label><input type="number" data-type="int" min="0" max="30" data-pref-key="after"><span data-en="seconds after">секунд после</span></label>
 </section>
 <b data-en="Banner">Плашка</b>
 <section>
-<label><span data-en="Position">Позиция</span><select data-option="position"><option value="bottom" data-en="Bottom">Снизу</option><option value="top" data-en="Top">Сверху</option></select></label>
+<label><span data-en="Position">Позиция</span><select data-option="position"><option value="auto" data-en="Follow IINA">Как в IINA</option><option value="floating" data-en="Floating">Плавающая</option><option value="bottom" data-en="Bottom">Снизу</option><option value="top" data-en="Top">Сверху</option></select></label>
 <label><span data-en="Size">Размер</span><select data-option="size"><option value="small" data-en="Small">Малый</option><option value="regular" data-en="Regular">Обычный</option><option value="large" data-en="Large">Крупный</option></select></label>
-<label><span data-en="Text">Текст</span><select data-option="accent"><option value="ink" data-en="Ink">Чёрный</option><option value="graphite" data-en="Graphite">Графит</option><option value="slate" data-en="Slate">Сланец</option></select></label>
+<label><span data-en="Fill">Заполнение</span><select data-option="fillStyle">
+  <option value="wash" data-en="Wash away on contact">Смывание потоком</option>
+  <option value="erosion" data-en="Gradual dissolve, floating text">Растворение без подложки</option>
+  <option value="air" data-en="Floating text">Текст без подложки</option>
+  <option value="grains" data-en="Particles and text">Частицы и текст</option>
+  <option value="sweep" data-en="Dissolve during fill">Растворять при заполнении</option>
+  <option value="silver" data-en="Particles">Частицы</option>
+  <option value="bar" data-en="Classic">Полоска</option>
+</select></label>
+<label id="assembly"><span data-en="After skip">После пропуска</span><select data-option="assembly">
+  <option value="blend" data-en="Half into text">Половина в текст</option>
+  <option value="stream" data-en="Flow past">Часть летит дальше</option>
+  <option value="wave" data-en="Wave through letters">Волна сквозь буквы</option>
+  <option value="all" data-en="Gather all">Все в текст</option>
+</select></label>
+<label id="motion"><span data-en="Motion">Движение</span><select data-option="motion">
+  <option value="glide" data-en="Soft glide">Мягкое движение</option>
+  <option value="soft" data-en="Soft drift">Мягкий разлёт</option>
+  <option value="balanced" data-en="Moderate drift">Умеренный разлёт</option>
+  <option value="inertia" data-en="Inertia">По инерции</option>
+  <option value="classic" data-en="Original">Прежнее</option>
+</select></label>
+<label id="matchExit"><input type="checkbox" data-type="bool" data-pref-key="matchExit"><span data-en="Match exit to motion">Так же при исчезновении</span></label>
+<label><span data-en="Material">Стекло</span><select data-option="material"><option value="smoke" data-en="Smoke">Дымчатое</option><option value="pearl" data-en="Pearl">Светлое</option><option value="flow" data-en="Flow">Flow</option></select></label>
+<label><span data-en="Text">Текст</span><select data-option="accent"><option value="ink" data-en="Auto">Авто</option><option value="graphite" data-en="Graphite">Графит</option><option value="slate" data-en="Slate">Сланец</option></select></label>
 <label><span data-en="Opacity">Плотность</span><input type="number" data-type="int" min="10" max="95" data-pref-key="opacity">%</label>
 </section>
 <b data-en="Allow skipping chapters selected in Flow">Пропускать из выбранного в Flow</b>
@@ -44,15 +74,28 @@ function localize() {
     e.textContent = picker.value === "en" ? e.dataset.en : e.dataset.ru;
   }
 }
+function showAssembly() {
+  const selected=key=>document.querySelector('select[data-option="'+key+'"]').value;
+  const text=["air","erosion","wash","grains","sweep"].includes(selected("fillStyle"));
+  const blend=text && selected("assembly")==="blend";
+  document.getElementById("assembly").style.display=text?"":"none";
+  document.getElementById("motion").style.display=blend?"":"none";
+  document.getElementById("matchExit").style.display=blend && selected("motion")!=="classic"?"":"none";
+}
 picker.addEventListener("change",localize);
 addEventListener("load",() => {
   for (const element of document.querySelectorAll("select[data-option]")) {
     const option = element.dataset.option;
     window.iina.preferences.get(option,value => {
-      element.value = value;
+      element.value = option === "lead" ? Math.max(3,Math.min(7,Math.round(Number(value) || 5))) : value;
+      if (option === "motion" && !element.value) element.value = "glide";
+      showAssembly();
       if (element === picker) localize();
     });
-    element.addEventListener("change",() => window.iina.preferences.set(option,element.value));
+    element.addEventListener("change",() => {
+      showAssembly();
+      window.iina.preferences.set(option,option === "lead" ? Number(element.value) : element.value);
+    });
   }
 });
 </script>

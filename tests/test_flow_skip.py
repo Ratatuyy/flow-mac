@@ -78,6 +78,22 @@ def test_package_and_optional_offer(tmp_path, monkeypatch):
         data = json.loads(archive.read("Info.json"))
         assert data["allowedDomains"] == ["sponsor.ajay.app"]
         assert "file-system" not in data["permissions"]
+        assert data["preferenceDefaults"]["fillStyle"] == "wash"
+        assert data["preferenceDefaults"]["lead"] == 5
+        assert data["preferenceDefaults"]["motion"] == "glide"
+        assert data["preferenceDefaults"]["matchExit"] is True
+        assert data["preferenceDefaults"]["after"] == 4
+        assert data["preferenceDefaults"]["assembly"] == "blend"
+        preferences = archive.read("pref.html")
+        assert b'data-option="lead"' in preferences and b'data-option="assembly"' in preferences
+        for key in (b"blend", b"stream", b"wave", b"all", b"3", b"4", b"5", b"6", b"7"):
+            assert b'<option value="' + key + b'"' in preferences
+        assert b'data-option="motion"' in preferences and b'data-pref-key="matchExit"' in preferences
+        for style in (b"soft", b"glide", b"balanced", b"inertia", b"classic", b"erosion", b"air", b"wash"):
+            assert b'<option value="' + style + b'"' in preferences
+        assert b"Telegram Messenger LLP" in archive.read("Dictator.LICENSE")
+        for script in ("grains.js", "lettering.js"):
+            assert script.encode() in archive.read("overlay.html") and archive.read(script)
     monkeypatch.setattr(install, "installed", lambda _: data["version"])
     install.offer(manual=True)
     assert len(calls) == 1

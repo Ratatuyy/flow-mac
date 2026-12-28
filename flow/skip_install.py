@@ -12,13 +12,14 @@ from .config import HOME
 from .i18n import translate as _t
 
 ROOT = Path(__file__).with_name("skip_plugin")
-FILES = ("Info.json", "main.js", "overlay.html", "pref.html")
+FILES = ("Info.json", "main.js", "overlay.html", "pref.html", "grains.js", "lettering.js", "Dictator.LICENSE")
 
 
 def package(target, language="ru"):
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         for name in FILES:
-            text = (ROOT/name).read_text()
+            source = ROOT.parent if name == "Dictator.LICENSE" else ROOT
+            text = (source/name).read_text()
             if name == "Info.json":
                 info = json.loads(text)
                 info["preferenceDefaults"]["language"] = language

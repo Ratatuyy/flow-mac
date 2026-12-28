@@ -1,4 +1,4 @@
-# Flow 1.27.1 · User guide
+# Flow 1.28.0 · User guide
 
 ## Get started
 
@@ -24,7 +24,9 @@ In Add, paste a video URL and expand Integrations. Original keeps your normal do
 
 Sponsor segments are selected by default. Expand the category list to add others. In the size preview, choose a video and open Sponsor segments to inspect the timeline or exclude specific sections. If SponsorBlock is unavailable or has no matching markers, Flow keeps the whole video.
 
-Confirm plugin installation in IINA. To retry, open Settings → Flow Skip. Press Watch during the three-second warning to keep watching or Undo (⌥Z) after a skip. IINA plugin settings include timing, appearance, categories and the shortcut. Refresh SponsorBlock marks updates the current session only.
+Confirm plugin installation in IINA. To retry, open Settings → Flow Skip. Press Watch during the countdown to keep watching. After a skip, click the message or press ⌥Z to go back. IINA plugin settings include timing, appearance, categories and the shortcut. Refresh SponsorBlock marks updates the current session only.
+
+Open IINA → Settings → Plugins → Flow Skip. The warning appears five seconds before a marked segment. Choose a lead time from three to seven seconds. Moving the pointer deflects the particles. If you choose Watch, use Skip to skip the rest or click × to dismiss the banner. Soft glide is the default motion.
 
 ## Choose where files go
 
@@ -74,6 +76,8 @@ To start, click **Add**, choose the source, check the folder and start the trans
 Select a queue item to manage it or view details. Completed transfers are in History. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.
 
 Right-click the icon or click the gear to open Menu bar and window. Drag rows to reorder them. Indicator changes take effect immediately. Click the category at the top to switch to Appearance, Downloads or other preferences. Click Save for these settings. The arrow on the right takes you back.
+
+In Menu bar and window → Progress bar, choose particles from 8 to 12 pt or the classic 5 pt bar. The default is 9 pt. The panel logo and progress bar follow the chosen accent. Flow uses the classic bar on macOS 13 and when Reduce Motion is on.
 
 - **Quit Flow** removes the icon until you reopen Flow.app from Applications. Downloads continue in the background by default.
 - To keep the icon hidden on future launches, open **Settings → Background**, turn off **Show Flow in the menu bar**, save and confirm. The shortcut will then open Terminal. Restore the icon in the same settings or run `~/.local/bin/flow menubar on` in Terminal.

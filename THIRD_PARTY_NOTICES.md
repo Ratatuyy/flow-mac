@@ -17,6 +17,15 @@ notices in Contents/Resources/Licenses. The test build uses CPython 3.13
 from [python-build-standalone](https://github.com/astral-sh/python-build-standalone).
 See the [PyInstaller license and bootloader exception](https://pyinstaller.org/en/stable/license.html).
 
+## Dictator
+
+The Flow progress indicator and Flow Skip particle effects adapt
+[SettingsGrains.swift](https://github.com/TelegramMessenger/Dictator/blob/f780baafd3a8a3a650ea7763d68de0058f640b03/Sources/AgentHarnessApp/Settings/SettingsGrains.swift)
+and [DictatorGrainProgressView.swift](https://github.com/TelegramMessenger/Dictator/blob/f780baafd3a8a3a650ea7763d68de0058f640b03/Sources/AgentHarnessApp/Loom/DictatorGrainProgressView.swift).
+Copyright (c) 2026 Telegram Messenger LLP. The [MIT license](flow/Dictator.LICENSE)
+is included in Flow and in the IINA plugin archive. Flow uses AppKit and Metal
+for the menu, and a Canvas implementation with glyph collisions in IINA.
+
 ## SponsorBlock
 
 Flow Skip optionally uses [SponsorBlock](https://sponsor.ajay.app/) segment data

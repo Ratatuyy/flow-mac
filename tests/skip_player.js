@@ -6,14 +6,17 @@ const dir = path.join(__dirname, "../flow/skip_plugin");
 const prefs = JSON.parse(fs.readFileSync(path.join(dir,"Info.json"))).preferenceDefaults;
 const events = {}, messages = {}, controls = [], jumps = [], tags = {}, timers = new Map();
 let delay, clickable = false, serial = 0, time = 0, paused = false, speed = 1, banner, now = 0, respond;
+const click = (op="primary",message=banner) => messages.action({op,id:message.id,token:message.token});
 const iina = {
+  file: {exists(p){assert.equal(p,"@data/layout.json");return true;},
+    read(){return JSON.stringify({mode:2,x:.4,y:.3});}},
   overlay: {loadFile(){}, setClickable(v){clickable=v;}, show(){}, postMessage(k,v){ if (k === "paint") banner=v; },
     onMessage(k,fn){ messages[k]=fn; }},
   event:{on(k,fn){ events[k]=fn; }},
-  mpv:{getNative(){return tags;},getFlag(){return paused;},
+  mpv:{getNative(k){return k==="osd-dimensions"?{h:1000,mb:65}:tags;},getFlag(){return paused;},
     getNumber(k){return {"time-pos":time,speed,duration:100}[k];},
     command(k,[s,mode]){assert.equal(k,"seek");assert.equal(mode,"absolute+exact");jumps.push(Number(s));}},
-  core:{seekTo(n){jumps.push(n);}, osd(){}},
+  core:{window:{fullscreen:true},seekTo(n){jumps.push(n);}, osd(){}},
   menu:{item(label,fn,opts){return {label,fn,opts};},addItem(it){controls.push(it);}},
   preferences:{get:k=>prefs[k], set(k,v){prefs[k]=v;}, sync(){}},
   http:{get(url){assert.ok(url.startsWith("https://sponsor.ajay.app/api/skipSegments/abcd?"));
@@ -46,9 +49,22 @@ assert.equal(banner.action,"Смотреть");
 assert.equal(banner.title,"8 с рекламы");
 assert.equal(banner.accent,"ink");
 const warningId = banner.id;
-assert.ok(Math.abs(banner.fill-2/3)<.001);
+assert.equal(banner.layout.mode,2);
+const stale = banner;
+assert.ok(Math.abs(banner.fill-.8)<.001);
+assert.equal(banner.classic,false);
+assert.equal(banner.dissolve,true);
+assert.equal(banner.lead,5);
+assert.equal(banner.assembly,"blend");
+assert.equal(banner.motion,"glide");
+assert.equal(banner.matchExit,true);
+assert.equal(banner.after,4);
+assert.equal(banner.inset,.065);
+assert.equal(banner.full,true);
+assert.equal(banner.fillStyle,"wash");
 paused=true;
 frame(5);
+assert.equal(banner.paused,true);
 assert.equal(jumps.length,0);
 paused=false;
 frame(5);
@@ -59,16 +75,31 @@ assert.equal(banner.id,warningId);
 assert.equal(banner.title,"Пропущено 8 с");
 assert.equal(banner.action,"Отменить");
 assert.equal(banner.fill,1);
-messages.action(banner.id);
+click("primary",stale);
+assert.equal(jumps.length,1);
+click();
 assert.deepEqual(jumps,[13,5]);
 assert.equal(clickable,false);
 assert.equal(prefs.count,0);
 assert.equal(prefs.saved,0);
 frame(5.1);
+assert.equal(banner.manual,true);
+assert.equal(banner.skip,"Пропустить");
 assert.equal(jumps.length,2);
 events["mpv.seek"]();
 frame(22);
 frame(23);
+assert.equal(banner.manual,true);
+const close = banner;
+click("close");
+frame(24);
+assert.equal(clickable,false);
+frame(27);
+events["mpv.seek"]();
+frame(22);
+assert.equal(banner.manual,true);
+click("close",close);
+assert.equal(clickable,true);
 assert.equal(jumps.length,2);
 controls[1].fn();
 assert.equal(jumps.at(-1),48);
@@ -76,10 +107,24 @@ load();
 speed=2;
 frame(1);
 assert.equal(banner.done,false);
-messages.action(banner.id);
+click();
 frame(3);
 frame(5);
 assert.equal(jumps.length,3);
+assert.equal(banner.manual,true);
+frame(7);
+click("skip");
+assert.equal(jumps.pop(),13);
+assert.equal(prefs.saved,6);
+assert.equal(banner.title,"Пропущено 6 с");
+click();
+assert.equal(jumps.pop(),7);
+assert.equal(prefs.saved,0);
+frame(7);
+assert.equal(banner.manual,true);
+click("close");
+frame(8);
+assert.equal(clickable,false);
 prefs.quiet=true;
 load();
 frame(2);
@@ -112,11 +157,36 @@ setImmediate(()=>{
   assert.equal(jumps.length,5);
   events["mpv.end-file"]();
   assert.equal(timers.size,0);
+  speed=1;
+  for(const mode of ["grains","sweep","air","erosion","wash"]){
+    prefs.fillStyle=mode;
+    load();frame(3);
+    assert.equal(banner.dissolve,true);
+    assert.equal(banner.fillStyle,mode);
+    click();
+    frame(4);frame(5);
+    assert.equal(banner.manual,true);
+    click("close");
+  }
+  prefs.fillStyle="silver";
+  load();
+  frame(3);
+  assert.equal(banner.dissolve,false);
+  assert.equal(banner.classic,false);
+  prefs.fillStyle="bar";
+  frame(4);
+  assert.equal(banner.classic,true);
+  frame(5);
+  click("close");
+  assert.equal(clickable,false);
+  frame(13);
+  assert.equal(banner.hide,true);
   prefs.language="en";
   load({...info,segments:[[5,13,"sponsor"]]});
   frame(3);
   assert.equal(banner.title,"Sponsor 8s");
   assert.equal(delay,32);
+  frame(4);
   frame(5);
   assert.equal(banner.action,"Undo");
   now+=6000;
@@ -125,5 +195,89 @@ setImmediate(()=>{
   assert.equal(delay,250);
   events["mpv.end-file"]();
   assert.equal(timers.size,0);
+  // A lead is real time even at 2x. Switch to fine ticks before the first
+  // frame, then use exactly the same duration for the overlay and the skip.
+  for(const [stored,lead] of [[1,3],[3,3],[4,4],[5,5],[6,6],[7,7],[15,7],[undefined,5]]){
+    for(speed of [.5,1,2]){
+      prefs.lead=stored;
+      prefs.assembly=lead===4?"all":lead===6?"wave":lead===5?"blend":"stream";
+      prefs.fillStyle=lead===6?"wash":"erosion";
+      load({...info,segments:[[30,36,"sponsor"]]});
+      frame(30-(lead+.45)*speed);
+      assert.equal(delay,250);
+      frame(30-(lead+.2)*speed);
+      assert.equal(delay,32);
+      assert.equal(clickable,false);
+      frame(30-lead*speed);
+      assert.equal(clickable,true);
+      assert.equal(banner.lead,lead);
+      assert.equal(banner.fill,0);
+      assert.equal(banner.assembly,prefs.assembly);
+      frame(30-lead*speed/2);
+      assert.equal(banner.fill,.5);
+      frame(30-.25*speed);
+      frame(30);
+      assert.equal(jumps.pop(),36);
+      assert.equal(banner.done,true);
+      assert.equal(banner.assembly,prefs.assembly);
+      events["mpv.end-file"]();
+    }
+  }
+  // The warning clock and the undo window are independent. Explicit
+  // preferences, including the previous timing, survive a change of motion.
+  speed=1;
+  prefs.lead=5;
+  prefs.assembly="blend";
+  for(const [motion,after] of [["soft",4],["glide",4],["balanced",4],["inertia",5],["classic",1],["current",4],[undefined,4],["unknown",4]]){
+    prefs.after=after;
+    prefs.motion=motion;
+    prefs.matchExit=motion!=="classic";
+    load({...info,segments:[[5,13,"sponsor"]]});
+    frame(4);frame(5);
+    assert.equal(banner.done,true);
+    assert.equal(banner.motion,["unknown","current",undefined].includes(motion)?"glide":motion);
+    assert.equal(banner.matchExit,prefs.matchExit);
+    assert.equal(banner.after,after);
+    now+=after*1000-33;
+    frame(13);
+    assert.equal(clickable,true);
+    frame(13.03);
+    assert.equal(clickable,false);
+    events["mpv.end-file"]();
+  }
   console.log("Flow Skip player events verified");
 });
+
+// Exercise the actual overlay listeners, including the entrance transform.
+// The controls and the ink live in different layers of IINA's WebView.
+{
+  const page=fs.readFileSync(path.join(dir,"overlay.html"),"utf8");
+  const js=page.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const listeners={},actions=[];
+  const pill={addEventListener(){},matches:()=>false,
+    getBoundingClientRect:()=>({left:20,top:110,width:180,height:36})};
+  const watch={dataset:{op:"primary"},addEventListener(k,v){listeners[k]=v;}};
+  const close={dataset:{op:"close"}};
+  const box=vm.createContext({
+    performance:{now:()=>0},setTimeout(){},setInterval(){},clearTimeout(){},
+    addEventListener(k,v){listeners[k]=v;},matchMedia(){return {addEventListener(){}};},
+    iina:{onMessage(){},postMessage(k,v){actions.push([k,v.op,v.id,v.token]);}},
+    document:{documentElement:{addEventListener(){}},addEventListener(){},
+      querySelector:k=>k==="#ad button"?watch:pill,
+      querySelectorAll:k=>k==="button"?[watch,close]:[]},
+    FlowGrains:{Banner:class {constructor(){this.field={w:200,h:40};}}},
+    FlowType:{Lettering:class {constructor(){this.phase="warning";this.style="wash";} warning(){}}}
+  });
+  const {grains,lettering}=vm.runInContext(js+'\ncurrent={id:"test",token:3};({grains,lettering})',box);
+  listeners.mousemove({clientX:110,clientY:128});
+  assert.equal(grains.cursor.x,100);
+  assert.equal(grains.cursor.y,20);
+  listeners.mouseenter();
+  assert.equal(lettering.hover,true);
+  listeners.mouseleave();
+  assert.equal(lettering.hover,false);
+  listeners.mousemove({clientX:500,clientY:110});
+  assert.equal(grains.cursor,null);
+  watch.onclick();close.onclick();watch.disabled=true;watch.onclick();
+  assert.deepEqual(actions,[["action","primary","test",3],["action","close","test",3]]);
+}

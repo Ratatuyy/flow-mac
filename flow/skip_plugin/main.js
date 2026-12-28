@@ -14,6 +14,7 @@ const seconds = n => {
   return s < 60 ? s + tr(" с", "s") : Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
 };
 const num = (k, max) => Math.max(0, Math.min(max, Number(pref.get(k)) || 0));
+const warningSeconds = () => Math.max(3,Math.min(7,Math.round(Number(pref.get("lead")) || 5)));
 const key = m => [Math.round(m[0]*1000), Math.round(m[1]*1000), m[2]].join("-");
 const validPoint = (t, d) => Number.isFinite(t) && t >= 0 && t < d;
 
@@ -46,31 +47,80 @@ function spans(meta) {
   return result;
 }
 
+// Only read the layout numbers from our plugin's private data directory.
+// No general file access, shell commands, or paths supplied by video metadata.
+let layout = {mode:0,x:.5,y:.1,delay:2.5}, layoutAt = 0;
+function readLayout(now) {
+  if (now < layoutAt || !iina.file) return;
+  layoutAt = now + 800;
+  try {
+    const path = "@data/layout.json";
+    if (!iina.file.exists(path)) return;
+    const {mode,x,y,delay} = JSON.parse(iina.file.read(path,{}));
+    if ([0,1,2].includes(mode) && [x,y].every(n => Number.isFinite(n) && n>=0 && n<=1))
+      layout = {mode,x,y,delay:Number.isFinite(delay) && delay>=0 && delay<=600 ? delay : 2.5};
+  } catch (_) { /* Standalone playback retains the last valid position. */ }
+}
+
+// Keep the idle banner inside the picture when fullscreen has black bars.
+let viewport = {}, viewportAt = 0;
+function picture(now) {
+  if (now < viewportAt) return viewport;
+  viewportAt = now + 400;
+  const full = !!core.window?.fullscreen;
+  const osd = mpv.getNative("osd-dimensions");
+  const inset = osd && osd.h>0 ? osd.mb/osd.h : null;
+  const aspect = mpv.getNumber("video-params/aspect");
+  viewport = {full, aspect:Number.isFinite(aspect) && aspect>0 ? aspect : 0, inset:Number.isFinite(inset)?Math.max(0,Math.min(.48,inset)):null};
+  return viewport;
+}
+
 let file, marks = [], allowed = new Set(), ready = false, mounted = false;
 let notice = null, last = null, undoUntil = 0, prevTime = null, seeking = false;
 let timer, generation = 0, seenPrefs = 0, inFlight = null;
+let dismissed = null, token = 0, rendered = "";
 function paint(value) {
   if (!notice && !value) return;
   const wasVisible = ready && !!notice;
+  if (value && (!notice || notice.mark.a !== value.mark.a ||
+      !!notice.manual !== !!value.manual || !!notice.done !== !!value.done)) token++;
   notice = value;
   if (!ready) return;
   // IINA synchronously asks the WebView about each mouse event while clickable.
   if (wasVisible !== !!value) overlay.setClickable(!!value);
-  if (!value) { overlay.postMessage("paint", {hide:true}); return; }
+  if (!value) { rendered = ""; overlay.postMessage("paint", {hide:true}); return; }
   const m = value.mark;
   const done = value.done;
-  const duration = seconds(m.b-m.a);
+  const duration = seconds(m.b-(m.from ?? m.a));
   const warning = m.c === "sponsor" && !lang() ? duration+" рекламы" : names[m.c][lang()]+" "+duration;
-  overlay.postMessage("paint", {
+  const fillStyle = pref.get("fillStyle"),assembly = pref.get("assembly");
+  const motion = pref.get("motion");
+  const payload = {
+    name: names[m.c][lang()], duration, paused: !!value.paused,
+    lead: value.lead ?? warningSeconds(), assembly: ["all","wave","stream"].includes(assembly) ? assembly : "blend",
+    motion: ["classic","inertia","balanced","soft"].includes(motion) ? motion : "glide",
+    matchExit: !!pref.get("matchExit"),
+    classic: fillStyle==="bar", dissolve: ["grains","sweep","air","erosion","wash"].includes(fillStyle),
+    ...picture(Date.now()), fillStyle, after: num("after",30),
+    undoLabel: m.c === "sponsor" ? tr("Вернуться к рекламе","Replay ad") : tr("Вернуть фрагмент","Replay"),
+    result: m.c === "sponsor" ? tr("Реклама пропущена","Ad skipped") : tr("Пропущено ","Skipped ")+duration,
     title: done ? tr("Пропущено ","Skipped ")+duration : warning,
     wide: warning.length > 14 || m.b-m.a >= 60,
     action: done ? tr("Отменить","Undo") : tr("Смотреть","Watch"),
+    manual: !!value.manual, skip: tr("Пропустить","Skip"), close: tr("Закрыть","Dismiss"),
+    material: pref.get("material"), layout, token,
     done, fill:value.fill, size:pref.get("size"), position:pref.get("position"),
     opacity:num("opacity",95), accent:pref.get("accent"), id:generation+":"+m.a
-  });
+  };
+  // A paused video or a long manual segment needs no repeated DOM writes.
+  const key = JSON.stringify(payload);
+  if (key !== rendered) {
+    rendered = key;
+    overlay.postMessage("paint",payload);
+  }
 }
 function stats(m, sign) {
-  pref.set("saved", Math.max(0, num("saved",1e12)+sign*(m.b-m.a)));
+  pref.set("saved", Math.max(0, num("saved",1e12)+sign*(m.b-(m.from ?? m.a))));
   pref.set("count", Math.max(0, num("count",1e9)+sign));
   pref.sync();
 }
@@ -78,15 +128,32 @@ function restore() {
   if (!last) return;
   const m = last;
   allowed.add(m.a);
-  last = inFlight = null;
+  last = inFlight = dismissed = null;
   paint(null);
   stats(m,-1);
-  mpv.command("seek",[String(m.a),"absolute+exact"]);
+  mpv.command("seek",[String(m.from ?? m.a),"absolute+exact"]);
 }
-function act(id) {
-  if (!notice || id !== generation+":"+notice.mark.a) return;
-  if (notice.done) restore();
-  else { allowed.add(notice.mark.a); paint(null); }
+function skip(m, now, from=m.a) {
+  last = inFlight = {...m,from};
+  undoUntil = now+num("after",30)*1000;
+  mpv.command("seek",[String(m.b),"absolute+exact"]);
+  stats(last,1);
+  paint(!pref.get("quiet") && pref.get("undo") && now<undoUntil ? {mark:last,done:true,fill:1} : null);
+}
+function act(input) {
+  if (!notice || !input || input.token !== token ||
+      input.id !== generation+":"+notice.mark.a || !pref.get("enabled") || pref.get("quiet")) return;
+  const m = notice.mark;
+  if (notice.done && input.op === "close") { paint(null); return; }
+  if (notice.manual) {
+    const t = mpv.getNumber("time-pos");
+    if (!Number.isFinite(t) || t < m.a || t >= m.b) return;
+    if (input.op === "skip") skip(m,Date.now(),t);
+    if (input.op === "close") { dismissed = m; paint(null); }
+  } else if (input.op === "primary") {
+    if (notice.done) restore();
+    else { allowed.add(m.a); paint(null); }
+  }
 }
 
 function tick() {
@@ -107,42 +174,47 @@ function tick() {
   // Automatic skips can play again after rewinding. Explicit "Watch" and
   // "Undo" decisions last until the next file, even across another seek.
   if (inFlight && (t >= inFlight.b || t < inFlight.a - .25)) inFlight = null;
-  const m = marks.find(row => row.b > t && !allowed.has(row.a) && (!inFlight || row.a !== inFlight.a));
-  if (m && t >= m.a && (manual || (prev === null && t > m.a+.3))) {
-    allowed.add(m.a);
-    paint(null);
+  if (dismissed && (t < dismissed.a || t >= dismissed.b)) dismissed = null;
+  const m = marks.find(row => row.b > t && (!inFlight || row.a !== inFlight.a));
+  const quiet = pref.get("quiet");
+  if (m && t >= m.a && (manual || (prev === null && t > m.a+.3))) allowed.add(m.a);
+  if (m && allowed.has(m.a) && t >= m.a) {
+    if (!quiet && dismissed?.a !== m.a) {
+      readLayout(now);
+      paint({mark:m,manual:true,fill:0});
+    } else paint(null);
     return;
   }
-  const quiet = pref.get("quiet");
   const paused = mpv.getFlag("pause");
-  const lead = num("lead",15)*speed;
-  if (m && !paused && t >= m.a-.025*speed) {
-    // Mark the in-flight seek so a delayed mpv callback cannot skip twice.
-    last = inFlight = m;
-    undoUntil = now+num("after",30)*1000;
-    mpv.command("seek",[String(m.b),"absolute+exact"]);
-    stats(m,1);
-    paint(!quiet && pref.get("undo") && now < undoUntil ? {mark:m,done:true,fill:1} : null);
-  } else if (m && lead && t >= m.a-lead && !quiet && pref.get("notice")) {
-    paint({mark:m,done:false,fill:Math.min(1,1-(m.a-t)/lead)});
-  } else if (!notice || !notice.done || now >= undoUntil || quiet || !pref.get("undo")) {
-    paint(null);
-  }
+  const secondsBefore = !quiet && pref.get("notice") ? warningSeconds() : 0;
+  const lead = secondsBefore*speed;
+  if (notice?.done) readLayout(now);
+  const upcoming = m && !allowed.has(m.a);
+  if (upcoming && !paused && t >= m.a-.025*speed) {
+    readLayout(now);
+    skip(m,now);
+  } else if (upcoming && lead && t >= m.a-lead) {
+    readLayout(now);
+    paint({mark:m,done:false,paused,lead:secondsBefore,fill:Math.min(1,1-(m.a-t)/lead)});
+  } else if (notice?.done && now < undoUntil && !quiet && pref.get("undo")) {
+    paint(notice);
+  } else paint(null);
+  // Use the fine timer one coarse tick before the warning, even at 2x.
+  return upcoming && m.a-t < lead+.3*speed;
 }
 function step() {
   if (!file) return;
-  tick();
-  // A past chapter must not keep a 32 ms timer alive for the rest of the film.
-  const near = notice || marks.some(m => m.b > prevTime && !allowed.has(m.a) && m.a-prevTime < 5);
-  timer = setTimeout(step, near ? 32 : 250);
+  const near = tick() || notice;
+  timer = setTimeout(step, notice?.manual ? 120 : near ? 32 : 250);
 }
 function reset() {
   generation++;
   if (timer) clearTimeout(timer);
   timer = file = prevTime = last = inFlight = null;
   marks = [];
+  dismissed = null;
   allowed.clear();
-  seenPrefs = undoUntil = 0;
+  viewportAt = seenPrefs = undoUntil = 0;
   seeking = false;
   paint(null);
 }
@@ -152,7 +224,7 @@ function readFile() {
   function attempt(n) {
     if (current !== generation) return;
     file = decode(mpv.getNative("metadata"),mpv.getNumber("duration"));
-    if (file) step();
+    if (file) { readLayout(Date.now()); step(); }
     else if (n < 3) timer = setTimeout(() => attempt(n+1), 450);
   }
   attempt(0);
@@ -167,7 +239,8 @@ function mount() {
     overlay.show();
     overlay.onMessage("ready",() => {
       overlay.show();
-      overlay.postMessage("ack", true);
+      readLayout(Date.now());
+      overlay.postMessage("ack", layout.delay);
       if (ready) return;
       const pending = notice;
       notice = null;

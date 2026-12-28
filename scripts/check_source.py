@@ -44,10 +44,11 @@ for language in ("ru", "en"):
     scripts.append(asset("watch.js", language).decode())
 assert scripts, "No browser script found"
 plugin = root / "flow/skip_plugin"
-scripts.append((plugin/"main.js").read_text())
+scripts.extend(script.read_text() for script in plugin.glob("*.js"))
 for html in plugin.glob("*.html"):
     scripts.extend(re.findall(r"<script>(.*?)</script>", html.read_text(), re.S | re.I))
-subprocess.run(["node", str(root/"tests/skip_player.js")], check=True)
+for test in ("skip_player.js", "skip_grains.js"):
+    subprocess.run(["node", str(root/"tests"/test)], check=True)
 with tempfile.TemporaryDirectory(prefix="flow-js-check-") as directory:
     for index, script in enumerate(scripts):
         path = Path(directory) / f"script-{index}.js"

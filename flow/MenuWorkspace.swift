@@ -57,6 +57,7 @@ struct Field: Decodable, Equatable, Identifiable {
     let depth: Int
     let disabled: Bool
     let on: Bool?
+    let palette: MenuTheme?
     let index: Int?
     let options: [String]?
     let rows: [[String]]?
@@ -218,6 +219,8 @@ enum WorkspaceEvent: Decodable {
     @Published private(set) var openingSection: String?
     @Published private var drafts: [String: (Int, String)] = [:]
     @Published private var checks: [String: (Int, Bool)] = [:]
+    @Published private var previewPalette: MenuTheme?
+    var theme: MenuTheme? { previewPalette ?? page?.theme }
     weak var panel: MenuPanel?
     private var child: Process?
     private var input: FileHandle?
@@ -300,6 +303,7 @@ enum WorkspaceEvent: Decodable {
         page = nil
         drafts = [:]
         checks = [:]
+        previewPalette = nil
         pickerID = nil
         pendingFiles = nil
         previousSections = []
@@ -372,6 +376,7 @@ enum WorkspaceEvent: Decodable {
         // A stale response cannot clear an optimistic edit. Its replacement
         // has not arrived yet, so doing so would briefly restore old text.
         guard view.seq >= seq else { return }
+        if previewPalette != nil { previewPalette = nil }
         if !drafts.isEmpty { drafts = drafts.filter { $0.value.0 > view.seq } }
         if !checks.isEmpty { checks = checks.filter { $0.value.0 > view.seq } }
         if !route.isEmpty && route != view.page { route = view.page }
@@ -466,7 +471,11 @@ enum WorkspaceEvent: Decodable {
         guard var line = try? JSONSerialization.data(withJSONObject: event) else { seq -= 1; return }
         if op == "edit", let text = value as? String { drafts[id] = (seq, text) }
         if op == "check", let state = value as? Bool { checks[id] = (seq, state) }
-        if op == "press" || selectingJob { busy = seq }
+        // Preview locally, without blocking a second choice or Save. Writes
+        // are serial, and receive ignores replies preceding the last edit.
+        if op == "press", let palette = origin?.fields.first(where: { $0.id == id })?.palette {
+            previewPalette = palette
+        } else if op == "press" || selectingJob { busy = seq }
         line.append(10)
         let bytes = line
         writes.async { try? input.write(contentsOf: bytes) }
@@ -1272,8 +1281,7 @@ struct WorkspaceView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(page.field("install-heading")?.label ?? "Flow")
                         .font(.system(size: 14, weight: .medium)).lineLimit(1).minimumScaleFactor(0.83)
-                    if progress < 0 { ActivityLine(tint: tint) }
-                    else { TransferBar(fraction: progress, tint: tint).frame(height: 3) }
+                    TransferBar(fraction: progress < 0 ? nil : progress, tint: tint)
                     let label = progress < 0 ? step.label :
                         tr("Загружаем с GitHub", "Downloading from GitHub") + " · " + String(Int((progress * 100).rounded())) + "%"
                     RollingRate(value: label).font(.system(size: 12))
@@ -2180,7 +2188,7 @@ private struct FormBody: View {
                 .id(location).transition(.opacity)
                 .animation(reduced ? nil : .easeInOut(duration: 0.2), value: location)
         case "table": AnyView(table(f)).disabled(page.loading == "folder")
-        case "progress": ProgressView(value: f.progress).tint(tint)
+        case "progress": TransferBar(fraction: f.progress, tint: tint, task: f.id)
         case "manual":
             ForEach(Array(f.label.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, paragraph in
                 Text(paragraph.trimmingCharacters(in: CharacterSet(charactersIn: "# ")))
@@ -2313,7 +2321,8 @@ private struct FormBody: View {
             }
             Button(action: select) {
                 VStack(spacing: 7) {
-                    TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58)).frame(height: 5)
+                    TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58),
+                                running: TransferBar.isLive(reading?.state), task: reading.map { $0.id + $0.state })
                     HStack(spacing: 6) {
                         RollingRate(value: row[3]).foregroundStyle(secondaryInk)
                         Spacer(minLength: 0)
@@ -2575,18 +2584,20 @@ private extension FormBody {
 
     private var palettes: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
-            ForEach(page.fields.filter { $0.key.hasPrefix("palette-") }) { theme in
+            ForEach(page.fields.filter { $0.palette != nil }) { theme in
+                let selected = theme.palette == hub.theme
                 Button { hub.send("press", id: theme.id, from: page) } label: {
                     HStack(spacing: 7) {
-                        Circle().fill(MenuTheme.swatch(theme.facts?["surface"])).frame(width: 18, height: 18)
-                            .overlay(Circle().fill(MenuTheme.swatch(theme.facts?["accent"])).frame(width: 10, height: 10))
+                        Circle().fill(theme.palette?.surface ?? .secondary).frame(width: 18, height: 18)
+                            .overlay(Circle().fill(theme.palette?.accent ?? .secondary).frame(width: 10, height: 10))
                             .overlay(Circle().stroke(.primary.opacity(0.16)))
                         Text(theme.label).lineLimit(1).font(.system(size: 12))
                         Spacer(minLength: 0)
-                        if theme.on == true { Image(systemName: "checkmark").foregroundStyle(tint).font(.system(size: 11)) }
+                        Image(systemName: "checkmark").foregroundStyle(tint).font(.system(size: 11))
+                            .opacity(selected ? 1 : 0).transaction { $0.animation = nil }
                     }.padding(.horizontal, 10).frame(height: 31).contentShape(Capsule())
-                        .background(theme.on == true ? tint.opacity(0.13) : .primary.opacity(0.065), in: Capsule())
-                }.buttonStyle(Press()).disabled(theme.disabled).accessibilityAddTraits(theme.on == true ? .isSelected : [])
+                        .background(selected ? tint.opacity(0.13) : .primary.opacity(0.065), in: Capsule())
+                }.buttonStyle(Press()).disabled(theme.disabled).accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -2949,7 +2960,7 @@ private extension FormBody {
                     RollingRate(value: info["time"] ?? "").foregroundStyle(secondaryInk)
                 }.font(.system(size: 12))
                 if let fraction = f.progress {
-                    TransferBar(fraction: fraction, tint: tint).frame(height: 5)
+                    ClassicBar(fraction: fraction, tint: tint).frame(height: 5)
                         .background {
                             if let buffered = f.buffered {
                                 GeometryReader { area in
@@ -3243,7 +3254,8 @@ private extension FormBody {
                      Item.percent(f.progress, en: model.data.en)).monospacedDigit()
             }
             if let fraction = f.progress {
-                TransferBar(fraction: fraction, tint: tint).frame(height: 4)
+                TransferBar(fraction: fraction, tint: tint, running: page.page != "history" && TransferBar.isLive(info["transferState"]),
+                            task: info["transferID"])
             }
             Text(info["amount"] ?? "").font(.system(size: 12)).foregroundStyle(secondaryInk)
             if page.page != "history" {
@@ -3416,17 +3428,18 @@ struct ActivityLine: View {
                                               startPoint: .leading, endPoint: .trailing))
                     .frame(width: geo.size.width * 0.38).offset(x: geo.size.width * 0.62 * phase)
             }
-        }.frame(height: 3).accessibilityHidden(true)
+        }.frame(height: 5).accessibilityHidden(true)
     }
 }
 
 struct PackageRows: View {
+    @Environment(\.progressHeight) private var height
     let rows: [[String]]
     let tint, ink: Color
     let fraction: Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    static let row: CGFloat = 21, gap: CGFloat = 7, extra: CGFloat = 8
+    static let row: CGFloat = 21, gap: CGFloat = 7, extra: CGFloat = 15
     static func reservedHeight(_ count: Int) -> CGFloat {
         // One progress slot travels through the list without resizing the window.
         CGFloat(count) * (row + gap) + extra
@@ -3452,19 +3465,25 @@ struct PackageRows: View {
                             Text(rows[i][0]).foregroundStyle(state == "pending" ? ink.opacity(0.68) : ink)
                             Spacer()
                         }.frame(height: Self.row)
-                        ZStack {
-                            let filled = active ? min(1, max(0, fraction ?? 0)) : (state == "ok" ? 1.0 : 0.0)
-                            GeometryReader { box in
-                                Capsule().fill(tint.opacity(0.17))
-                                Capsule().fill(tint).frame(width: box.size.width * filled)
-                            }.animation(reduced ? nil : .easeInOut(duration: 0.22), value: filled)
-                            if active && fraction == nil {
-                                ActivityLine(tint: tint).transition(.opacity)
+                        Group {
+                            if active, height != 5, !reduced, #available(macOS 14.0, *) {
+                                TransferBar(fraction: fraction, tint: tint, task: rows[i][0])
+                            } else {
+                                ZStack {
+                                    let filled = active ? min(1, max(0, fraction ?? 0)) : (state == "ok" ? 1.0 : 0.0)
+                                    GeometryReader { box in
+                                        Capsule().fill(tint.opacity(0.17))
+                                        Capsule().fill(tint).frame(width: box.size.width * filled)
+                                    }.animation(reduced ? nil : .easeInOut(duration: 0.22), value: filled)
+                                    if active && fraction == nil {
+                                        ActivityLine(tint: tint).transition(.opacity)
+                                    }
+                                }
+                                .animation(reduced ? nil : .easeInOut(duration: 0.2), value: active && fraction == nil)
+                                .frame(height: 5)
                             }
                         }
-                        .animation(reduced ? nil : .easeInOut(duration: 0.2), value: active && fraction == nil)
-                        .frame(height: 3)
-                        .frame(height: active ? Self.extra : 0, alignment: .bottom)
+                        .frame(height: active ? CGFloat(reduced ? 5 : height) + 3 : 0, alignment: .bottom)
                         .clipped().opacity(active ? 1 : 0)
                         .accessibilityHidden(true)
                     }

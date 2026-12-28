@@ -598,6 +598,7 @@ async def test_menu_theme_preview_discard_save_and_external_changes(app):
         assert settings["theme"]["followsSystem"]
         for name, palette in PALETTES.items():
             preview = await act(app, pilot, "palette-" + name)
+            assert find(settings, "palette-" + name)["palette"] == preview["theme"]
             assert preview["theme"] == dict(accentHex=palette.primary, foregroundHex=palette.foreground,
                                             backgroundHex=palette.background, surfaceHex=palette.surface,
                                             dark=palette.dark, followsSystem=name == "flow-dark")

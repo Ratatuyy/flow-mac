@@ -103,6 +103,13 @@ struct PlaybackLayout: Codable {
 }
 
 struct Preferences: Codable {
+    // Older settings omit this field. A thin track selects the classic renderer.
+    var progressHeight: Int?
+    static let heights = [5, 8, 9, 10, 11, 12]
+    var barHeight: Int {
+        guard let progressHeight, Self.heights.contains(progressHeight) else { return 9 }
+        return progressHeight
+    }
     var playback: PlaybackLayout?
     var viewing: PlaybackLayout {
         get {
@@ -128,6 +135,10 @@ struct Preferences: Codable {
     let hub = Workspace()
     let requestFit = PassthroughSubject<Void, Never>()
     @Published var data = Snapshot()
+    var panelTheme: MenuTheme? {
+        let palette = (!hub.route.isEmpty && !settings ? hub.theme : nil) ?? data.theme
+        return palette?.followsSystem == true ? nil : palette
+    }
     @Published var prefs = Preferences()
     @Published var settings = false {
         didSet { if !settings && editingViewing { editingViewing = false } }
@@ -141,7 +152,7 @@ struct Preferences: Codable {
         set {
             if editingViewing { prefs.viewing = newValue }
             else {
-                prefs = Preferences(playback: prefs.playback, indicators: newValue.indicators,
+                prefs = Preferences(progressHeight: prefs.progressHeight, playback: prefs.playback, indicators: newValue.indicators,
                                     sections: newValue.sections, hidden: newValue.hidden)
             }
         }
@@ -287,18 +298,32 @@ private enum FlowMark {
 
 private struct Mark: View {
     @Environment(\.colorScheme) private var scheme
+    let theme: MenuTheme?
+
+    private var leaves: (rear: Color, front: Color, spine: Color) {
+        let dark = scheme == .dark
+        if let theme {
+            let tint = theme.accent(for: scheme)
+            let rgb = NSColor(tint).usingColorSpace(.sRGB) ?? .controlAccentColor
+            let rear = rgb.blended(withFraction: 0.22, of: dark ? .black : .white) ?? rgb
+            let spine = rgb.blended(withFraction: 0.21, of: dark ? .white : .black) ?? rgb
+            return (Color(nsColor: rear), tint, Color(nsColor: spine))
+        }
+        return (dark ? Color(red: 0.56, green: 0.67, blue: 0.47) : Color(red: 0.46, green: 0.58, blue: 0.38),
+                dark ? Color(red: 0.73, green: 0.855, blue: 0.596) : Color(red: 0.28, green: 0.43, blue: 0.22),
+                dark ? Color(red: 0.82, green: 0.91, blue: 0.70) : Color(red: 0.20, green: 0.34, blue: 0.18))
+    }
 
     var body: some View {
-        let dark = scheme == .dark
-        Canvas { context, size in
-            context.scaleBy(x: size.width / FlowMark.size.width, y: size.height / FlowMark.size.height)
-            context.fill(FlowMark.rear, with: .color(dark
-                ? Color(red: 0.56, green: 0.67, blue: 0.47) : Color(red: 0.46, green: 0.58, blue: 0.38)))
-            context.fill(FlowMark.front, with: .color(dark
-                ? Color(red: 0.73, green: 0.855, blue: 0.596) : Color(red: 0.28, green: 0.43, blue: 0.22)))
-            context.fill(FlowMark.spine, with: .color(dark
-                ? Color(red: 0.82, green: 0.91, blue: 0.70) : Color(red: 0.20, green: 0.34, blue: 0.18)))
+        let colors = leaves
+        // SwiftUI interpolates the three fills with the panel accent.
+        ZStack {
+            FlowMark.rear.fill(colors.rear)
+            FlowMark.front.fill(colors.front)
+            FlowMark.spine.fill(colors.spine)
         }
+        .frame(width: FlowMark.size.width, height: FlowMark.size.height)
+        .scaleEffect(x: 26 / FlowMark.size.width, y: 19 / FlowMark.size.height)
         .accessibilityHidden(true)
     }
 }
@@ -720,7 +745,7 @@ struct FileTitle: View {
     }
 }
 
-struct TransferBar: View {
+struct ClassicBar: View {
     let fraction: Double
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -887,6 +912,25 @@ private struct Editor: View {
             rows($model.layout.sections, top: false)
             Text(model.tr("Перетащите строки или используйте стрелки.", "Drag rows or use the arrows."))
                 .foregroundStyle(.secondary).font(.caption)
+            if !model.editingViewing, #available(macOS 14.0, *) {
+                HStack {
+                    Text(model.tr("Индикатор загрузки", "Progress bar"))
+                    Spacer()
+                    Menu {
+                        ForEach(Preferences.heights, id: \.self) { height in
+                            Button {
+                                model.prefs.progressHeight = height
+                                model.persist()
+                            } label: {
+                                if model.prefs.barHeight == height { Label(barTitle(height), systemImage: "checkmark") }
+                                else { Text(barTitle(height)) }
+                            }
+                        }
+                    } label: {
+                        MenuChoiceLabel(title: barTitle(model.prefs.barHeight))
+                    }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden)
+                }.font(.callout)
+            }
             if model.failure { Text(model.tr("Не удалось сохранить", "Could not save")).foregroundStyle(.red) }
             HStack(spacing: 15) {
                 Button(model.tr("Сбросить", "Reset")) {
@@ -904,6 +948,10 @@ private struct Editor: View {
                 }.glass().keyboardShortcut(.defaultAction)
             }.buttonStyle(Press())
         }
+    }
+    private func barTitle(_ height: Int) -> String {
+        let style = height == 5 ? model.tr("Полоска", "Classic") : model.tr("Частицы", "Particles")
+        return style + " · \(height) " + model.tr("пт", "pt")
     }
     func rows(_ order: Binding<[String]>, top: Bool) -> some View {
         let keys = order.wrappedValue
@@ -1010,9 +1058,10 @@ enum LocalDrop {
 }
 
 private struct FlowBrand: View {
+    let theme: MenuTheme?
     var body: some View {
         HStack(spacing: 8) {
-            Mark().frame(width: 26, height: 19)
+            Mark(theme: theme).frame(width: 26, height: 19)
             Text("Flow").font(.system(size: 14, weight: .medium))
         }.fixedSize()
     }
@@ -1058,7 +1107,7 @@ struct SettingsHeader: View {
         let sections = settingsSections
         let title = sections.first { $0.0 == selection }?.1 ?? model.tr("Настройки", "Settings")
         HStack(spacing: 8) {
-            FlowBrand()
+            FlowBrand(theme: model.panelTheme)
             Spacer(minLength: 0)
             Menu {
                 ForEach(sections, id: \.0) { section in
@@ -1097,12 +1146,8 @@ private struct Dashboard: View {
     @ObservedObject var model: Model
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
-    var theme: MenuTheme? {
-        let palette = (!hub.route.isEmpty && !model.settings ? hub.page?.theme : nil) ?? model.data.theme
-        return palette?.followsSystem == true ? nil : palette
-    }
     var tint: Color {
-        if let theme { return theme.accent(for: scheme) }
+        if let theme = model.panelTheme { return theme.accent(for: scheme) }
         return scheme == .dark ? Color(red: 0.76, green: 0.87, blue: 0.63) : Color(red: 0.18, green: 0.44, blue: 0.25)
     }
     var pageTransition: AnyTransition {
@@ -1117,6 +1162,7 @@ private struct Dashboard: View {
                 WorkspaceView(model: model, hub: hub, tint: tint).transition(pageTransition)
             }
         }
+        .environment(\.progressHeight, model.prefs.barHeight)
         .animation(reduced ? nil : .easeInOut(duration: 0.18), value: hub.route.isEmpty)
         .animation(reduced ? nil : .easeInOut(duration: 0.18), value: model.settings)
         .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
@@ -1155,7 +1201,7 @@ private struct Dashboard: View {
                 SettingsHeader(model: model, hub: hub)
             } else {
                 HStack(spacing: 8) {
-                    FlowBrand().fixedSize()
+                    FlowBrand(theme: model.panelTheme).fixedSize()
                     Spacer(minLength: 0)
                     if let job = model.current, hub.playing == nil {
                         Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
@@ -1214,7 +1260,7 @@ private struct Dashboard: View {
         case "progress":
             VStack(spacing: 7) {
                 if let fraction = model.progress(job) {
-                    TransferBar(fraction: fraction, tint: tint).frame(height: 5)
+                    TransferBar(fraction: fraction, tint: tint, running: TransferBar.isLive(job.state), task: job.id + job.state)
                 }
                 HStack {
                     RollingRate(value: job.amount).foregroundStyle(.secondary)
@@ -1571,6 +1617,52 @@ private struct Dashboard: View {
     }
 }
 
+// IINA exposes plugin preferences, but not its own control bar to JavaScript.
+// Pass only layout numbers into Flow Skip's private @data directory. The
+// player creates that directory; never create or edit IINA's preferences.
+struct FlowSkipLayout: Codable, Equatable {
+    let mode: Int
+    let x, y: Double
+    var delay = 2.5
+
+    static func current(_ value: (String) -> NSNumber?) -> Self {
+        let mode = value("oscPosition")?.intValue ?? 0
+        func fraction(_ name: String, _ fallback: Double) -> Double {
+            guard let n = value(name)?.doubleValue, (0...1).contains(n) else { return fallback }
+            return n
+        }
+        let automatic = value("enableControlBarAutoHide")?.boolValue ?? true
+        let delay = value("controlBarAutoHideTimeout")?.doubleValue ?? 2.5
+        return Self(mode: (0...2).contains(mode) ? mode : 0,
+                    x: fraction("controlBarPositionHorizontal", 0.5),
+                    y: fraction("controlBarPositionVertical", 0.1),
+                    delay: automatic ? min(600, max(0.1, delay)) : 0)
+    }
+
+    static func observe() -> DispatchSourceTimer {
+        let queue = DispatchQueue(label: "flow.skip.layout", qos: .utility)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+            "Library/Application Support/com.colliderli.iina/plugins/.data/com.flow.manager.skip")
+        let target = folder.appendingPathComponent("layout.json")
+        var saved: Self?
+        timer.setEventHandler {
+            guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.colliderli.iina").isEmpty,
+                  FileManager.default.fileExists(atPath: folder.path) else { saved = nil; return }
+            let layout = current { CFPreferencesCopyAppValue($0 as CFString, "com.colliderli.iina" as CFString) as? NSNumber }
+            guard saved != layout, folder.resolvingSymlinksInPath() == folder,
+                  let data = try? JSONEncoder().encode(layout) else { return }
+            do {
+                try data.write(to: target, options: .atomic)
+                saved = layout
+            } catch { return }
+        }
+        timer.schedule(deadline: .now(), repeating: 1, leeway: .milliseconds(200))
+        timer.resume()
+        return timer
+    }
+}
+
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model(file: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("menu.json"))
     private(set) var panel = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 180),
@@ -1704,7 +1796,11 @@ private struct Dashboard: View {
         return true
     }
 
+    private var skipLayout: DispatchSourceTimer?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if !FLOW_SMOKE
+        skipLayout = FlowSkipLayout.observe()
+        #endif
         NSApp.setActivationPolicy(.accessory)
         configurePanel()
         // Hovering the chart never needs a window resize. Coalesce structural changes

@@ -1,179 +1,337 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
 <style>
-:root {
-  --size:12.5px; --ink:12,13,15; --density:.20;
-  --enter:cubic-bezier(.16,.83,.24,1); --exit:cubic-bezier(.45,0,.86,.55)
+:root { color-scheme:dark; --ease:cubic-bezier(.18,.78,.22,1) }
+body { margin:0; background:transparent; pointer-events:none; -webkit-user-select:none;
+  font:400 min(var(--size,12.5px),5.2vw)/1 -apple-system,BlinkMacSystemFont,sans-serif;
+  letter-spacing:-.01em; color:white; text-shadow:0 1px 2px #0004 }
+#pill {
+  width:min(14.4em,96vw); height:2.56em; border-radius:999px;
+  position:fixed; top:70%; left:50%; isolation:isolate;
+  opacity:0; transform:translate(-50%,0) scale(.922);
+  transition:opacity 255ms ease, transform 295ms cubic-bezier(.5,0,.65,.5)
 }
-body {
-  margin:0; background:transparent; color:rgb(var(--ink));
-  font:430 min(var(--size),5vw)/1.15 -apple-system,BlinkMacSystemFont,sans-serif;
-  -webkit-user-select:none; pointer-events:none
+#pill.show {
+  opacity:1; transform:translate(-50%,0) scale(1);
+  transition:opacity 340ms ease,transform 415ms var(--ease),top .28s var(--ease),left .28s var(--ease)
 }
-/* Keep the glass on the layer facing the player, outside the text filters. */
-#bar {
-  position:fixed; left:50%; bottom:min(40vh,clamp(108px,10vh + 63px,175px)); width:min(15.95em,96vw);
-  height:2.94em; border-radius:99em; overflow:hidden; display:flex; align-items:center;
-  -webkit-backdrop-filter:blur(4px) saturate(115%) contrast(.78) brightness(1.15);
-  backdrop-filter:blur(4px) saturate(115%) contrast(.78) brightness(1.15);
-  background:
-    radial-gradient(ellipse at 10% 0%,#ffffff27,transparent 43%),
-    linear-gradient(174deg,#ffffff0e,transparent 47%,#13182607 74%,#ffffff0a),
-    rgba(245,246,248,var(--density));
-  box-shadow:0 7px 19px -4px #08111d40,0 1px 3px #07091316;
-  opacity:0; transform:translate(-50%,11px) scale(.80); transform-origin:50% 100%;
-  transition:opacity .22s ease-in,transform .26s var(--exit)
+#pill.show[data-kind="watch"] { width:min(10.3em,96vw); transition-property:opacity,transform,top,left,width;transition-duration:205ms,345ms,.28s,.28s,220ms }
+#pill.wide { width:min(18.7em,96vw) }
+#pill:not([data-material="pearl"]) {
+  text-shadow:0 .5px 1.25px #021224a8,0 0 4px #07132170;
 }
-#bar.top { bottom:auto;top:min(30vh,max(55px,9vh));transform-origin:50% 0%;transform:translate(-50%,-11px) scale(.80) }
-#bar.on {
-  opacity:1;transform:translate(-50%,0) scale(1);
-  transition:opacity .26s ease-out,transform .5s var(--enter)
+#glass,.liquid {position:absolute; inset:0; border-radius:inherit; overflow:hidden; pointer-events:none}
+#glass {
+  background:rgb(87 97 110 / var(--density,.28));opacity:var(--glass,1);
+  -webkit-backdrop-filter:blur(6px) saturate(86%) brightness(.82);
+  backdrop-filter:blur(6px) saturate(86%) brightness(.82)
 }
-/* Directional reflections taper into the material. There is no stroked rim. */
-#bar::after {
-  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
-  background:radial-gradient(ellipse 8% 84% at 0 50%, #ffffff45,transparent),
-    radial-gradient(ellipse 10% 84% at 100% 50%, #ffffff3b,transparent),
-    linear-gradient(180deg,#ffffff67,transparent 15%,transparent 85%,#ffffff31);
-  box-shadow:inset 0 1.5px 3px -.5px #ffffff91,inset 0 -2px 4px -2px #ffffff60;
-  -webkit-mask-image:linear-gradient(105deg,#000, #0004 47%, #000b)
+#pill[data-material="flow"] #glass {background:rgb(40 43 49 / var(--density))}
+#pill[data-accent="graphite"] {color:#eee}
+#pill[data-accent="slate"] {color:#def}
+#pill[data-material="pearl"] #glass {background:rgb(242 245 250 / min(1,var(--density) + .25));backdrop-filter:blur(6px) saturate(86%)}
+#pill[data-material="pearl"] {
+  color:#1a2431; text-shadow:0 1px 2px #fffa}
+#pill[data-material="pearl"][data-accent="graphite"] {color:#262626}
+#pill[data-material="pearl"][data-accent="slate"] {color:#182536}
+#grains {
+  position:absolute; inset:0; width:100%; height:100%; pointer-events:none; opacity:.76;
+  -webkit-mask-image:linear-gradient(#000 12%,#000b 38%,#000b 62%,#000 88%)
 }
-#fill,#remaining {
-  position:absolute;inset:0;
-  /* Moving the feathered mask keeps a uniform tint behind it. The extra
-     width clears the last soft pixels at both ends of the countdown. */
-  mask-image:linear-gradient(90deg,#000 calc(50% - .45em),transparent calc(50% + .45em));
-  mask-size:calc(200% + .9em) 100%; mask-repeat:no-repeat; mask-position:var(--left,100%) 0;
-  transition:mask-position 86ms linear,opacity .52s ease
+#ink {
+  position:absolute; inset:-48px -6px -48px -10px; border-radius:0 64px 64px 0; filter:blur(1.9px);
+  transform:translate3d(-100%,0,0); background:rgba(8,12,18,.36);
+  transition:opacity .32s ease; will-change:transform
 }
-#fill {
-  -webkit-backdrop-filter:blur(12px) saturate(85%);
-  backdrop-filter:blur(12px) saturate(85%);
-  background:rgba(202,214,228,.54)
-}
-#remaining {
-  mask-image:linear-gradient(90deg,transparent calc(50% - .45em),#000 calc(50% + .45em));
-  background:rgba(28,36,48,.17)
-}
-#bar.done #fill,#bar.done #remaining {opacity:0}
-#bar.reset #fill,#bar.reset #remaining {transition:none}
-#text,button {
-  position:relative;display:grid;place-items:center;min-width:0;overflow:hidden;
-  transition:opacity .18s ease-in,transform .23s var(--exit),filter .2s ease-in;
-  opacity:0;transform:translateY(3px);filter:blur(3px)
-}
-#text {
-  flex:1;height:2.28em;margin-left:.25em;text-shadow:0 0 5px #ffffff54;
-  mask-image:linear-gradient(transparent,#000 24%,#000 76%,transparent)
-}
-#text::before {
-  content:"";position:absolute;inset:.13em -.78em;
-  background:radial-gradient(ellipse,#ffffff4d,transparent 57%);pointer-events:none
-}
+#pill.grains #ink,#pill:not([data-kind="ad"]) #ink {opacity:0}
+.line {position:absolute;inset:0;display:flex;align-items:center;white-space:nowrap;
+  transform:translateY(14px);opacity:0; -webkit-mask-image:linear-gradient(transparent,#000 19%,#000 81%,transparent);
+  transition:opacity 172ms ease, transform 245ms var(--ease)}
+.line.on {opacity:1;transform:translateY(0)}
+.line.out {opacity:0;transform:translateY(-14px)}
 button {
-  appearance:none;font:inherit;letter-spacing:-.009em;font-weight:545;color:inherit;
-  background:linear-gradient(180deg,#ffffff65,#ffffff3b);border:0; border-radius:99em;
-  box-shadow:0 1px 3px #0f182512,0 2px 7px #0f182506; cursor:pointer;
-  margin-right:.33em;height:2.28em;width:6.38em;padding:0 .35em;flex:none
+  appearance:none; -webkit-appearance:none; cursor:pointer; background:transparent;
+  font:inherit; font-weight:530; letter-spacing:inherit; color:inherit; text-shadow:inherit;
+  border:0; padding:0; margin:0; height:2.56em; pointer-events:none;
+  display:grid; place-items:center; transition:opacity 120ms ease, transform 130ms var(--ease)
 }
-#bar.on button {pointer-events:auto}
-#bar.on #text,#bar.on button {
-  transition:opacity .23s ease-out .055s,transform .4s var(--enter) .035s,filter .26s ease-out .035s,background-color .18s;
-  opacity:1;transform:none;filter:none
+.show .on button { pointer-events:auto }
+button:hover { opacity:.8 }
+button:active { opacity:.55; transform:scale(.96) }
+#ad { padding:0 1em; gap:.36em; font-weight:415 }
+#ad .label { pointer-events:none }
+.label i { display:inline-block;width:0;height:0;vertical-align:baseline }
+#pill.grains[data-accent="ink"]:not([data-material="pearl"]) { color:rgb(215,226,234) }
+#pill.grains #ad.on {
+  -webkit-mask-image:linear-gradient(to right,#fffd calc(var(--front,0px) - 6px), #fffb calc(var(--front,0px) + 6px));
 }
-#bar.on button:hover {background-color:#ffffff70}
-#bar.on button:active {background-color:#18191c18;transform:scale(.965);transition-duration:85ms;transition-delay:0s}
-.label,button span {
-  grid-area:1 / 1;max-width:100%;min-width:0;white-space:nowrap;overflow:hidden;pointer-events:none;
-  /* Match Flow's graph readout (RollingRate). Both rows move on the same beat. */
-  font-variant-numeric:tabular-nums;opacity:1;transform:translateY(0);
-  transition:transform .22s ease-in-out,opacity .22s ease-in-out
+#letters {position:absolute;pointer-events:none;filter:drop-shadow(0 .5px 1px #061223af) drop-shadow(0 0 3px #06122344)}
+#pill[data-material="pearl"] #letters {filter:drop-shadow(0 .5px 1.2px #fff6)}
+/* Keep the actual buttons as stable click and accessibility targets. Only the
+   canvas paints the letters, from the very first grain to the last one. */
+#pill.typeset #ad,#pill.typeset #done {transition:none;transform:none;opacity:0}
+#pill.ended {opacity:0;visibility:hidden;transition:none}
+#pill.typeset[data-kind="done"] #letters {
+  filter:drop-shadow(0 .75px 1px #031523bb) drop-shadow(0 0 3px #03152377);
 }
-.label {letter-spacing:-.012em;text-overflow:ellipsis}
-#bar.done .label:first-child,#bar:not(.done) .label:last-child,
-#bar.done button span:first-child,#bar:not(.done) button span:last-child {
-  opacity:0;transform:translateY(-1.1em)
-}
-#bar:not(.done) .label:last-child,#bar:not(.done) button span:last-child {transform:translateY(1.1em)}
-#bar.wide {width:min(18.9em,96vw)}
-@media (prefers-reduced-transparency:reduce) { #bar {background:#d5d6d8} }
-@media (prefers-reduced-motion:reduce) { * {transition:none!important} }
-.instant *,.instant #bar {transition:none!important}
+#pill.typeset[data-kind="done"][data-material="pearl"]:not(.air) #letters {filter:drop-shadow(0 1px 1.2px #fffc)}
+#pill.grains #ad.out {transform:none;transition:opacity 165ms ease-out}
+#pill.grains #done:not(.on) {transform:none}
+#pill.grains #done.on {transition:opacity 240ms 145ms ease;transform:none}
+#done .wide {font-weight:470}
+#ad .time { opacity:.92; font-variant-numeric:tabular-nums }
+#ad button {margin-left:auto; padding:0 8px; margin-right:-8px}
+.dismiss {flex:0 0 2.7em; opacity:.82}
+.dismiss svg { width:11px; height:11px; margin-right:3px;pointer-events:none}
+.wide { flex:auto; padding-left:9px; font-weight:425 }
+#watch .wide {font-weight:500}
+#done span {pointer-events:none;grid-area:1/1;transition:opacity .15s ease}
+#done .wide:hover span:first-child,#done .wide:not(:hover) span:last-child {opacity:0}
+@media (prefers-reduced-motion:reduce) { * {transition:none !important} }
+@media (prefers-reduced-transparency:reduce) {#pill #glass {background:#555960!important} #pill {color:white!important}}
 </style>
-<div id="bar" role="status">
-  <div id="fill"></div><div id="remaining"></div>
-  <div id="text">
-    <span class="label"></span>
-    <span class="label"></span>
+<div id="pill" role="status">
+  <div id="glass"></div>
+  <div class="liquid">
+    <div id="ink"></div>
+    <canvas id="grains" aria-hidden="true"></canvas>
   </div>
-  <button data-clickable disabled><span></span><span></span></button>
+  <canvas id="letters" aria-hidden="true"></canvas>
+  <div class="line" id="ad"><span id="category" class="label"></span><span class="label time"></span><button data-clickable data-op="primary"><span class="label"></span></button></div>
+  <div class="line" id="done">
+    <button class="wide" data-clickable data-op="primary" aria-label="Вернуться к рекламе"><span class="label">Реклама пропущена<i></i></span><span>Вернуться к рекламе</span></button>
+    <button class="dismiss" data-clickable data-op="close" aria-label="Закрыть"><svg viewBox="0 0 12 12"><path d="M2 2l8 8 M10 2l-8 8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/></svg></button>
+  </div>
+  <div class="line" id="watch">
+    <button class="wide" data-clickable data-op="skip">Пропустить</button>
+    <button class="dismiss" data-clickable data-op="close" aria-label="Закрыть"><svg viewBox="0 0 12 12"><path d="M2 2l8 8 M10 2l-8 8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/></svg></button>
+  </div>
 </div>
+<script src="grains.js"></script>
+<script src="lettering.js"></script>
 <script>
-const bar = document.querySelector("#bar"), title = document.querySelector("#text");
-const button = document.querySelector("button"), fill = document.querySelector("#fill");
-const root = document.documentElement;
-let active, appearance = "";
-button.onclick = () => { if (active) iina.postMessage("action", active); };
-// WebKit can freeze a transition when the player is hidden. Settle to the
-// current playback state before showing the window again.
-function visibility() {
-  root.classList.add("instant");
-  if (!document.hidden) {
-    bar.getBoundingClientRect();
-    root.classList.remove("instant");
+const pill=document.querySelector('#pill'), ink=document.querySelector('#ink');
+const lines=[...document.querySelectorAll('.line')],buttons=[...document.querySelectorAll('button')];
+const grains=typeof FlowGrains==="undefined"?null:new FlowGrains.Banner(document.querySelector('#grains'));
+const lettering=new FlowType.Lettering(document.querySelector('#letters'),pill);
+const reduced=matchMedia('(prefers-reduced-motion:reduce)');
+let current, geometry="", frame=0, value=0, goal=0, last=0;
+for(const b of buttons) b.onclick=()=>{
+  if(current && !b.disabled) iina.postMessage('action',{id:current.id,token:current.token,op:b.dataset.op});
+};
+// IINA exposes no visibility event. Use its idle interval and pointer
+// activity to estimate when the controls have disappeared.
+let delay=2500, activeUntil=performance.now()+delay, visible=true, hideTimer=0;
+function controls(show) {
+  if(show===visible)return;
+  visible=show;
+  if(current) place();
+}
+function settle() {
+  clearTimeout(hideTimer); hideTimer=0;
+  if(!delay){controls(true);return;}
+  const remaining=activeUntil-performance.now();
+  if(remaining>1) { hideTimer=setTimeout(settle,remaining);return; }
+  if(!grains?.cursor && !pill.matches(':hover')) controls(false);
+}
+function trackPointer(e) {
+  if(!grains?.field || grains.scatter)return false;
+  // Only the buttons accept clicks. Test the surrounding particles in
+  // screen coordinates too, so the capsule cannot move away mid-hover.
+  const box=pill.getBoundingClientRect(),x=e.clientX-box.left,y=e.clientY-box.top;
+  const near=box.width>0 && box.height>0 && x>=-8 && y>=-8 && x<=box.width+8 && y<=box.height+8;
+  grains.cursor=near?{x:x*grains.field.w/box.width,y:y*grains.field.h/box.height}:null;
+  return near;
+}
+function activity(e) {
+  if(trackPointer(e) || !delay || (current && e.target?.closest?.('#pill')))return;
+  activeUntil=performance.now()+delay;
+  if(!visible)controls(true);
+  if(!hideTimer)hideTimer=setTimeout(settle,delay);
+}
+addEventListener('mousemove',activity,{passive:true,capture:true});
+addEventListener('pointerdown',activity,{passive:true,capture:true});
+function redraw(){
+  if(current){place();render(current,true,true);}
+}
+addEventListener('resize',redraw);
+const watch=document.querySelector('#ad button');
+pill.addEventListener("transitionend",event=>{
+  if(event.target===pill && event.propertyName==="opacity" && !current && !pill.classList.contains("show")){
+    pill.classList.add("ended");
+    lettering.stop();
+  }
+});
+function watchHover(on){
+  if(lettering.phase==="warning" && ["sweep","erosion","wash"].includes(lettering.style)){
+    lettering.hover=on;
+    lettering.warning(lettering.level,grains.letters);
   }
 }
-document.addEventListener("visibilitychange", visibility);
-visibility();
-iina.onMessage("paint", p => {
-  if (p.hide) {
-    bar.classList.remove("on");
-    active = null;
-    button.disabled = true;
+watch.addEventListener('mouseenter',()=>watchHover(true));
+watch.addEventListener('mouseleave',()=>watchHover(false));
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+    grains?.stop();lettering.stop();
+    if(!current){pill.classList.add("ended");pill.classList.remove("show");}
+  }
+  else redraw();
+});
+reduced.addEventListener('change',redraw);
+document.documentElement.addEventListener('mouseleave',()=>{if(grains)grains.cursor=null;activeUntil=0;settle()});
+pill.addEventListener('mouseleave',()=>settle());
+function place() {
+  if(!current) return;
+  const w=innerWidth,h=innerHeight, l=current.layout;
+  const mode=({top:1,bottom:2,floating:0})[current.position] ?? l.mode;
+  const height=pill.offsetHeight;
+  let y=h-62-height,x=w/2,below=mode===1;
+  if (below) y=84;
+  if(mode===0) {
+    if(w>460) x=Math.max(230,Math.min(w-230,w*l.x));
+    const edge=h-Math.max(0,Math.min(h-92,h*l.y));
+    below=edge<height+104;
+    y=below?edge+12:edge-92-height;
+  }
+  if (!visible && current.position==="auto") {
+    x=w/2;
+    // OSD margins scale with the drawable. Before mpv has reported them,
+    // derive the picture edge from the displayed aspect ratio.
+    const bottom=current.inset==null ?
+      (current.aspect>0?Math.max(0,(h-w/current.aspect)/2):0) : current.inset*h;
+    const gap=Math.min(38,Math.max(17,Math.round((h-2*bottom)*.036)));
+    y=Math.round(h-bottom-height-gap);
+    below=false;
+  }
+  pill.style.left=x+'px';
+  pill.style.top=Math.max(4,Math.min(h-height-4,y))+'px';
+}
+
+function move(now) {
+  frame=0;
+  const dt=Math.min(Math.max(1,now-last),55);
+  value+=(goal-value)*(1-Math.exp(-dt/44));
+  if(Math.abs(goal-value)<.0005) value=goal;
+  ink.style.transform='translate3d('+(-100*(1-value))+'%,0,0)';
+  last=now;
+  if(value!==goal) frame=requestAnimationFrame(move);
+}
+function inkColor(){
+  return getComputedStyle(pill).color.match(/[0-9]+/g).slice(0,3).map(Number);
+}
+function render(p,reset,settled=false) {
+  if(document.hidden || !reset && (p.done || p.manual))return;
+  const pale=p.material==="pearl";
+  const animated=grains && !p.classic && !reduced.matches;
+  const text=animated && p.dissolve && lettering.ctx;
+  if(p.done || p.manual){
+    cancelAnimationFrame(frame);frame=0;
+    if(p.done && text){
+      const mask=FlowGrains.LetterField.raster(document.querySelector("#done"),pill.offsetWidth,pill.offsetHeight);
+      if(mask){
+        lettering.gather(mask,grains.field,p.fillStyle,p.after,inkColor(),settled,p.assembly,p.motion,p.matchExit);
+        grains.stop();
+        return;
+      }
+    }
+    lettering.stop();
+    if(p.done && animated)grains.dissolve();else grains?.stop();
     return;
   }
-  const state = p.done ? 1 : 0;
-  const changed = active !== p.id;
-  if (changed) {
-    for (const part of title.children) part.textContent = "";
-    for (const part of button.children) part.textContent = "";
-    bar.classList.toggle("wide",p.wide);
-    bar.classList.add("reset");
-  }
-  active = p.id;
-  button.disabled = false;
-  const label = title.children[state];
-  if (label.textContent !== p.title) {
-    label.textContent = p.title;
-    button.children[state].textContent = p.action;
-    button.setAttribute("aria-label",p.action);
-    for (const part of [title,button]) {
-      part.children[state].setAttribute("aria-hidden","false");
-      part.children[1-state].setAttribute("aria-hidden","true");
+  if(reset){
+    cancelAnimationFrame(frame);frame=0;value=p.fill;
+    grains?.stop();lettering.stop();
+    const use=animated && grains.begin(pill.offsetWidth,pill.offsetHeight,pale,document.querySelector("#ad"),p.fillStyle);
+    pill.classList.toggle("grains",!!use);
+    if(use && text && grains.letters){
+      const bounds=pill.getBoundingClientRect();
+      const buttonStart=(watch.getBoundingClientRect().left-bounds.left)*pill.offsetWidth/bounds.width;
+      lettering.warn(grains.letters.mask,p.fillStyle,inkColor(),buttonStart);
+      lettering.hover=watch.matches(':hover');
+      grains.onLevel=level=>lettering.warning(level,grains.letters);
     }
   }
-  bar.classList.toggle("done",p.done);
-  bar.classList.toggle("top",p.position==="top");
-  const theme = [p.accent,p.size,p.opacity].join("/");
-  if (theme !== appearance) {
-    appearance = theme;
-    root.style.setProperty("--ink",({slate:"27,37,49",graphite:"42,42,42"})[p.accent] || "12,13,15");
-    root.style.setProperty("--size",({small:"11.5px",large:"15.5px"})[p.size] || "12.5px");
-    root.style.setProperty("--density",Math.max(10,p.opacity)/100);
+  if(grains?.field)grains.update(p.fill,p.paused,p.lead);
+  else {
+    goal=p.fill;
+    if(reduced.matches)value=goal;
+    if(reset)move(performance.now());
+    else if(!frame)frame=requestAnimationFrame(move);
   }
-  bar.style.setProperty("--left", ((1-p.fill)*100)+"%");
-  if (changed) {
-    fill.getBoundingClientRect();
-    bar.classList.remove("reset");
+}
+function content(p){
+  if(!p.done && !p.manual){
+    const labels=document.querySelectorAll('#ad .label');
+    [p.name,p.duration,p.action].forEach((text,i)=>{
+      labels[i].replaceChildren(document.createTextNode(text),document.createElement('i'));
+    });
   }
-  bar.classList.add("on");
+  document.querySelector('#watch .wide').textContent=p.skip;
+  const undo=document.querySelector('#done .wide');
+  undo.setAttribute('aria-label',p.undoLabel);
+  undo.children[0].replaceChildren(document.createTextNode(p.result),document.createElement('i'));
+  undo.title=p.undoLabel;
+  undo.children[1].textContent=p.undoLabel;
+  for(const x of document.querySelectorAll('.dismiss'))x.setAttribute('aria-label',p.close);
+  const sizes=p.full?{small:13,regular:15,large:17.5}:{small:11.5,regular:12.5,large:15.5};
+  document.documentElement.style.setProperty('--size',(sizes[p.size]||sizes.regular)+'px');
+  pill.style.setProperty('--density',Math.min(1,Math.max(10,p.opacity)/100+.08));
+  pill.dataset.material=p.material;
+  pill.dataset.accent=p.accent;
+  pill.classList.toggle('wide',!!p.wide);
+}
+iina.onMessage('paint',p=>{
+  if(p.hide){
+    for(const b of buttons)b.disabled=true;
+    const ended=()=>{pill.classList.add("ended");pill.classList.remove("show");};
+    if(reduced.matches || document.hidden || !current?.done || !lettering.leave(ended)){
+      pill.classList.remove("show");
+      if(document.hidden || reduced.matches){ended();lettering.stop();}
+      else lettering.freeze();
+    }
+    grains?.stop();
+    cancelAnimationFrame(frame);frame=0;
+    current=null;
+    return;
+  }
+  if(!current)pill.classList.remove("ended");
+  const kind=p.manual?'watch':p.done?'done':'ad';
+  const fresh=!current || current.id!==p.id;
+  const state=fresh || pill.dataset.kind!==kind;
+  const key=[p.size,p.wide,p.name,p.action,p.material,p.opacity,p.accent,p.fillStyle,p.full].join('/');
+  const reset=state || key!==geometry;
+  const layout=reset || current.position!==p.position || current.inset!==p.inset || current.aspect!==p.aspect ||
+    ['mode','x','y','delay'].some(k=>p.layout[k]!==current.layout[k]);
+  current=p;
+  if(reset){
+    geometry=key;
+    if(fresh){grains?.stop();lettering.stop();}
+    pill.dataset.kind=kind;
+    pill.classList.toggle("air",p.assembly==="wave" || p.assembly==="blend" || ["air","erosion","wash"].includes(p.fillStyle));
+    content(p);
+    for(const line of lines) {
+      line.classList.toggle('out',!fresh && line.classList.contains('on') && line.id!==kind);
+      line.classList.toggle('on',line.id===kind);
+      line.setAttribute('aria-hidden',String(line.id!==kind));
+    }
+    for(const b of buttons)b.disabled=b.parentElement.id!==kind;
+  }
+  if(layout){
+    if(delay!==p.layout.delay*1000){
+      delay=p.layout.delay*1000;
+      activeUntil=performance.now()+delay;
+      settle();
+    }
+    place();
+  }
+  render(p,reset,!state && reset);
+  pill.classList.add('show');
 });
-let attempts = 0;
-const hello = setInterval(() => {
-  iina.postMessage("ready",true);
-  if (++attempts >= 40) clearInterval(hello);
-},100);
-iina.onMessage("ack",() => clearInterval(hello));
+let tries=0;
+const hello=setInterval(()=>{iina.postMessage("ready",true);if(++tries>40)clearInterval(hello)},100);
+iina.onMessage('ack',seconds=>{
+  clearInterval(hello); delay=seconds*1000; activeUntil=performance.now()+delay; settle();
+});
 </script>

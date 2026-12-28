@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.27.1</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.28.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Install
 
-**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.27.1/Flow-1.27.1-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.27.1/Flow-1.27.1-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
+**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.28.0/Flow-1.28.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.28.0/Flow-1.28.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 or later, Apple silicon.** This test build is signed locally and has no Apple Developer ID or notarization. The DMG includes Python. You can install it without Git or Terminal. For Intel Macs, expand the source installation instructions below.
 
@@ -38,7 +38,7 @@ Open a new Terminal window and type `flow`. Flow appends a single guarded line t
 You need Git and Python 3.11–3.13. No GitHub account is required. Open Terminal in a folder that does not already contain `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.27.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.28.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 Run `~/.local/bin/flow` for the Terminal interface. The menu bar requires macOS 13+ and Apple Command Line Tools. The installer adds a shortcut in `~/Applications` if the name is free. If you switch methods, check which app the old shortcut opens.
@@ -104,12 +104,12 @@ Paste a video link and open **Options → Integrations**. Flow keeps the origina
 | Mode | Result |
 | --- | --- |
 | Original | A regular download without Flow Skip processing |
-| Smart Skip | Full video with chapters. In IINA, press **Watch** during the three-second countdown or **Undo** after a skip |
+| Smart Skip | Full video with chapters. In IINA, press **Watch** during the countdown or click the banner after a skip to replay the segment |
 | Remove segments | An edited copy. Re-encoding video and audio takes additional time and disk space |
 
 Open the size preview, select a video and expand **Sponsor segments** to review or exclude individual markers. Missing markers leave the video intact. Data from [SponsorBlock](https://sponsor.ajay.app/) under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
-Confirm plugin installation in IINA when prompted. To retry or change defaults, open **Settings → Flow Skip**. [Details and limitations](docs/FLOW-SKIP.md).
+Confirm the plugin installation or update in IINA. To retry, open **Settings → Flow Skip** in Flow. Adjust warning time and the Soft glide animation under **IINA → Settings → Plugins → Flow Skip**. [Details and limitations](docs/FLOW-SKIP.md).
 
 ## Common tasks
 
