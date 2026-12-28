@@ -615,66 +615,64 @@ for(const motion of ["classic","inertia","soft","balanced"]){
 assert.equal(arrivals.size,4);
 assert.equal(exits.size,4);
 
-// Measure the rendered positions, not just the velocity stored in the
-// model. Even a grain approaching the rightmost pixel must never brake,
-// double back or spend the whole transition hovering beside that pixel.
+// Across a two-frame handoff keep the last live velocity, even when the
+// first animation callback predates the synchronous draw. A stale field
+// must not skip part of the new animation.
 {
   const moving=new Lettering({getContext:()=>ctx,style:{}},pill);
-  let x,y;
-  moving.paint=moving.grain=(px,py)=>{x=px;y=py;};
+  let x;
+  moving.paint=moving.grain=px=>{x=px;};
   const incoming=new Field(64,32,()=>.5);
-  incoming.make(5,35,64,1);
-  incoming.vx[0]=35;
-  moving.gather(single,incoming,"wash",4,ink,false,"blend","current",true);
-  moving.freeze();
-  const d=moving.cloud[0];
-  assert.equal(d.to.x,37);
-  assert.equal(d.to.speed,35);
-  for(const fraction of [0,.05,.25,.75,.95,.999,1,1.1]){
-    const sec=d.flight*fraction;
-    moving.collect(sec*1000/moving.duration);
-    assert.ok(Math.abs(x-Math.min(37,d.x+35*sec))<1e-6);
+  incoming.make(17,40,64,1);
+  incoming.vx[0]=40;
+  for(const lag of [16,33,34,45,400]){
+    incoming.stamp=now-lag;
+    moving.gather(single,incoming,"wash",4,ink,false,"blend","glide",true);
+    const start=17+40*(lag===400?0:lag/1000);
+    assert.ok(Math.abs(x-start)<1e-6);
+    const raf=tick;
+    tick=null;
+    raf(now-3);
+    assert.ok(Math.abs(x-start)<1e-6);
+    moving.freeze();
+    moving.collect(200/moving.duration);
+    assert.ok(Math.abs(x-25)<1e-6);
+    for(let i=21;i<=116;i++){
+      const prev=x;
+      moving.collect(i/116);
+      assert.ok(x>=prev-1e-6 && x<=37+1e-6);
+    }
+    assert.equal(x,37);
+    moving.stop();
   }
-  moving.collect(1);
-  moving.fragments=0;
-  moving.depart(.45);
-  const previous=x;
-  moving.depart(.65);
-  assert.ok(Math.abs(x-previous-.2*.75*35)<1e-6);
-  moving.stop();
-  // A missed stroke keeps moving inside a much narrower band.
-  moving.gather(mask,water,"wash",4,ink,false,"blend","current",true);
-  moving.freeze();
-  const live=moving.cloud.filter(p=>p.a>0);
-  assert.equal(live.length,expectedRoutes.total);
-  assert.equal(new Set(live.map(p=>[p.x,p.y].join())).size,live.length);
-  assert.ok(live.some(p=>p.to));
-  for(const p of live)if(p.to){
-    assert.ok(p.flight>0 && p.flight<1.16);
-    assert.ok(Math.abs(p.x+p.flight*p.vx-p.to.x)<1e-6);
-  }
-  moving.inlet=null;
-  moving.cloud=[{x:7,y:2,vx:12,vy:0,u:.31,v:.5,a:.73,r:.46}];
-  moving.collect(.60);
-  assert.ok(Math.abs(x-7-12*.60*1.16)<1e-6);
-  assert.ok(y>4 && y<8);
+  // After a seek the entire field may already have passed the glyph.
+  // The real grain carries on and the missing coverage fades in place.
+  incoming.x[0]=46;
+  assert.equal(routes(incoming,[],samples(single),64,32,"blend",.58,true).total,1);
+  moving.gather(single,incoming,"wash",1,ink,false,"blend","glide",true);
+  assert.equal(moving.cloud.filter(p=>p.r && !p.to).length,1);
+  moving.collect(.25);
+  assert.ok(x>46);
   moving.stop();
 }
-for(const input of [water,null]){
-  caption.gather(mask,input,"wash",1,ink,false,"blend","current",false);
-  while(tick)next();
-  assert.deepEqual(snapshot(),settledFrame);
-  if(input)for(const [i,t] of [0,.15,.4,.72,.91,1].entries()){
-    caption.depart(t);
-    assert.deepEqual(snapshot(),originalExit[i]);
+for(const match of [false,true]){
+  let softExit;
+  for(const motion of ["soft","glide"]){
+    caption.gather(mask,water,"wash",4,ink,false,"blend",motion,match);
+    assert.equal(caption.cloud.filter(p=>p.r && p.a).length,expectedRoutes.total);
+    while(tick)next();
+    assert.deepEqual(snapshot(),settledFrame);
+    const frames=[0,.18,.47,.78,1].map(t=>{caption.depart(t);return snapshot();});
+    if(softExit)assert.deepEqual(frames,softExit);
+    else softExit=frames;
+    caption.stop();
   }
-  caption.stop();
 }
 
 // Only displacement can change the width of the cloud. A veil based on
 // position would alter opacity at the rim even with identical particles.
 const paths={};
-for(const motion of ["classic","balanced","soft","inertia"]){
+for(const motion of ["classic","balanced","soft","inertia","glide"]){
   const probe=new Lettering({getContext:()=>ctx,style:{}},pill);
   probe.gather(mask,null,"wash",4,ink,false,"blend",motion,true);
   probe.freeze();
@@ -685,6 +683,7 @@ for(const motion of ["classic","balanced","soft","inertia"]){
   assert.equal(list.length,25);
   probe.stop();
 }
+assert.deepEqual(paths.glide,paths.soft);
 for(const [i,d] of paths.classic.entries()){
   for(const motion of ["balanced","soft","inertia"]){
     const p=paths[motion][i];

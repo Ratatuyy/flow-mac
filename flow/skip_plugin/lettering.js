@@ -50,7 +50,7 @@ const FlowType=(()=>{
   }
   // One distance tile per transition. Two short passes find the nearest
   // stroke on a 1 pt grid without comparing every grain with every pixel.
-  function splitCloud(cloud,target,width,height){
+  function splitCloud(cloud,target,width,height,lookAhead=0){
     const w=Math.ceil(width)+1,h=Math.ceil(height)+1;
     const dist=new Uint16Array(w*h).fill(w+h);
     const cell=d=>Math.round(d.y)*w+Math.round(d.x);
@@ -67,62 +67,18 @@ const FlowType=(()=>{
       // Prefer nearby ink. Draw the curved tail into the first letters
       // before the backing disappears. Soft variation avoids a cut line.
       const tail=limit(1-d.x/height);
-      d.cost=dist[cell(d)]-height*.8*tail*tail+d.u*height*.35;
+      // A fast grain already beside a stroke will be well past it when
+      // the glass clears. Prefer one arriving from further upstream.
+      const x=d.x+d.vx*lookAhead;
+      const at=lookAhead?Math.round(d.y)*w+Math.round(Math.max(0,Math.min(x,width))):cell(d);
+      d.cost=dist[at]+Math.max(0,x-width)-height*.8*tail*tail+d.u*height*.35;
     }
     cloud.sort((a,b)=>a.cost-b.cost);
     return cloud.splice(Math.ceil(cloud.length/2));
   }
-  // Bin grains by where they will be during assembly, then pick a nearby
-  // stroke they actually cross. A common landing time would require the
-  // fast grains on the right to brake or even reverse direction.
-  function currentRoutes(cloud,source,target,width,span){
-    const bins=Array.from({length:Math.ceil(width/2)+1},()=>[]);
-    for(const d of cloud){
-      if(!(d.vx>0 && d.a>0))continue;
-      // Favour the last grains along the left cap for the first strokes,
-      // so the outline of the pill doesn't travel with the stream.
-      const tail=limit(1-d.x/16);
-      d.projected=d.x+d.vx*span*(.31+.42*d.u+.15*tail);
-      bins[Math.floor(d.projected/2)]?.push(d);
-    }
-    const paths=[],quota=Math.min(target.length,Math.ceil(cloud.length/2));
-    for(let i=0;i<target.length;i++){
-      const to=target[i],col=Math.floor(to.x/2);
-      let best=null,cost=Infinity;
-      // Keep half the field moving through the text. Each real origin is
-      // used once. Extra antialias samples can share a flight at zero ink.
-      const share=Math.floor(i*quota/target.length)===Math.floor((i-1)*quota/target.length);
-      // Search the closest bin first. Stop when even a perfect vertical
-      // match in a farther bin would lose to the current candidate.
-      for(const offset of [0,-1,1,-2,2,-3,3]){
-        if(2*(Math.abs(offset)-1)>=cost)break;
-        const k=col+offset;
-        if(!bins[k])continue;
-        for(const d of bins[k]){
-          if(!share && d.to)continue;
-          const at=(to.x-d.x)/d.vx;
-          if(at<span*.17 || at>span*.88)continue;
-          const score=Math.abs(to.x-d.projected)+.18*Math.abs(to.y-d.y);
-          if(score<cost){cost=score;best=d;}
-        }
-      }
-      if(best){
-        const d=share ? {...best,a:0} : best;
-        d.to=to;
-        d.flight=(to.x-d.x)/d.vx;
-        to.speed=d.vx;
-        paths.push(d);
-      } else {
-        // A seek can skip an entire lane. Restore only the missing ink
-        // at its final position without inventing a grain at the edge.
-        paths.push({x:to.x,y:to.y,a:0,vx:0,vy:0,v:to.v,to,flight:span*(.45+.4*to.u)});
-      }
-    }
-    for(const d of cloud)if(!d.to)paths.push(d);
-    for(const d of source)paths.push({...d,vx:width/5,vy:0});
-    return {paths,total:cloud.length+source.length};
-  }
-  function routes(field,source,target,width,height,assembly="stream",span=1.16,motion=null) {
+  // Assign by horizontal rank to keep nearby streams together. Every pixel
+  // in the final antialiased lettering has one destination, including the X.
+  function routes(field,source,target,width,height,assembly="stream",span=1.16,glide=false) {
     if(!target.length)return {paths:[],total:0};
     const bound=[];
     let free=[];
@@ -140,26 +96,32 @@ const FlowType=(()=>{
       if(assembly==="stream" && d.vx>0 && d.u<.1+.79*side*side)free.push(d);
       else bound.push(d);
     }
-    if(assembly==="blend" && motion==="current")return currentRoutes(bound,source,target,width,span);
     // Only live grains count towards the split. Any surviving warning ink
     // is already part of the text and must not displace an incoming grain.
-    if(assembly==="blend")free=splitCloud(bound,target,width,height);
+    if(assembly==="blend")free=splitCloud(bound,target,width,height,glide?span*.33:0);
     for(const dot of source)bound.push({...dot,vx:0,vy:0});
     if(assembly==="wave" && bound.length)return wave(bound,target,width,height,span);
     bound.sort((a,b)=>a.x-b.x);
     if(!bound.length && free.length)bound.push(free.shift());
     // Map every origin to a stroke in "all". Several origins can merge into
     // one pixel. A sparse field after a seek shares origins, never opacity.
-    const n=bound.length,m=target.length,paths=[];
+    const n=bound.length,m=target.length,paths=[],total=n+free.length;
     for(let i=0,count=Math.max(n,m);i<count;i++){
       const j=Math.floor(i*n/count), k=Math.floor(i*m/count);
       const from=bound[j],to=target[k];
-      const d=!from || from.to ? {...(from||to),a:0} : from;
+      const shared=i>0 && j===Math.floor((i-1)*n/count);
+      let d=!from || shared ? {...(from||to),a:0} : from;
+      if(glide && d.r && to.x-d.x<Math.max(0,d.vx*span*.16)){
+        // On a seek an entire stroke can be behind the field. Let the
+        // original pass and restore the missing coverage in place.
+        if(!shared)free.push(d);
+        d={...to,a:0,vx:0,vy:0};
+      }
       d.to=to;
       d.merge=i>0 && paths[i-1].to===to;
       paths.push(d);
     }
-    return {paths:paths.concat(free),total:n+free.length};
+    return {paths:paths.concat(free),total};
   }
 
   // A few grains are already in flight behind the left cap at handoff.
@@ -304,7 +266,7 @@ const FlowType=(()=>{
       this.dots=samples(mask);
       this.duration=Math.min(this.air?1160:850,Math.max(360,after*580));
       const result=settled?{paths:[],total:0}:
-        routes(field,from,this.dots,this.width,this.height,assembly,this.duration/1000,this.motion);
+        routes(field,from,this.dots,this.width,this.height,assembly,this.duration/1000,this.motion==="glide");
       this.cloud=result.paths;
       if(this.motion && !settled)this.inlet=inflow(field,this.height,this.duration/1000);
       this.marks=result.marks;
@@ -317,7 +279,11 @@ const FlowType=(()=>{
       // Only carry a live frame interval, never a long player stall.
       const now=performance.now();
       const elapsed=now-(field?.stamp??now);
-      const carry=elapsed>0 && elapsed<=33?elapsed:0;
+      // A busy handoff can span two frames. Carry the live interval across
+      // that boundary, tapering stale samples to zero after 50 ms.
+      const carry=this.motion==="glide" ? Math.max(0,Math.min(elapsed,100-elapsed)) :
+        elapsed>0 && elapsed<=33?elapsed:0;
+      this.handoff=now;
       this.start=now-(settled?this.duration:carry);
       this.advance(now);
     }
@@ -337,12 +303,10 @@ const FlowType=(()=>{
         return;
       }
       if(this.inlet)this.feed(time,seconds);
-      if(this.motion==="current"){
-        this.current(time,seconds);
-        return;
-      }
-      const jitter=this.motion==="soft" ? .68 : this.motion==="balanced" ? .74 : .8;
-      const spread=this.motion==="soft" ? .16 : this.motion==="balanced" ? .58 : 1;
+      const glide=this.motion==="glide";
+      const soft=this.motion==="soft" || glide;
+      const jitter=soft ? .68 : this.motion==="balanced" ? .74 : .8;
+      const spread=soft ? .16 : this.motion==="balanced" ? .58 : 1;
       for(const d of this.cloud){
         const to=d.to;
         if(!to){
@@ -360,16 +324,24 @@ const FlowType=(()=>{
         }
         // Fly at stream speed until the stroke comes into reach. Then
         // bend into the stroke with matching velocity at both ends.
-        const vx=d.vx||0,vy=d.vy||0;
+        const vx=glide?Math.max(0,d.vx||0):d.vx||0,vy=d.vy||0;
         const dx=to.x-d.x,dy=to.y-d.y;
         const end=.55+.29*to.x/w+.15*d.v;
-        const span=end*this.duration/1000;
-        const cruise=vx>0?Math.min(span*.52,Math.max(0,dx/vx-.42*span)):0;
+        let span=end*this.duration/1000;
+        let cruise=vx>0?Math.min(span*.52,Math.max(0,dx/vx-.42*span)):0;
+        if(glide && vx>0){
+          // Keep momentum as the glass clears. The initial tangent of the
+          // remaining cubic must be below 3 to land without overshooting.
+          const travel=dx/vx;
+          cruise=Math.min(span*.30,travel*.5);
+          span=Math.min(span,cruise+2.4*(travel-cruise));
+        }
         const t=limit((seconds-cruise)/(span-cruise));
         const bend=t*t*(3-2*t);
         const arc=4*bend*(1-bend);
         const coast=Math.min(seconds,cruise)*(1-bend)+(span-cruise)*t*(1-t)*(1-t);
-        const x=d.x+vx*coast+dx*bend+(d.u-.5)*arc*4;
+        const x=d.x+vx*coast+dx*bend+(glide?0:(d.u-.5)*arc*4);
+        // Horizontal contact never advances the reveal of the last letters.
         const flow=limit(time/end);
         const rise=flow*flow*(3-2*flow);
         const y=d.y+vy*seconds*(1-flow)**2+dy*rise+(d.v-.5)*rise*(1-rise)*18;
@@ -377,36 +349,6 @@ const FlowType=(()=>{
         const a=d.merge?d.a*(1-ease((flow-.7)/.3)):d.a+(to.a-d.a)*rise;
         if(d.r && thin<1)this.grain(x,y,d.r,a*(1-thin));
         this.paint(x,y,a*(d.r?thin:1));
-      }
-    }
-    current(time,seconds){
-      for(const d of this.cloud){
-        const to=d.to;
-        if(!to){
-          const x=d.x+d.vx*seconds;
-          const drift=(d.v-.5)*this.height*.15-(d.y-this.height*.5)*.43;
-          const y=d.y+d.vy*seconds/(1+seconds*5)+drift*ease(time/.78);
-          const fade=ease((time-.26-.22*d.u)/.47);
-          const a=d.a*(1-fade)*(1-ease((x-this.width-3)/(margin-6)));
-          if(a>.002){
-            if(d.r)this.grain(x,y,d.r,a);
-            else this.paint(x,y,a);
-          }
-          continue;
-        }
-        if(seconds>=d.flight){
-          this.paint(to.x,to.y,to.a);
-          continue;
-        }
-        // Only steer across the stream. Keep the measured horizontal
-        // velocity right up to contact, including the last moving frame.
-        const t=seconds/d.flight,rise=ease(t);
-        const x=d.x+d.vx*seconds;
-        const y=d.y+d.vy*seconds*(1-t)**2+(to.y-d.y)*rise+(d.v-.5)*rise*(1-rise)*6;
-        const thin=ease((t-.47)/.53);
-        const a=d.a+(to.a-d.a)*thin;
-        if(d.r && d.a)this.grain(x,y,d.r,a*(1-thin));
-        this.paint(x,y,a*thin);
       }
     }
     feed(time,seconds){
@@ -450,40 +392,13 @@ const FlowType=(()=>{
       this.advance(this.start);
       return true;
     }
-    trail(x,y,a){
-      this.paint(x,y,a*(1-ease((x-this.width-3)/(margin-6))));
-    }
-    release(d,time,count){
-      // Break up each letter over several frames, then release each speck
-      // at its own incoming speed. A rebuilt caption has no field history.
-      const delay=.16*d.x/this.width+.20*d.u;
-      const t=limit((time-delay)/(1-delay));
-      const distance=(d.speed||this.width/5)*.75*(1-delay)*t;
-      const peel=count?ease(t/.36):0;
-      const fade=d.a*(1-ease(t));
-      const curl=t*t*(1-t)*4;
-      this.trail(d.x+distance,d.y+t*(d.v-.5)*11+curl*(d.u-.5)*4,fade*(1-.22*peel));
-      if(peel){
-        const a=fade*peel*.62/count;
-        this.trail(d.x+distance*(.7+.6*d.v),d.y+t*(.5-d.u)*12,a);
-        if(count===2)this.trail(d.x+distance*(1.3-.6*d.u),d.y+t*(.5-d.v)*10,a);
-      }
-    }
     depart(time){
       this.clear(this.air?1:0);
       if(!this.air)this.pill.style.setProperty("--glass",1-ease(time/.88));
       const flight=this.matchExit && this.motion==="inertia";
-      const current=this.matchExit && this.motion==="current";
       const spread=!this.matchExit ? 1 : flight ? .87 : this.motion==="balanced" ? .9 : .8;
       let split=0;
       for(const d of this.dots){
-        split+=this.fragments;
-        const count=Math.floor(split/this.dots.length);
-        split-=count*this.dots.length;
-        if(current){
-          this.release(d,time,count);
-          continue;
-        }
         const delay=.22*d.x/this.width+.085*d.v;
         const t=limit((time-delay)/(1-delay));
         // Preserve the original delays, breakup, curl and fade. Releasing
@@ -493,6 +408,9 @@ const FlowType=(()=>{
         const x=d.x+travel*(10+29*d.u);
         const y=d.y+travel*spread*((d.v-.53)*35+(d.y-this.height*.5)*.65)+curl*(d.u-.5)*5;
         const fade=d.a*(1-ease(t));
+        split+=this.fragments;
+        const count=Math.floor(split/this.dots.length);
+        split-=count*this.dots.length;
         // Additional flecks share the stroke's brightness as they peel
         // away, so the held frame stays exact and there is no white flash.
         const peel=count?ease(t/.36):0;
@@ -508,7 +426,11 @@ const FlowType=(()=>{
     }
     advance(now){
       this.frame=0;
-      if(this.phase==="collect")this.collect(limit((now-this.start)/this.duration));
+      if(this.phase==="collect"){
+        // WebKit's first animation timestamp can precede the synchronous draw.
+        if(this.motion==="glide")now=Math.max(now,this.handoff);
+        this.collect(limit((now-this.start)/this.duration));
+      }
       else if(this.phase==="leave"){
         const t=limit((now-this.start)/750);
         this.depart(t);

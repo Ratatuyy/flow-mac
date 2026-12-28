@@ -228,7 +228,7 @@ setImmediate(()=>{
   speed=1;
   prefs.lead=5;
   prefs.assembly="blend";
-  for(const [motion,after] of [["soft",4],["current",4],["balanced",4],["inertia",5],["classic",1],["unknown",4]]){
+  for(const [motion,after] of [["soft",4],["glide",4],["balanced",4],["inertia",5],["classic",1],["unknown",4]]){
     prefs.after=after;
     prefs.motion=motion;
     prefs.matchExit=motion!=="classic";
