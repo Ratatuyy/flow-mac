@@ -40,6 +40,13 @@ input{accent-color:gray}input[type=number]{width:44px}small{opacity:.75}select{m
   <option value="wave" data-en="Wave through letters">Волна сквозь буквы</option>
   <option value="all" data-en="Gather all">Все в текст</option>
 </select></label>
+<label id="motion"><span data-en="Motion">Движение</span><select data-option="motion">
+  <option value="current" data-en="Current">Течение</option>
+  <option value="ripple" data-en="Ripple">Волна</option>
+  <option value="gust" data-en="Gust">Порыв</option>
+  <option value="classic" data-en="Original">Прежнее</option>
+</select></label>
+<label id="matchExit"><input type="checkbox" data-type="bool" data-pref-key="matchExit"><span data-en="Match exit to motion">Так же при исчезновении</span></label>
 <label><span data-en="Material">Стекло</span><select data-option="material"><option value="smoke" data-en="Smoke">Дымчатое</option><option value="pearl" data-en="Pearl">Светлое</option><option value="flow" data-en="Flow">Flow</option></select></label>
 <label><span data-en="Text">Текст</span><select data-option="accent"><option value="ink" data-en="Auto">Авто</option><option value="graphite" data-en="Graphite">Графит</option><option value="slate" data-en="Slate">Сланец</option></select></label>
 <label><span data-en="Opacity">Плотность</span><input type="number" data-type="int" min="10" max="95" data-pref-key="opacity">%</label>
@@ -66,8 +73,13 @@ function localize() {
     e.textContent = picker.value === "en" ? e.dataset.en : e.dataset.ru;
   }
 }
-function showAssembly(style) {
-  document.getElementById("assembly").style.display = ["air","erosion","wash","grains","sweep"].includes(style) ? "" : "none";
+function showAssembly() {
+  const selected=key=>document.querySelector('select[data-option="'+key+'"]').value;
+  const text=["air","erosion","wash","grains","sweep"].includes(selected("fillStyle"));
+  const blend=text && selected("assembly")==="blend";
+  document.getElementById("assembly").style.display=text?"":"none";
+  document.getElementById("motion").style.display=blend?"":"none";
+  document.getElementById("matchExit").style.display=blend && selected("motion")!=="classic"?"":"none";
 }
 picker.addEventListener("change",localize);
 addEventListener("load",() => {
@@ -75,11 +87,11 @@ addEventListener("load",() => {
     const option = element.dataset.option;
     window.iina.preferences.get(option,value => {
       element.value = option === "lead" ? Math.max(3,Math.min(7,Math.round(Number(value) || 5))) : value;
-      if (option === "fillStyle") showAssembly(element.value);
+      showAssembly();
       if (element === picker) localize();
     });
     element.addEventListener("change",() => {
-      if (option === "fillStyle") showAssembly(element.value);
+      showAssembly();
       window.iina.preferences.set(option,option === "lead" ? Number(element.value) : element.value);
     });
   }

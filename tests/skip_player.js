@@ -56,6 +56,9 @@ assert.equal(banner.classic,false);
 assert.equal(banner.dissolve,true);
 assert.equal(banner.lead,5);
 assert.equal(banner.assembly,"blend");
+assert.equal(banner.motion,"current");
+assert.equal(banner.matchExit,false);
+assert.equal(banner.after,4);
 assert.equal(banner.inset,.065);
 assert.equal(banner.full,true);
 assert.equal(banner.fillStyle,"wash");
@@ -219,6 +222,28 @@ setImmediate(()=>{
       assert.equal(banner.assembly,prefs.assembly);
       events["mpv.end-file"]();
     }
+  }
+  // The warning clock and the undo window are independent. Explicit
+  // preferences, including the previous timing, survive a change of motion.
+  speed=1;
+  prefs.lead=5;
+  prefs.assembly="blend";
+  for(const [motion,after] of [["current",4],["ripple",5],["gust",3],["classic",1],["unknown",4]]){
+    prefs.after=after;
+    prefs.motion=motion;
+    prefs.matchExit=motion!=="classic";
+    load({...info,segments:[[5,13,"sponsor"]]});
+    frame(4);frame(5);
+    assert.equal(banner.done,true);
+    assert.equal(banner.motion,motion==="unknown"?"current":motion);
+    assert.equal(banner.matchExit,prefs.matchExit);
+    assert.equal(banner.after,after);
+    now+=after*1000-33;
+    frame(13);
+    assert.equal(clickable,true);
+    frame(13.03);
+    assert.equal(clickable,false);
+    events["mpv.end-file"]();
   }
   console.log("Flow Skip player events verified");
 });

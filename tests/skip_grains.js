@@ -486,4 +486,89 @@ for(const mode of ["air","erosion"]){
   assert.ok(x-left>Math.abs(y-top)+4);
   caption.stop();
 }
+// A new motion must preserve the handoff and destination frames, including
+// the old exit when the matching option is off. The taper isn't part of
+// the population released from the text.
+const originalExit=[],arrivals=new Set(),exits=new Set();
+const water=new Field(32,16,()=>.5);
+for(let x=1;x<=30;x++)for(let y=2;y<=14;y+=2){
+  water.make(x,20,32,1);
+  water.y[water.count-1]=y;
+}
+let settledFrame,fragmentCount;
+for(const motion of ["classic","current","ripple","gust"]){
+  const moving=motion!=="classic";
+  caption.gather(mask,water,"wash",4,ink,false,"blend",motion,true);
+  const total=caption.cloud.filter(d=>d.r && d.a);
+  assert.equal(total.filter(d=>d.to).length,Math.ceil(total.length/2));
+  if(moving){
+    const feed=caption.inlet;
+    assert.ok(feed.length>0 && feed.length<=512);
+    assert.ok(feed.every(d=>d.born>0 && d.born<.4));
+    assert.ok(feed.some(d=>d.born>.14));
+    assert.ok(new Set(feed.map(d=>d.x)).size>5);
+    // Two parallel grains in the upper and lower halves stay parallel.
+    // Motion comes from the stream, not a push away from the middle.
+    const probe=new Lettering({getContext:()=>ctx,style:{}},pill);
+    probe.motion=motion;probe.width=128;
+    const samples=[];
+    probe.grain=(x,y,r,a)=>samples.push([x,y,a]);
+    const sample={x:20,y:5,vx:31,vy:0,u:.7,v:.39,life:.64,a:.9,r:.48};
+    probe.coast(sample,0,0,1);
+    probe.coast(sample,1e-6,1e-6,1);
+    assert.ok(Math.abs((samples[1][0]-20)*1e6-31)<.001);
+    probe.coast(sample,.4,.43,1);
+    probe.coast({...sample,y:31},.4,.43,1);
+    assert.ok(Math.abs(samples[3][1]-samples[2][1]-26)<.001);
+    assert.ok(samples[2][0]>30);
+    if(motion==="current")assert.ok(Math.abs(samples[2][1]-5)<1);
+    probe.coast(sample,.99,1.15,1);
+    assert.equal(samples.length,4);
+  }
+  caption.collect(.43);
+  const mid=snapshot();
+  arrivals.add(mid.toString("base64"));
+  caption.collect(.43);
+  assert.deepEqual(snapshot(),mid);
+  caption.collect(.9999);
+  const landed=snapshot();
+  while(tick)next();
+  assert.equal(caption.inlet,null);
+  assert.equal(caption.cloud,null);
+  assert.deepEqual(snapshot(),landed);
+  if(!moving){
+    settledFrame=snapshot();
+    fragmentCount=caption.fragments;
+  }
+  assert.deepEqual(snapshot(),settledFrame);
+  assert.equal(caption.fragments,fragmentCount);
+  caption.depart(0);
+  assert.deepEqual(snapshot(),settledFrame);
+  const [startX]=centre();
+  caption.depart(.61);
+  assert.ok(centre()[0]>startX);
+  exits.add(snapshot().toString("base64"));
+  caption.stop();
+  caption.gather(mask,water,"wash",4,ink,false,"blend",motion,false);
+  while(tick)next();
+  for(const [i,t] of [0,.15,.4,.72,.91,1].entries()){
+    caption.depart(t);
+    if(!moving)originalExit.push(snapshot());
+    else assert.deepEqual(snapshot(),originalExit[i]);
+  }
+  assert.ok(!alpha());
+  caption.stop();
+  // No artificial incoming flow when the warning was hidden or resized.
+  caption.gather(mask,null,"wash",1,ink,false,"blend",motion,true);
+  assert.ok(!caption.inlet?.length);
+  while(tick)next();
+  assert.deepEqual(snapshot(),settledFrame);
+  caption.stop();
+  caption.gather(mask,water,"wash",4,ink,false,"blend",motion,true);
+  next();caption.stop();
+  assert.equal(tick,null);
+  assert.equal(caption.inlet,null);
+}
+assert.equal(arrivals.size,4);
+assert.equal(exits.size,4);
 console.log("Flow Skip particles, impact, sweep, momentum, hold and exit verified");
