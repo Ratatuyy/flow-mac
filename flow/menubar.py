@@ -26,7 +26,7 @@ from .variant_jobs import ordered, title
 
 LOCK = HOME / "menubar.lock"
 CLOSED = HOME / "menubar.closed"
-BINARY = (Path(sys.executable).with_name("FlowMenu") if desktop.frozen() else Path(sys.prefix) / "bin/FlowMenu")
+BINARY = (desktop.application() / "Contents/MacOS/FlowMenu" if desktop.frozen() else Path(sys.prefix) / "bin/FlowMenu")
 LAUNCHER = Path.home() / ".local/bin/flow"
 LIMIT = 6
 

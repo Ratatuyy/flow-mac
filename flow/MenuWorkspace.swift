@@ -2648,6 +2648,31 @@ private struct TimelineFill: View, Animatable {
     }
 }
 
+// Like the history brush, accept a first click while another app is key.
+// Let SwiftUI continue to own hover and let the scroll view receive the wheel.
+private struct TimelinePointer: NSViewRepresentable {
+    let seek: (CGFloat, CGFloat, Bool) -> Void
+
+    final class Surface: NSView {
+        var seek: ((CGFloat, CGFloat, Bool) -> Void)?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            switch NSApp.currentEvent?.type {
+            case .mouseMoved, .mouseEntered, .mouseExited, .cursorUpdate, .scrollWheel: return nil
+            default: return super.hitTest(point)
+            }
+        }
+        override func mouseDown(with event: NSEvent) { track(event, false) }
+        override func mouseDragged(with event: NSEvent) { track(event, false) }
+        override func mouseUp(with event: NSEvent) { track(event, true) }
+        private func track(_ event: NSEvent, _ finished: Bool) {
+            seek?(convert(event.locationInWindow, from: nil).x, bounds.width, finished)
+        }
+    }
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) { view.seek = seek }
+}
+
 struct MovieTimeline: View {
     let duration, progress: Double
     let tint, ink: Color
@@ -2690,14 +2715,13 @@ struct MovieTimeline: View {
                         case .ended: hover = nil
                         }
                     }
-                    .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
-                        let point = Self.seconds(gesture.location.x, width: width, duration: duration)
-                        hover = point
-                        selection = point
-                    }.onEnded { gesture in
-                        selection = Self.seconds(gesture.location.x, width: width, duration: duration)
-                        hover = nil
-                    })
+                    .overlay {
+                        TimelinePointer { x, width, finished in
+                            let point = Self.seconds(x, width: width, duration: duration)
+                            selection = point
+                            hover = finished ? nil : point
+                        }
+                    }
                     .animation(reduced ? nil : .easeOut(duration: 0.14), value: hover != nil)
                     .animation(reduced ? nil : .easeOut(duration: 0.065), value: at)
             }.frame(height: 20)

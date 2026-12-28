@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from . import __version__, handoff
+from . import __version__, handoff, snapshots
 from .i18n import translate as _t
 
 
@@ -48,7 +48,7 @@ def idle_queue(base, *, switching=False):
     if not database.exists():
         yield
         return
-    with contextlib.closing(sqlite3.connect(database, timeout=5)) as conn:
+    with snapshots.access(base), contextlib.closing(sqlite3.connect(database, timeout=5)) as conn:
         try:
             conn.execute("BEGIN IMMEDIATE")
         except sqlite3.Error:
@@ -121,6 +121,8 @@ def _activate(base, launcher, target, switching):
                 subprocess.run([str(previous), "service", "start"], cwd=base, capture_output=True, timeout=45, check=True)
         raise
 
+    from .shell import enable
+    enable()
     if previous and sys.platform == "darwin":
         from .skip_install import offer
         offer()
@@ -199,6 +201,7 @@ def install(source, *, expected=None, report=lambda message: None):
                     _t("Не удалось собрать панель Flow. Проверьте Command Line Tools."))
             window = handoff.switch_window(base, version, report) if expected else contextlib.nullcontext()
             with window:
+                snapshots.best_effort(base, interval=0)
                 with idle_queue(base, switching=bool(expected)):
                     pass
                 run([python, "-I", "-c", "from flow.installation import activate; "

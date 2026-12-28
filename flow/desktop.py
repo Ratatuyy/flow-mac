@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+from functools import lru_cache
 import os
 from pathlib import Path
 import plistlib
+import sqlite3
 import subprocess
 import sys
 
@@ -15,7 +17,38 @@ def frozen():
 
 
 def application():
-    return Path(sys.executable).resolve().parents[2]
+    app = Path(sys.executable).resolve().parents[2]
+    if "AppTranslocation" in app.parts:
+        return installed_original(app)
+    return app
+
+
+@lru_cache(maxsize=2)
+def installed_original(app):
+    """Map a Gatekeeper launch only to the identical, verified installed build."""
+    from .desktop_update import check_bundle
+    from .installation import InstallError, location
+    from .mac_agent import MAIN
+    from . import __version__
+    if app.parent.name != "d" or app.parent.parent.parent.name != "AppTranslocation":
+        return app
+    try:
+        _, launcher = location()
+        # Never adopt a disk image or register a link to a temporary mount.
+        # Refuse an ambiguous installation or a different release with the same ID.
+        matches = [path for path in app_paths() if recognized(path / MAIN)
+                   and (not os.path.lexists(launcher) or launcher.resolve() == path / MAIN)]
+        if len(matches) == 1:
+            original = matches[0]
+            check_bundle(app, __version__)
+            check_bundle(original, __version__)
+            from .snapshots import digest
+            if all(digest(app / part) == digest(original / part)
+                   for part in (MAIN, "Contents/Info.plist", "Contents/_CodeSignature/CodeResources")):
+                return original
+    except (OSError, ValueError, InstallError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        pass
+    return app
 
 
 def app_paths():
@@ -38,13 +71,15 @@ def profile_install():
     """Register the same CLI and worker as a source install. Never install off the image."""
     from . import __version__, services, mac_agent
     from .installation import activate, current_target, location
-    from .config import init_paths, config
+    from .config import config
     app = application()
     target = app / mac_agent.MAIN
     if not recognized(target):
         raise ValueError("location")
     base, launcher = location()
-    init_paths()
+    from .recovery import startup
+    if not startup(gui=True):
+        raise SystemExit(1)
     with (base / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         marker = base / "desktop-version"
@@ -54,7 +89,13 @@ def profile_install():
             mac_agent.verify(app)
             activate(target)
             if not marker.is_symlink():
-                marker.write_text(__version__ + "\n")
+                import tempfile
+                with tempfile.TemporaryDirectory(dir=base) as folder:
+                    ready = Path(folder) / marker.name
+                    ready.write_text(__version__ + "\n")
+                    ready.replace(marker)
+    from .shell import enable
+    enable()
     if config()["background"]:
         services.ensure_worker()
     mac_agent.open_interface(after_update=replacing)
@@ -88,11 +129,19 @@ def launch():
     if not args and not (sys.stdin and sys.stdin.isatty()):
         try:
             profile_install()
-        except (InstallError, FlowError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        except (InstallError, FlowError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:
             from .i18n import LANGUAGE
-            if application() not in app_paths():
+            if "AppTranslocation" in application().parts:
+                msg = ("macOS открыла временную копию Flow. Закройте образ и откройте Flow из «Программ». "
+                       "Если установка не завершена, замените Flow в «Программах» через Finder."
+                       if LANGUAGE != "en" else "macOS launched a temporary copy. Eject the disk image and open Flow "
+                       "in Applications. If necessary, replace Flow there using Finder.")
+            elif application() not in app_paths():
                 msg = ("Перетащите Flow в «Программы» и откройте оттуда." if LANGUAGE != "en"
                        else "Drag Flow to Applications and open it there.")
+            elif isinstance(exc, sqlite3.Error):
+                from .recovery import explain
+                msg = explain(exc)
             elif isinstance(exc, (InstallError, FlowError)):
                 msg = str(exc)
             else:

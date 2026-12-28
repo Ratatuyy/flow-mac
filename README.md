@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.26.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.27.0</h1>
 <p align="center"><strong>Русский</strong>　·　<a href="README.en.md">English</a></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Установка
 
-**[Скачать Flow для Mac с чипом Apple · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.26.0/Flow-1.26.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.26.0/Flow-1.26.0-arm64-test.dmg.sha256)　·　[Все выпуски](https://github.com/Ratatuyy/flow-mac/releases)
+**[Скачать Flow для Mac с чипом Apple · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.27.0/Flow-1.27.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.27.0/Flow-1.27.0-arm64-test.dmg.sha256)　·　[Все выпуски](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 и новее, Apple Silicon.** Тестовая сборка с локальной подписью, без Developer ID и нотарификации Apple. Для установки из DMG не нужны Терминал, Git и отдельный Python. Для Mac с Intel откройте ниже инструкцию по установке из исходников.
 
@@ -33,10 +33,12 @@
 
 Выберите один способ установки. Оба используют одну очередь, историю и настройки. После первого открытия DMG-версии команда `~/.local/bin/flow` тоже доступна. При смене способа дождитесь завершения загрузок.
 
+Для запуска в Терминале откройте новое окно и введите `flow`. Flow один раз добавляет строку в `~/.zshrc` или профиль bash. Уже занятую команду он оставляет без изменений. Если профиль недоступен для записи, используйте `~/.local/bin/flow`.
+
 Для установки из исходников нужны Git и Python 3.11–3.13. Вход в GitHub не требуется. В Терминале откройте папку, в которой ещё нет каталога `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.26.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --open
+git clone --depth 1 --branch v1.27.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --open
 ```
 
 Запустите `~/.local/bin/flow` для работы в Терминале. Для панели нужны macOS 13+ и инструменты Apple. Если имя свободно, установщик создаст ярлык в `~/Applications`. После смены способа установки проверьте, какую копию открывает старый ярлык.
@@ -154,6 +156,14 @@ git clone --depth 1 --branch v1.26.0 https://github.com/Ratatuyy/flow-mac.git &&
 - Flow Watch работает локально. Держите адрес плеера в секрете. Плавность воспроизведения зависит от скорости соединения, кодеков и выбранной версии видео.
 
 </details>
+
+### Если Flow не открывает очередь
+
+Откройте Flow из «Программ» или введите `flow` в Терминале. При повреждении базы Flow попробует восстановить индексы на отдельной копии. Если этого недостаточно, выберите **«Восстановить копию»** и проверьте её дату. Более поздние изменения могут отсутствовать. Проверьте папку назначения и возобновите нужные задания вручную.
+
+**«Начать заново»** создаёт пустую очередь и сбрасывает настройки после подтверждения. Скачанные файлы остаются на месте. Если нужна история и проверенной копии нет, закройте окно и проверьте Time Machine.
+
+Локальные копии находятся в `~/Library/Application Support/Flow/backups`. Исходная база перед восстановлением сохраняется в отдельной папке `Flow-Rescue-…`. Эти файлы содержат личные данные. Не прикладывайте их к публичным обращениям.
 
 ## Обновление
 

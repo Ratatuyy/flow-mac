@@ -867,8 +867,13 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         app.show(settings: true)
         try? await Task.sleep(nanoseconds: 235_000_000)
         precondition(panel.presented)
+        app.simulatedAwake = false
         panel.alphaValue = 0
         try? await Task.sleep(nanoseconds: 540_000_000)
+        precondition(app.panel === panel && panel.presented)
+        app.simulatedAwake = true
+        app.menuWoke(Notification(name: NSWorkspace.screensDidWakeNotification))
+        try? await Task.sleep(nanoseconds: 1_150_000_000)
         let recovered = app.panel
         precondition(recovered !== panel && recovered.onScreen && !panel.isVisible)
         precondition(model.settings && model.hub.panel === recovered && host.view.window === recovered)

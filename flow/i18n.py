@@ -6,6 +6,7 @@ import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from . import snapshots
 
 
 def saved_language():
@@ -13,8 +14,10 @@ def saved_language():
     # Avoid importing Database here or creating a profile for --help / build checks.
     home = Path(os.environ.get("FLOW_HOME", Path.home() / "Library/Application Support/Flow")).expanduser()
     try:
-        uri = (home / "flow.sqlite3").absolute().as_uri()
-        with closing(sqlite3.connect(uri + "?mode=ro", uri=True, timeout=.5)) as db:
+        if not (home / snapshots.DB).is_file():
+            return "ru"
+        uri = (home / snapshots.DB).absolute().as_uri()
+        with snapshots.access(home), closing(sqlite3.connect(uri + "?mode=ro", uri=True, timeout=.5)) as db:
             row = db.execute("SELECT value FROM settings WHERE key = 'language'").fetchone()
             if row and json.loads(row[0]) == "en":
                 return "en"

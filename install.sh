@@ -83,6 +83,6 @@ else
   "$python" -I install.py
 fi
 if [[ ":${original_path:-}:" != *":$HOME/.local/bin:"* ]]; then
-  message 'Если команда flow не найдена, используйте ~/.local/bin/flow' "If the flow command is unavailable, use ~/.local/bin/flow"
+  message 'В новом окне Терминала введите flow. В текущем окне работает ~/.local/bin/flow' "Type flow in a new Terminal window. In this window use ~/.local/bin/flow"
 fi
 if (( open )); then exec "$HOME/.local/bin/flow"; fi

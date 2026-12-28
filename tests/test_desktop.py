@@ -68,3 +68,66 @@ def test_specific_youtube_recovery(message, action):
     assert result["recovery"] == action
     assert result["youtubeID"] == "example_123"
     assert "private" not in str(result)
+
+
+def test_identical_translocated_update_uses_verified_original(tmp_path, monkeypatch):
+    import shutil
+    from flow import desktop_update
+    target = bundle(tmp_path, monkeypatch)
+    app = target.parents[2]
+    launcher = tmp_path / "flow"
+    launcher.symlink_to(target)
+    monkeypatch.setattr(installation, "location", lambda: (tmp_path, launcher))
+    resources = app / "Contents/_CodeSignature/CodeResources"
+    resources.parent.mkdir()
+    resources.write_bytes(b"sealed resources")
+    relocated = tmp_path / "AppTranslocation/id/d/Flow.app"
+    shutil.copytree(app, relocated)
+    calls = []
+    monkeypatch.setattr(desktop_update, "check_bundle", lambda bundle, version: calls.append(bundle))
+    assert desktop.installed_original(relocated) == app
+    assert calls == [relocated, app]
+    for item in (mac_agent.MAIN, "Contents/_CodeSignature/CodeResources", "Contents/Info.plist"):
+        desktop.installed_original.cache_clear()
+        original = (relocated / item).read_bytes()
+        (relocated / item).write_bytes(b"changed")
+        assert desktop.installed_original(relocated) == relocated
+        (relocated / item).write_bytes(original)
+    desktop.installed_original.cache_clear()
+    monkeypatch.setattr(desktop_update, "check_bundle", lambda *args: (_ for _ in ()).throw(OSError()))
+    assert desktop.installed_original(relocated) == relocated
+    disk = tmp_path / "Volumes/Flow/Flow.app"
+    assert desktop.installed_original(disk) == disk
+
+
+def test_terminal_shortcut_in_new_zsh_window(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from flow import shell
+    monkeypatch.delenv("ZDOTDIR", raising=False)
+    home = tmp_path / "test home"
+    command = home / ".local/bin/flow"
+    command.parent.mkdir(parents=True)
+    command.write_text("#!/bin/sh\necho FlowTerminal")
+    command.chmod(0o700)
+    file = home / ".zshrc"
+    file.write_text("# user's existing config")
+    assert shell.configure(home, "zsh") and shell.configure(home, "zsh")
+    assert file.read_bytes() == b"# user's existing config\n" + shell.LINE
+    if os.path.isfile("/bin/zsh"):
+        env = dict(HOME=str(home), ZDOTDIR=str(home), PATH="/usr/bin:/bin", TERM="dumb")
+        result = subprocess.check_output(["/bin/zsh", "-ic", "flow"], env=env, text=True, timeout=5)
+        assert result.strip() == "FlowTerminal"
+        with file.open("wb") as handle:
+            handle.write(b"flow() { echo existing; }\n" + shell.LINE)
+        result = subprocess.check_output(["/bin/zsh", "-ic", "flow"], env=env, text=True, timeout=5)
+        assert result.strip() == "existing"
+    source = home / "other"
+    source.write_bytes(b"unchanged")
+    file.unlink()
+    file.symlink_to(source)
+    with pytest.raises(OSError):
+        shell.configure(home, "zsh")
+    assert source.read_bytes() == b"unchanged"
+    assert shell.configure(home, "bash")
+    assert (home / ".bash_profile").read_bytes() == shell.LINE

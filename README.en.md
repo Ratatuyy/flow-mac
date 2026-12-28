@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.26.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.27.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Install
 
-**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.26.0/Flow-1.26.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.26.0/Flow-1.26.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
+**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.27.0/Flow-1.27.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.27.0/Flow-1.27.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 or later, Apple silicon.** This test build is signed locally and has no Apple Developer ID or notarization. The DMG includes Python. You can install it without Git or Terminal. For Intel Macs, expand the source installation instructions below.
 
@@ -33,10 +33,12 @@
 
 Choose one installation method. Both share the queue, history and settings. The DMG also provides `~/.local/bin/flow` after first launch. Wait for downloads to finish before switching methods.
 
+Open a new Terminal window and type `flow`. Flow appends a single guarded line to `~/.zshrc` or your bash profile. It leaves an existing command in place. If your profile is read-only, run `~/.local/bin/flow`.
+
 You need Git and Python 3.11–3.13. No GitHub account is required. Open Terminal in a folder that does not already contain `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.26.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.27.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 Run `~/.local/bin/flow` for the Terminal interface. The menu bar requires macOS 13+ and Apple Command Line Tools. The installer adds a shortcut in `~/Applications` if the name is free. If you switch methods, check which app the old shortcut opens.
@@ -152,6 +154,14 @@ To hide the icon on future launches, open **Settings → Background**, turn off 
 - Flow Watch runs locally. Keep its playback address private. Smooth playback depends on the connection, stream size and codec support.
 
 </details>
+
+### If the queue cannot open
+
+Open Flow from Applications or type `flow` in Terminal. Flow tries to rebuild damaged indexes on a separate copy. If that fails, check the date and choose **Restore backup**. Newer changes may be missing. Check destinations and resume the transfers you still need.
+
+**Start over** resets the queue, history and settings after confirmation. Downloaded files stay in place. If there is no verified backup and you need the history, close the dialog and check Time Machine.
+
+Local backups are in `~/Library/Application Support/Flow/backups`. The previous database is archived in a separate `Flow-Rescue-…` folder before replacement. Keep these files private.
 
 ## Updates
 

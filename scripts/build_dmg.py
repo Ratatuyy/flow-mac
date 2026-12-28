@@ -8,6 +8,7 @@ import platform
 import plistlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,10 @@ def build(output, identity, profile):
         raise SystemExit("Use a dedicated macOS build venv")
     if bool(identity) != bool(profile) or identity == "-":
         raise SystemExit("Supply both Developer ID Application and notarytool keychain profile, or neither for testing")
+    # The DMG ships its own runtime. Require the WAL-reset fix even if a
+    # build machine still provides an older Python distribution.
+    if sqlite3.sqlite_version_info < (3, 51, 3):
+        raise SystemExit("Use a build runtime with SQLite 3.51.3 or later")
     output.mkdir(parents=True, exist_ok=False)
     name = f"Flow-{VERSION}-{arch}" + ("" if identity else "-test")
     with tempfile.TemporaryDirectory(prefix="flow-package-") as temp:

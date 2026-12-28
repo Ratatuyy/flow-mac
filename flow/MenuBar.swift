@@ -1676,10 +1676,21 @@ private struct Dashboard: View {
         }
     }
 
+    #if FLOW_SMOKE
+    // A simulated wake notification cannot wake the real test display.
+    var simulatedAwake: Bool?
+    #endif
+    private var displayAwake: Bool {
+        #if FLOW_SMOKE
+        if let simulatedAwake { return simulatedAwake }
+        #endif
+        return CGDisplayIsAsleep(CGMainDisplayID()) == 0
+    }
+
     @discardableResult private func restoreIfMissing() -> Bool {
         guard visibilityCheck == nil, panel.presented, !panel.choosing, panel.attachedSheet == nil,
               !panel.onScreen, let button = status.button, !NSApp.isHidden,
-              CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return false }
+              displayAwake else { return false }
         let old = panel
         let size = measuredSize()
         old.onDismiss = {}

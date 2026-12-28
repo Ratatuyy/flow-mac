@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import uuid
 from pathlib import Path
@@ -136,8 +137,13 @@ def main():
         if args.sources or args.enqueue or args.move:
             p.error("flow setup-test")
         return launch()
-    Database()
+    from . import recovery
     try:
+        if not args.command and not args.enqueue:
+            if not recovery.startup(gui=False):
+                raise SystemExit(1)
+        else:
+            Database()
         command = args.command
         if command == "language":
             from .i18n import LANGUAGE, set_language
@@ -294,6 +300,9 @@ def main():
                 elif result == "relaunch":
                     launcher = str(Path.home() / ".local/bin/flow")
                     os.execv(launcher, [launcher])
+    except (sqlite3.Error, BlockingIOError) as exc:
+        print("Flow: " + recovery.explain(exc), file=sys.stderr)
+        raise SystemExit(1) from None
     except KeyboardInterrupt:
         print(_t("\nFlow закрыт. Фоновая очередь сохраняется."), file=sys.stderr)
     except Exception as e:

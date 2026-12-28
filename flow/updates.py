@@ -17,7 +17,7 @@ import httpx
 
 from . import __version__
 from .db import Database
-from .desktop import frozen
+from .desktop import application, frozen
 from .installation import InstallError, current_target, install, location
 from .i18n import translate as _t
 
@@ -82,7 +82,7 @@ def latest():
 def installed():
     try:
         base, launcher = location()
-        target = Path(sys.executable) if frozen() else Path(sys.prefix) / "bin/flow"
+        target = application() / "Contents/MacOS/Flow" if frozen() else Path(sys.prefix) / "bin/flow"
         return current_target(base, launcher) == target
     except (OSError, InstallError):
         return False

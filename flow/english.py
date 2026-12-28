@@ -1,6 +1,21 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Начать заново…': 'Start over…',
+    'Очередь, история и настройки не читаются. Flow сохранит исходную базу. Скачанные файлы останутся на месте.': 'Flow cannot read your queue, history and settings. The original database will be archived. Downloaded files will stay in place.',
+    'Не удалось открыть базу Flow. Проверьте место и доступ к папке пользователя. Не удаляйте базу.': 'Could not open the Flow database. Check disk space and access to your home folder. Keep the database.',
+    'Flow не может открыть базу': 'Flow cannot open the database',
+    'База занята. Закройте другие окна Flow и дождитесь остановки очереди. Затем откройте Flow снова.': 'The database is in use. Close other Flow windows and wait for the queue to stop. Then reopen Flow.',
+    'На диске недостаточно места. Освободите место и снова откройте Flow.': 'Free up some disk space and reopen Flow.',
+    'Не удалось проверить базу. Откройте Flow из «Программ» или запустите flow в Терминале для восстановления.': 'Database check failed. For recovery, open Flow in Applications or run flow in Terminal.',
+    'Восстановить копию': 'Restore backup',
+    'Исправной копии нет. Можно закрыть Flow и воспользоваться Time Machine.': 'No verified backup was found. You can close Flow and use Time Machine.',
+    'Начать с пустой очередью?': 'Start with an empty queue?',
+    'История и настройки будут пустыми. Старая база сохранится в отдельной папке Flow-Rescue.': 'This clears history and resets preferences. The old database will be archived in a separate Flow-Rescue folder.',
+    'База создана более новой версией Flow. Обновите приложение.': 'A newer version of Flow created this database. Update Flow.',
+    'Проверенная копия от {}. Более поздние изменения не попадут в неё. Задания останутся на паузе.': 'Verified backup from {}. Changes made since then will be missing. Pending transfers will be paused.',
+    'Начать заново': 'Start over',
+    'Индексы восстановлены автоматически. Исходная база сохранена.': 'Indexes repaired automatically. The original database has been archived.',
     'Интеграции YouTube': 'YouTube sponsor segments',
     'Выберите хотя бы одну категорию Flow Skip.': 'Select at least one Flow Skip category.',
     'Для новых видео с YouTube. Разметку предоставляет SponsorBlock.': 'For new YouTube videos. Segment data by SponsorBlock.',

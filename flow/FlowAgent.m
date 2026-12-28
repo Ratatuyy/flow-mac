@@ -81,7 +81,7 @@ int main(int argc, const char *argv[]) {
         }
     }
     if (argc != 1) return 64;
-    if (runFlow("from flow.mac_agent import open_interface\nopen_interface()\n") == 0) return 0;
+    if (runFlow("from flow.mac_agent import open_from_finder\nopen_from_finder()\n") == 0) return 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];

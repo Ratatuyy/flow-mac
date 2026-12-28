@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from . import __version__, desktop, handoff, mac_agent
+from . import __version__, desktop, handoff, mac_agent, snapshots
 from .installation import InstallError, idle_queue, location
 from .i18n import translate as _t
 
@@ -45,6 +45,7 @@ def check_bundle(candidate, version):
 
 def switch_and_launch(base, app, candidate, version, report=lambda message: None):
     with handoff.switch_window(base, version, report):
+        snapshots.best_effort(base, interval=0)
         _switch_and_launch(base, app, candidate, version)
 
 
@@ -61,7 +62,7 @@ def _switch_and_launch(base, app, candidate, version):
     # checks and service registration. Never run the copied binary directly.
     try:
         run("/usr/bin/open", "-n", str(app))
-        for _ in range(150):
+        for _ in range(600):
             if marker.read_text().strip() == version:
                 return
             time.sleep(.2)
@@ -99,7 +100,10 @@ def install_image(file, version, report):
             backup = Path(tempfile.mkdtemp(prefix=".previous-", dir=base))
             candidate = backup / "Flow.app"
             run("/usr/bin/ditto", str(source), str(candidate))
-            quarantine(candidate)
+            # ditto can already have carried the download quarantine. Preserve
+            # its provenance and the OS assessment rather than stamping it twice.
+            if "com.apple.quarantine" not in os.listxattr(candidate):
+                quarantine(candidate)
             check_bundle(candidate, version)
         finally:
             run("/usr/bin/hdiutil", "detach", str(mount))

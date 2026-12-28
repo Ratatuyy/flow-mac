@@ -789,10 +789,29 @@ def perform(job):
 
 
 def worker():
+    import sqlite3
+    from . import recovery, snapshots
+    from .config import init_paths
+    init_paths()
+    try:
+        with Lock(HOME / "worker.lock"):
+            recovery.inspect(HOME)
+            _worker()
+    except sqlite3.DatabaseError as error:
+        if not (snapshots.damaged(error) or isinstance(error, snapshots.InterruptedRestore)):
+            raise
+        # Successful exit prevents launchd spinning on a broken database.
+        # The next foreground launch will present recovery choices.
+        print(recovery.explain(error))
+
+
+def _worker():
     from .torrent_supervisor import poll_daemon_request, worker_owns_daemon
 
     STOP.clear()
     db = Database()
+    from .snapshots import schedule
+    schedule(HOME)
     log = logging.getLogger()
     handler = logging.handlers.RotatingFileHandler(HOME / "logs/flow.log", maxBytes=2 * 1024**2, backupCount=3)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
@@ -806,7 +825,7 @@ def worker():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    with Lock(HOME / "worker.lock"), handoff.QueueLease(HOME, STOP) as lease, worker_owns_daemon():
+    with handoff.QueueLease(HOME, STOP) as lease, worker_owns_daemon():
         replacing = handoff.pending(HOME) == __version__
         if not lease.ready():
             return
@@ -843,6 +862,7 @@ def worker():
                     STOP.wait(.1)
                     continue
                 menu.poll()
+                schedule(HOME)
                 poll_daemon_request(db)
                 from .removal import drain
                 drain(db, {j["id"] for j in futures.values()})

@@ -5,7 +5,8 @@ import sqlite3
 import time
 import uuid
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from . import snapshots
 from .config import HOME, init_paths
 from .i18n import translate as _t
 
@@ -34,11 +35,11 @@ class Database:
 
     def __init__(self):
         init_paths()
-        self.path = HOME / "flow.sqlite3"
+        self.path = HOME / snapshots.DB
         with self._schema_lock:
             if self.path in self._schemas:
                 return
-            with self.connect() as c:
+            with self.connect(initial=True) as c:
                 c.executescript("""
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL,
@@ -61,7 +62,6 @@ class Database:
                 CREATE TABLE IF NOT EXISTS playlists (source TEXT PRIMARY KEY, metadata TEXT, items TEXT, analyzed REAL);
                 CREATE INDEX IF NOT EXISTS job_queue ON jobs(state, priority, created);
                 CREATE INDEX IF NOT EXISTS media_id ON media(source_id, extractor);
-                PRAGMA user_version=1;
                 """)
                 columns = {row[1] for row in c.execute("PRAGMA table_info(jobs)")}
                 migrating = "bytes_total" not in columns
@@ -82,25 +82,31 @@ class Database:
                 if c.execute("INSERT OR IGNORE INTO settings VALUES ('torrent_downloads_restored', 'true')").rowcount:
                     c.execute("""UPDATE jobs SET state='paused', control='', run_requested=0, speed=0, eta=0
                                  WHERE kind='torrent' AND state NOT IN ('done','cancelled','paused','error')""")
-                c.execute("PRAGMA user_version=5")
+                if c.execute("PRAGMA user_version").fetchone()[0] != 5:
+                    c.execute("PRAGMA user_version=5")
             self._schemas.add(self.path)
         self.path.chmod(0o600)
 
     @contextmanager
-    def connect(self):
-        c = sqlite3.connect(self.path, timeout=20)
-        c.row_factory = sqlite3.Row
-        c.execute("PRAGMA journal_mode=WAL")
-        c.execute("PRAGMA synchronous=FULL")
-        c.execute("PRAGMA busy_timeout=20000")
-        try:
-            yield c
-            c.commit()
-        except BaseException:
-            c.rollback()
-            raise
-        finally:
-            c.close()
+    def connect(self, *, initial=False):
+        base = self.path.parent
+        with snapshots.access(base):
+            if initial:
+                snapshots.check_presence(base)
+            uri = self.path.absolute().as_uri() + ("?mode=rwc" if initial else "?mode=rw")
+            with closing(sqlite3.connect(uri, uri=True, timeout=20)) as c:
+                c.row_factory = sqlite3.Row
+                if initial and c.execute("PRAGMA user_version").fetchone()[0] > 5:
+                    raise sqlite3.DatabaseError("Newer Flow schema")
+                if initial:
+                    c.execute("PRAGMA journal_mode=WAL")
+                c.execute("PRAGMA synchronous=FULL")
+                c.execute("PRAGMA checkpoint_fullfsync=ON")
+                with c:
+                    yield c
+                changed = c.total_changes
+        if changed and not initial:
+            snapshots.schedule(base)
 
     def setting(self, key, default=None):
         with self.connect() as c:
@@ -110,6 +116,8 @@ class Database:
     def set_setting(self, key, value):
         with self.connect() as c:
             c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(value, ensure_ascii=False)))
+        if key in ("config", "setup_done"):
+            snapshots.schedule(self.path.parent, important=True)
 
     def add(self, kind, source, title, dest, options, meta=None, group_id=None):
         jid = uuid.uuid4().hex
@@ -138,6 +146,7 @@ class Database:
                 )
             from .variant_jobs import create_children
             create_children(c, c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone())
+        snapshots.schedule(self.path.parent, important=True)
         return jid
 
     def expand_versions(self, jid):

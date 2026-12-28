@@ -60,6 +60,12 @@ def reveal(bundle):
     _run("/usr/bin/open", SETTINGS_URL)
 
 
+def open_from_finder():
+    from .recovery import startup
+    if startup(gui=True):
+        open_interface()
+
+
 def open_interface(*, after_update=False):
     """Finder requests presentation only. It never changes the menu preference."""
     from . import menubar

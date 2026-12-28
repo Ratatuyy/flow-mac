@@ -21,6 +21,11 @@ english = i18n.LANGUAGE == "en"
 from flow.installation import install, InstallError
 
 try:
+    from flow.config import HOME
+    if (HOME / "flow.sqlite3").is_file() and sys.stdin.isatty():
+        from flow.recovery import startup
+        if not startup(gui=False):
+            sys.exit(1)
     version = install(root, report=print)
 except (InstallError, OSError) as exc:
     sys.exit(("Flow installation failed. " if english else "Установка Flow не завершена. ") + str(exc))
