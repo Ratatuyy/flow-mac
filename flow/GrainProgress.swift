@@ -395,9 +395,12 @@ struct FlowGrainField {
         values.removeAll(keepingCapacity: true)
         values.reserveCapacity(grains.count * FlowGrainField.stride)
         guard level > 0, width > 0 else { return }
-        // Taper just inside the measured front. The taper shrinks to zero
-        // as the front reaches the end cap, so 100% fills the whole track.
-        let feather = min(8, level * 0.12, max(0, width - level))
+        // Progress drives the dense part of the field. Each grain that escapes
+        // it already has its own lifetime and velocity in step(). Keep that
+        // motion visible, gradually filling the rounded end at completion.
+        let fade = FlowGrainField.fade(for: level)
+        let end = max(level, width) + 2
+        let finish = max(0, 1 - (width - level) / fade)
         for grain in grains {
             let exposure: Float
             if sweeping {
@@ -407,14 +410,9 @@ struct FlowGrainField {
                 guard exposure > 0 else { continue }
                 values.append(x * width)
             } else {
-                let distance = level - grain.x
-                if distance <= 0 {
-                    exposure = 0
-                } else if distance < feather {
-                    exposure = min(1, distance / feather + grain.life * 0.3)
-                } else {
-                    exposure = 1
-                }
+                let left = grain.far ? (end - grain.x) / 12 : (min(end, level + grain.stop - 1) - grain.x) / fade
+                let trail = min(1, max(0, left))
+                exposure = trail + (1 - trail) * finish
                 values.append(grain.x)
             }
             values.append(grain.y)

@@ -845,9 +845,15 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         var packed: [Float] = []
         touched.write(into: &packed, level: 116, width: 300)
         precondition(packed.count == touched.grains.count * 4 && packed.allSatisfy { $0.isFinite })
-        for i in stride(from: 0, to: packed.count, by: 4) where packed[i+3] > 0 {
-            precondition(packed[i] < 116, "Particles passed their measured progress")
-        }
+        // The edge is a change in density, never a hard cut. Preserve both
+        // the short trail and the few long-lived grains ahead of it.
+        let visible = stride(from: 0, to: packed.count, by: 4).filter { packed[$0+3] > 0.05 }
+        let dense = visible.filter { packed[$0] >= 76 && packed[$0] < 116 }
+        let trail = visible.filter { packed[$0] >= 116 && packed[$0] < 156 }
+        precondition(!trail.isEmpty && trail.count < dense.count)
+        precondition(visible.contains { packed[$0] >= 156 && packed[$0] < 300 })
+        touched.write(into: &packed, level: 0, width: 300)
+        precondition(packed.isEmpty)
         model.settings = false
         model.prefs.playback = nil
         let event = #"{"playing":{"id":"a","title":"Test","paused":false,"values":{"readRate":"0 MB/s"}}}"#
