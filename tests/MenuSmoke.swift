@@ -50,7 +50,8 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     var field = FlowGrainField(seed: 791)
     var values = [Float]()
     func positions(_ time: Float, cursor: SIMD2<Float>? = nil) -> [Float] {
-        field.writeSweep(into: &values, time: time, delta: 1/60, width: 300, height: 9, cursor: cursor)
+        values.removeAll(keepingCapacity: true)
+        field.appendSweep(to: &values, time: time, delta: 1/60, width: 300, height: 9, cursor: cursor)
         return stride(from: 0, to: values.count, by: 4).map { i in
             let x = values[i], y = values[i+1], radius = values[i+2]
             let dx = max(0, abs(x - 150) - 145.5)
@@ -64,37 +65,48 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         precondition(abs(x + FlowGrainSweep.position(t+1) - 1) < 0.00001)
         precondition(abs(x - FlowGrainSweep.position(2-t)) < 0.00001)
     }
-    // Every trajectory must reach both physical ends, including the tails.
-    // At 120 Hz the nearest sample is within 1 pt of contact.
-    var leftmost = positions(0)
-    var rightmost = leftmost
-    // Include the complete first return even for the last grain to leave.
-    for frame in 1...300 {
-        let xs = positions(Float(frame) / 120)
-        for i in xs.indices {
-            leftmost[i] = min(leftmost[i], xs[i])
-            rightmost[i] = max(rightmost[i], xs[i])
-        }
-    }
-    precondition(leftmost.allSatisfy { $0 <= 5.5 } && rightmost.allSatisfy { $0 >= 294.5 })
+    // At display cadence each grain must reach the actual curved surface,
+    // not simply enter the last few points of the rectangular track.
+    let crossing = FlowGrainSweep.crossing
     for leg in [Float(0), 1] {
-        let edge = positions(leg)
-        let mid = positions(leg + 0.5)
-        let next = positions(leg + 0.5 + 1/60)
+        let impact = leg * crossing
+        let edge = positions(impact)
+        var closest = Array(repeating: Float.infinity, count: edge.count)
+        var previous = closest
+        var reflected = Array(repeating: false, count: edge.count)
+        for frame in -15...15 {
+            let xs = positions(impact + Float(frame) / 60)
+            for i in xs.indices {
+                let dy = values[4*i+1] - 4.5
+                let r = 4.5 - values[4*i+2]
+                let cap = 4.5 - max(0, r*r - dy*dy).squareRoot()
+                let distance = leg == 0 ? xs[i] : 300 - xs[i]
+                closest[i] = min(closest[i], distance - cap)
+                if distance > previous[i] { reflected[i] = true }
+                if reflected[i] { precondition(distance >= previous[i] - 0.001) }
+                previous[i] = distance
+            }
+        }
+        precondition(reflected.allSatisfy { $0 } && closest.allSatisfy { $0 < 0.25 })
+        let mid = positions(impact + crossing / 2)
+        let rows = stride(from: 0, to: values.count, by: 4)
+        precondition(rows.filter { values[$0+1] - values[$0+2] < 1 }.count > mid.count / 14)
+        precondition(rows.filter { values[$0+1] + values[$0+2] > 8 }.count > mid.count / 14)
+        let next = positions(impact + crossing / 2 + 1/60)
         let speeds = zip(mid, next).map { (leg == 0 ? 1 : -1) * ($1 - $0) }
-        precondition(speeds.filter { $0 > 1 }.count > speeds.count * 9 / 10)
+        precondition(speeds.allSatisfy { $0 > 1 })
         precondition(speeds.max()! - speeds.min()! > 2)
         let crowded = edge.filter { leg == 0 ? $0 < 45 : $0 > 255 }
         precondition(crowded.count > edge.count / 2)
         precondition(mid.filter { abs($0 - 150) < 22.5 }.count < crowded.count)
-        precondition(mid.contains { $0 < 70 } && mid.contains { $0 > 230 })
-        let after = positions(leg + 0.025)
+        precondition(mid.contains { $0 < 105 } && mid.contains { $0 > 195 })
+        let after = positions(impact + 0.025)
         let arrivals = zip(edge, after).filter { $0.0 < $0.1 }.count
         precondition(arrivals > edge.count / 4 && arrivals < edge.count * 3 / 4)
     }
-    let beforeTouch = positions(0.5)
-    for _ in 0..<10 { _ = positions(0.5, cursor: SIMD2(150, 4.5)) }
-    let afterTouch = positions(0.5, cursor: SIMD2(150, 4.5))
+    let beforeTouch = positions(crossing / 2)
+    for _ in 0..<10 { _ = positions(crossing / 2, cursor: SIMD2(150, 4.5)) }
+    let afterTouch = positions(crossing / 2)
     precondition(afterTouch.filter { abs($0 - 150) < 3 }.count < beforeTouch.filter { abs($0 - 150) < 3 }.count)
     precondition(TransferBar.isLive("done") && !TransferBar.isLive("paused"))
     guard #available(macOS 14.0, *),
@@ -108,17 +120,34 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     }
     set(nil)
     bar.layoutSubtreeIfNeeded()
-    try? await Task.sleep(nanoseconds: 150_000_000)
+    // Metal warms asynchronously, then notifies the view on the main queue.
+    // Sample the first submitted frame, not just the existence of the renderer.
+    for _ in 0..<100 {
+        if bar.sample.moving && !bar.sample.grains.isEmpty { break }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
     guard FlowGrainRenderer.shared != nil else { return }
     let start = bar.sample
     try? await Task.sleep(nanoseconds: 150_000_000)
     precondition(start.moving && !start.grains.isEmpty && start.grains != bar.sample.grains)
-    for value in [0.0, 0.01, 0.4, 0.999, 1] {
+    set(0)
+    try? await Task.sleep(nanoseconds: 70_000_000)
+    precondition(bar.sample.moving && bar.sample.level == 0 && !bar.sample.grains.isEmpty)
+    set(0.01)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    precondition(bar.sweepWeight > 0 && bar.sweepWeight < 1 && bar.sample.grains.count > start.grains.count)
+    let midway = bar.sweepWeight
+    set(nil)
+    precondition(bar.sweepWeight == midway)
+    try? await Task.sleep(nanoseconds: 60_000_000)
+    precondition(bar.sweepWeight > midway)
+    for value in [0.4, 0.999, 1] {
         set(value)
         precondition(abs(bar.sample.level - value * 300) < 0.0001)
     }
     try? await Task.sleep(nanoseconds: 1_150_000_000)
     let filled = bar.sample
+    precondition(bar.sweepWeight == 0)
     set(1)
     try? await Task.sleep(nanoseconds: 160_000_000)
     precondition(filled.moving && bar.sample.moving && bar.sample.grains != filled.grains)
@@ -129,6 +158,14 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(!bar.sample.moving)
     set(1)
     precondition(bar.sample.moving)
+    set(nil)
+    precondition(bar.sweepWeight == 0)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    precondition(bar.sweepWeight > 0 && bar.sweepWeight < 1)
+    bar.update(value: 0, ink: .systemGreen, running: true, task: "another", rtl: false)
+    precondition(!bar.sample.moving && bar.sample.grains.isEmpty && bar.sweepWeight == 0)
+    set(0.25)
+    precondition(bar.sample.moving && bar.sample.level == 75)
     bar.isHidden = true
     precondition(!bar.sample.moving)
 }
@@ -586,6 +623,11 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         precondition(gap >= 16 && gap <= 20, "Size outside the viewport or too much scrolling: \(gap)")
         let position = resultClip.bounds.origin
         let list = result.enclosingScrollView!
+        // ScrollAttachment configures AppKit on the next main-queue turn.
+        for _ in 0..<30 {
+            if list.verticalScroller?.controlSize == .mini { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
         let prior = verifyScroller(list).doubleValue
         model.hub.page = analysis(false)
         try? await Task.sleep(nanoseconds: 320_000_000)

@@ -10,6 +10,7 @@ import QuartzCore
 // Different arrival times keep the tails soft and the ends moving, including
 // the instant when the centre of mass changes direction.
 struct FlowGrainSweep {
+    static let crossing: Float = 0.82
     let delay: Float
     let phase: Float
     let rate: Float
@@ -19,27 +20,39 @@ struct FlowGrainSweep {
     var displacement = SIMD2<Float>.zero
 
     static func position(_ time: Float) -> Float {
-        // A short elastic contact (about 3.7 pt on a 300 pt track).
-        // Staggered impacts, not braking across the track, slow the group.
+        // The last few points of travel give each impact a visible frame
+        // at 60 Hz. The grain immediately accelerates away from the wall.
         let x = abs(time - 2 * (time * 0.5).rounded())
         let d = min(x, 1 - x)
-        let turn: Float = 0.024
-        let distance = (d < turn ? d * d / (2 * turn) : d - turn / 2) / (1 - turn)
+        let turn: Float = 0.048
+        let shift = 2 * turn / 3
+        let distance = (d < turn ? d * d * d / (3 * turn * turn) : d - shift) / (1 - 2 * shift)
         return x < 0.5 ? distance : 1 - distance
     }
 
     mutating func point(time: Float, delta: Float, width: Float, height: Float,
                         cursor: SIMD2<Float>?) -> SIMD2<Float> {
-        let angle = phase + time * rate
-        let lane = sinf(angle)
-        let x = Self.position(time + delay + 0.05 * lane)
+        let travel = time / Self.crossing
+        let angle = phase + travel * rate
+        // Keep phase monotone. Even the slowest grain traverses the whole
+        // track once per leg, with no early reversals in the tail.
+        let passage = travel + delay + 0.04 * sinf(angle)
+        let x = Self.position(passage)
         let mid = height / 2
-        let inner = max(0, mid - radius - 0.35)
-        let y = mid + inner * (row * 0.82 + 0.18 * cosf(angle * 1.7))
+        let inner = max(0, mid - radius - 0.06)
+        // Reflect vertical drift instead of pulling every row towards the
+        // centre. The edge rows stay populated for the entire crossing.
+        // Tangential drift eases to zero at each impact. A moving contact
+        // point on the rounded wall would otherwise cause a second turn.
+        let cycle = 2 * Float.pi
+        let drift = passage - sinf(cycle * passage) / cycle
+        let lane = row + 0.21 * cosf(phase + drift * rate)
+        let offset = inner * (lane > 1 ? 2 - lane : lane < -1 ? -2 - lane : lane)
+        let y = mid + offset
         // Reflect each centre at the wall in its own row. Randomising the
         // turning point makes the outer grains reverse in empty space.
-        let offset = y - mid
-        let margin = min(width / 2, mid - max(0, inner * inner - offset * offset).squareRoot())
+        let wall = mid - radius
+        let margin = min(width / 2, mid - max(0, wall * wall - offset * offset).squareRoot() + 0.02)
         let base = SIMD2(margin + (width - 2 * margin) * x, y)
         let relax = 1 - expf(-delta * 14)
         var push = SIMD2<Float>.zero
@@ -50,10 +63,10 @@ struct FlowGrainSweep {
             if d < reach { push = away * ((reach - d) / d) }
         }
         displacement += (push - displacement) * relax
-        let dy = min(inner, max(-inner, y + displacement.y - mid))
         if displacement == .zero { return base }
         // Pointer deflection can move a grain into a narrower row.
-        let cap = min(width / 2, mid - max(0, inner * inner - dy * dy).squareRoot())
+        let dy = min(inner, max(-inner, y + displacement.y - mid))
+        let cap = min(width / 2, mid - max(0, wall * wall - dy * dy).squareRoot() + 0.02)
         return SIMD2(min(width - cap, max(cap, base.x + displacement.x)), mid + dy)
     }
 }
@@ -418,35 +431,34 @@ struct FlowGrainField {
         seeded = true
     }
 
-    mutating func writeSweep(into values: inout [Float], time: Float, delta: Float, width: Float,
-                             height: Float, cursor: SIMD2<Float>? = nil) {
-        values.removeAll(keepingCapacity: true)
+    mutating func appendSweep(to values: inout [Float], time: Float, delta: Float, width: Float,
+                              height: Float, cursor: SIMD2<Float>? = nil, opacity: Float = 1) {
         guard width.isFinite, height.isFinite, width > 0, height > 4 else { return }
         if travelers.isEmpty {
-            let count = min(4000, max(1, Int(min(2000, width) * 3.5)))
+            let count = min(4000, max(1, Int(min(2000, width) * 3.8)))
             travelers.reserveCapacity(count)
             for _ in 0..<count {
                 let grain = make(height: height)
-                // A bell-shaped spread in arrival times puts a few grains well
-                // ahead and behind. Small pace variations let them pass.
-                let delay = (random() + random() + random() + random() - 2) * 0.21
+                // Dense core with two short tapered ends. The last grain
+                // arrives before the first has travelled halfway back.
+                let delay = (random() - 0.5) * 0.23 + (random() + random() - 1) * 0.078
                 let traveler = FlowGrainSweep(delay: delay,
                     phase: random() * 2 * .pi, rate: 2.8 + random() * 3.4, row: 2 * random() - 1,
                     radius: grain.radius, tone: grain.tone)
                 travelers.append(traveler)
             }
         }
-        values.reserveCapacity(travelers.count * Self.stride)
+        values.reserveCapacity(values.count + travelers.count * Self.stride)
         for i in travelers.indices {
             let point = travelers[i].point(time: time, delta: delta, width: width, height: height, cursor: cursor)
             values.append(point.x)
             values.append(point.y)
             values.append(travelers[i].radius)
-            values.append(travelers[i].tone)
+            values.append(travelers[i].tone * opacity)
         }
     }
 
-    func write(into values: inout [Float], level: Float, width: Float) {
+    func write(into values: inout [Float], level: Float, width: Float, opacity: Float = 1) {
         values.removeAll(keepingCapacity: true)
         values.reserveCapacity(grains.count * FlowGrainField.stride)
         guard level > 0, width > 0 else { return }
@@ -463,7 +475,7 @@ struct FlowGrainField {
             values.append(grain.x)
             values.append(grain.y)
             values.append(grain.radius)
-            values.append(grain.tone * min(1, grain.age * 4) * exposure)
+            values.append(grain.tone * min(1, grain.age * 4) * exposure * opacity)
         }
     }
 }
@@ -645,6 +657,8 @@ final class FlowGrainView: NSView {
     private var running = true
     private var indefinite = false
     private var sweepTime: Double = 0
+    private var sweepMix: Float = 0
+    private var outgoingLevel: CGFloat = 0
     private weak var clip: NSClipView?
     private var rtl = false
     private var task: String?
@@ -653,6 +667,7 @@ final class FlowGrainView: NSView {
     // new grains in without predicting or delaying the next progress sample.
     private var level: CGFloat { timeline * fraction }
     #if FLOW_SMOKE
+    var sweepWeight: Float { sweepMix }
     var sample: (moving: Bool, level: CGFloat, grains: [Float]) {
         (link != nil, level, packed)
     }
@@ -667,6 +682,7 @@ final class FlowGrainView: NSView {
     private var flow: Double = 0
     private var energy: CGFloat = 0
     private var field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
+    private var sweep = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
     private var packed: [Float] = []
     private var cursor: SIMD2<Float>?
     private var tracking: NSTrackingArea?
@@ -754,6 +770,7 @@ final class FlowGrainView: NSView {
             start()
         } else {
             stop()
+            sweepMix = indefinite ? 1 : 0
             if fraction <= 0 { reset() }
             if fraction > 0 && !indefinite {
                 field.step(delta: 1/60, level: Float(level), flow: 0, energy: 0,
@@ -786,6 +803,9 @@ final class FlowGrainView: NSView {
 
     private func reset() {
         field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
+        sweep = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
+        sweepMix = indefinite ? 1 : 0
+        outgoingLevel = 0
         flow = 0
         energy = 0
         sweepTime = 0
@@ -806,16 +826,22 @@ final class FlowGrainView: NSView {
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty else { stop(); return }
         let delta = CGFloat(min(0.05, max(0, now - last)))
         last = now
-        if indefinite {
-            sweepTime += delta
-            render(delta: Float(delta))
-            return
+        // Both simulations keep advancing on the same display link during
+        // the handoff. A change in direction reverses the existing blend.
+        let step = Float(delta) / 0.26
+        sweepMix = indefinite ? min(1, sweepMix + step) : max(0, sweepMix - step)
+        if sweepMix > 0 { sweepTime += delta }
+        if sweepMix < 1 {
+            energy += (1 - energy) * min(1, delta * 4)
+            let activeLevel = indefinite ? outgoingLevel : level
+            if !indefinite {
+                let wanted = pow(fraction, 1.15)
+                flow += (wanted - flow) * min(1, Double(delta) * 1.5)
+            }
+            field.step(delta: Float(delta), level: Float(activeLevel), flow: Float(flow), energy: Float(energy),
+                       height: Float(track.bounds.height), width: Float(timeline), cursor: cursor)
         }
-        energy += (1 - energy) * min(1, delta * 4)
-        let wanted = pow(fraction, 1.15)
-        flow += (wanted - flow) * min(1, Double(delta) * 1.5)
-        field.step(delta: Float(delta), level: Float(level), flow: Float(flow), energy: Float(energy), height: Float(track.bounds.height), width: Float(timeline), cursor: cursor)
-        render()
+        render(delta: Float(delta))
     }
 
     private func render(delta: Float = 0) {
@@ -823,31 +849,53 @@ final class FlowGrainView: NSView {
         var uniforms = FlowGrainUniforms()
         uniforms.ink = FlowGrainRenderer.components(color)
         uniforms.size = SIMD4(Float(track.bounds.width), Float(track.bounds.height), Float(canvas.contentsScale), 0)
-        if indefinite {
-            field.writeSweep(into: &packed, time: Float(sweepTime), delta: delta, width: Float(timeline),
-                             height: Float(track.bounds.height), cursor: cursor)
+        let blend = sweepMix * sweepMix * (3 - 2 * sweepMix)
+        if blend < 1 {
+            field.write(into: &packed, level: Float(indefinite ? outgoingLevel : level),
+                        width: Float(timeline), opacity: 1 - blend)
         } else {
-            field.write(into: &packed, level: Float(level), width: Float(timeline))
+            packed.removeAll(keepingCapacity: true)
         }
-        canvas.opacity = fraction > 0 ? 1 : 0
+        if blend > 0 {
+            sweep.appendSweep(to: &packed, time: Float(sweepTime), delta: delta, width: Float(timeline),
+                              height: Float(track.bounds.height), cursor: cursor, opacity: blend)
+        }
+        canvas.opacity = indefinite || fraction > 0 ? 1 : 0
         renderer.submit(uniforms, grains: packed, into: canvas, permit: permit, final: link == nil)
     }
 
     func update(value: Double?, ink: NSColor, running: Bool, task: String?, rtl: Bool) {
         let next = value.map { $0.isFinite ? min(1, max(0, $0)) : 0 } ?? 1
-        let changed = self.task != task || indefinite != (value == nil) || next < fraction - 0.001
-        guard changed || next != fraction || ink != color || self.running != running || self.rtl != rtl else {
+        // A rounded 0% following a check is still waiting for the first
+        // visible byte. Never carry this state over to a different task.
+        let continuing = self.task == task && self.running && running && link != nil
+        let waiting = value == nil || (continuing && indefinite && next == 0)
+        let switching = indefinite != waiting
+        let regressed = !indefinite && !waiting && next < fraction - 0.001
+        let restart = self.task != task || regressed || (switching && !continuing)
+        guard restart || switching || next != fraction || ink != color || self.running != running || self.rtl != rtl else {
             if link == nil, animating { place() }
             return
         }
+        if switching && continuing {
+            if waiting {
+                outgoingLevel = level
+            } else if sweepMix == 1 {
+                field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
+                field.step(delta: 1/60, level: Float(timeline * next), flow: 0, energy: 0,
+                           height: Float(track.bounds.height), width: Float(timeline))
+                flow = 0
+                energy = 0
+            }
+        }
         self.task = task
-        self.indefinite = value == nil
+        self.indefinite = waiting
         self.running = running
         self.rtl = rtl
         setAccessibilityValue(value == nil ? nil : next)
         self.fraction = next
         self.color = ink
-        if changed {
+        if restart {
             stop()
             reset()
         }
