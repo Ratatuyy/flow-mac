@@ -9,7 +9,8 @@ body { margin:0; background:transparent; pointer-events:none; -webkit-user-selec
   letter-spacing:-.01em; color:white; text-shadow:0 1px 2px #0004 }
 #pill {
   width:min(14.4em,96vw); height:2.56em; border-radius:999px;
-  position:fixed; top:70%; left:50%; isolation:isolate;
+  position:fixed; top:0; left:0; isolation:isolate;
+  translate:var(--x,50vw) var(--y,70vh);
   opacity:0; transform:translate(-50%,0) scale(.922);
   transition:opacity 255ms ease, transform 295ms cubic-bezier(.5,0,.65,.5)
 }
@@ -17,20 +18,24 @@ body { margin:0; background:transparent; pointer-events:none; -webkit-user-selec
   opacity:1; transform:translate(-50%,0) scale(1);
   --travel:340ms;
   transition:opacity 340ms ease,transform 415ms var(--ease),
-    top var(--travel) var(--path),left var(--travel) var(--path)
+    translate var(--travel) var(--path)
 }
-#pill.show[data-kind="watch"] { width:min(10.3em,96vw); transition-property:opacity,transform,top,left,width;transition-duration:205ms,345ms,var(--travel),var(--travel),220ms }
+#pill.show[data-kind="watch"] { width:min(10.3em,96vw); transition-property:opacity,transform,translate,width;transition-duration:205ms,345ms,var(--travel),220ms }
 #pill.wide { width:min(18.7em,96vw) }
 #pill:not([data-material="pearl"]) {
   text-shadow:0 .5px 1.25px #021224a8,0 0 4px #07132170;
 }
 #glass,.liquid {position:absolute; inset:0; border-radius:inherit; overflow:hidden; pointer-events:none}
 #glass {
-  background:rgb(87 97 110 / var(--density,.28));opacity:var(--glass,1);
+  /* A uniform translucent tint keeps the picture visible. WebKit can switch
+     backdrop roots when the parent reaches full opacity, darkening one frame. */
+  background:rgb(96 103 112 / var(--density,.28));opacity:var(--glass,1)
+}
+#pill[data-material="flow"] #glass {
+  background:rgb(40 43 49 / var(--density));
   -webkit-backdrop-filter:blur(6px) saturate(86%) brightness(.82);
   backdrop-filter:blur(6px) saturate(86%) brightness(.82)
 }
-#pill[data-material="flow"] #glass {background:rgb(40 43 49 / var(--density))}
 #pill[data-accent="graphite"] {color:#eee}
 #pill[data-accent="slate"] {color:#def}
 #pill[data-material="pearl"] #glass {background:rgb(242 245 250 / min(1,var(--density) + .25));backdrop-filter:blur(6px) saturate(86%)}
@@ -158,33 +163,35 @@ function overControls(x,y) {
   const {center,edge}=island(l);
   return Math.abs(x-center)<=230 && y>=edge-80 && y<=edge;
 }
-function activity(e) {
+function activity(e,at=performance.now()) {
   nearPill=trackPointer(e) || !!(current && e.target?.closest?.('#pill'));
   onControls=overControls(e.clientX,e.clientY);
   if(!delay || (nearPill && !onControls))return;
-  // Let IINA finish fading out before descending through the space it used.
-  activeUntil=performance.now()+delay+200;
+  activeUntil=at+delay;
   if(!visible)controls(true);
-  if(!hideTimer)hideTimer=setTimeout(settle,delay+200);
+  if(!hideTimer)hideTimer=setTimeout(settle,Math.max(0,activeUntil-performance.now()));
 }
 addEventListener('mousemove',activity,{passive:true,capture:true});
 addEventListener('pointerdown',activity,{passive:true,capture:true});
 // In IINA 1.5 the player keeps mouseMoved outside data-clickable buttons.
 // Its synchronous hit test does still receive the pointer in video coordinates.
-// Forward the exact button result, deferring all layout and drawing to WebKit.
-let observed=false, pending=0, px, py;
+// Start lifting on the first event. Coalesce subsequent particle updates
+// without shifting the start of the idle interval to a later video frame.
+let observed=false, pending=0, px, py, movedAt;
 function observePointer(){
   if(observed || typeof iina._hitTest!=="function")return observed;
   const hit=iina._hitTest;
   function observe(x,y){
+    const button=!!current && hit.call(this,x,y);
     if(Number.isFinite(x) && Number.isFinite(y) && (x!==px || y!==py)){
-      px=x;py=y;
-      if(!pending)pending=requestAnimationFrame(()=>{
+      px=x;py=y;movedAt=performance.now();
+      if(!visible && !pending)activity({clientX:x,clientY:y},movedAt);
+      else if(!pending)pending=requestAnimationFrame(()=>{
         pending=0;
-        activity({clientX:px,clientY:py});
+        activity({clientX:px,clientY:py},movedAt);
       });
     }
-    return !!current && hit.call(this,x,y);
+    return button;
   }
   try { iina._hitTest=observe; observed=iina._hitTest===observe; } catch (_) {}
   return observed;
@@ -227,6 +234,11 @@ function island(l){
   const edge=innerHeight-Math.max(0,Math.min(innerHeight-92,innerHeight*l.y));
   return {center,edge};
 }
+// Start the return with the fading controls. Spend the first 160 ms in
+// the gap above them, then glide through the space they have vacated.
+const descent=globalThis.CSS?.supports('transition-timing-function','linear(0,1)')?
+  'linear(0,.022 15%,.045 30%,.059 38%,.076 43%,.112 47%,.206 52%,.35 57%,.52 62%,.68 67%,.804 72%,.891 77%,.948 82%,.982 89%,1)':
+  'cubic-bezier(.76,.07,.62,.8)';
 function place() {
   if(!current) return;
   const w=innerWidth,h=innerHeight, l=current.layout;
@@ -242,8 +254,9 @@ function place() {
   // Clear the lower controls during their fade-in. The longer journey to
   // the top bar and the return to the picture edge can ease in gradually.
   const long=y<h*.5, lifting=visible && !long;
-  pill.style.setProperty('--travel',long?'520ms':lifting?'280ms':'360ms');
-  pill.style.setProperty('--path',lifting?'cubic-bezier(.18,.78,.24,1)':'cubic-bezier(.32,.18,.24,1)');
+  pill.style.setProperty('--travel',long?'450ms':lifting?'180ms':'385ms');
+  pill.style.setProperty('--path',long?'cubic-bezier(.29,.22,.24,1)':
+    lifting?'cubic-bezier(.25,.59,.18,1)':descent);
   if (!visible && current.position==="auto") {
     x=w/2;
     // OSD margins scale with the drawable. Before mpv has reported them,
@@ -253,8 +266,8 @@ function place() {
     const gap=Math.min(38,Math.max(17,Math.round((h-2*bottom)*.036)));
     y=Math.round(h-bottom-height-gap);
   }
-  pill.style.left=x+'px';
-  pill.style.top=Math.max(4,Math.min(h-height-4,y))+'px';
+  pill.style.setProperty('--x',x+'px');
+  pill.style.setProperty('--y',Math.max(4,Math.min(h-height-4,y))+'px');
 }
 
 function move(now) {

@@ -315,33 +315,33 @@ setImmediate(()=>{
   assert.equal(box.iina._hitTest(130,129),false);
   queued();
   run('current={position:"auto",layout:{mode:0,x:.5,y:.1},inset:0};place()');
-  assert.equal(pill.style.top,"281px");
+  assert.equal(pill.style['--y'],"281px");
   assert.equal(box.iina._hitTest(130,129),true);
   assert.equal(box.iina._hitTest(110,128),false);
   queued();
   assert.equal(grains.cursor.x,100);
   clock=3000;
   run("settle()");
-  assert.equal(pill.style.top,"281px","hold the target under the pointer");
+  assert.equal(pill.style['--y'],"281px","hold the target under the pointer");
   for(const [mode,top] of [[0,"281px"],[1,"86px"],[2,"356px"]]){
     run('current.layout.mode='+mode+';place()');
     box.iina._hitTest(450,170);queued();
-    assert.equal(pill.style.top,top);
-    clock+=2501;run("settle()");
-    assert.equal(pill.style.top,top,"wait for controls to fade");
-    clock+=220;run("settle()");
-    assert.equal(pill.style.top,"401px");
-    box.iina._hitTest(451,170);queued();
-    assert.equal(pill.style.top,top);
-    assert.equal(pill.style.left,"400px");
+    assert.equal(pill.style['--y'],top);
+    clock+=2495;run("settle()");
+    assert.equal(pill.style['--y'],top,"hold until the IINA idle timeout");
+    clock+=6;run("settle()");
+    assert.equal(pill.style['--y'],"401px");
+    box.iina._hitTest(451,170);
+    assert.equal(pill.style['--y'],top);
+    assert.equal(pill.style['--x'],"400px");
   }
   box.iina._hitTest(450,435);queued();
   clock+=3100;run("settle()");
-  assert.equal(pill.style.top,"356px","keep clear while scrubbing the timeline");
+  assert.equal(pill.style['--y'],"356px","keep clear while scrubbing the timeline");
   box.iina._hitTest(470,210);queued();
   clock+=3100;run("current.inset=.1;settle()");
-  assert.equal(pill.style.top,"356px","stay inside the picture");
+  assert.equal(pill.style['--y'],"356px","stay inside the picture");
   run("current.inset=0;current.layout.mode=0;current.layout.x=.3;current.layout.y=.9;delay=0;settle()");
-  assert.equal(pill.style.top,"104px","use the space below a high island");
-  assert.equal(pill.style.left,"240px");
+  assert.equal(pill.style['--y'],"104px","use the space below a high island");
+  assert.equal(pill.style['--x'],"240px");
 }
