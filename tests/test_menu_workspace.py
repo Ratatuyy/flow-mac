@@ -1671,3 +1671,189 @@ async def test_torrent_settings_apply_only_after_consent_and_check_only_on_reque
         await act(app, pilot, "save-settings")
         assert applied == [True, False] and len(checked) == 2
         assert not config()["torrent_port_mapping"] and config()["torrent_upload_kbps"] == 0
+
+
+@pytest.mark.parametrize("mode", ["drive", "downloads", "custom", "shared"])
+async def test_watch_reopen_last_nested_folder_in_new_controller(app, tmp_path, monkeypatch, mode):
+    from flow.watch_library import last_location, save_location
+    from flow.watch_view import WatchBrowser
+    home = tmp_path / 'test media'
+    (home / 'season').mkdir(parents=True)
+    (home / 'season' / 'sample.zip').touch()
+    cloud = "demo:Library"
+    shared = "flowshare-" + "a" * 32 + ":"
+    save_config(dict(destination=str(home), watch_root=cloud))
+    root = dict(drive=cloud, shared=shared).get(mode, str(home))
+    calls = []
+
+    def request_page(self, route, **params):
+        calls.append((route, params))
+        if route == "/health":
+            return dict(shared=True)
+        if route == "/api/folder-size":
+            return dict(state="ready", bytes=9)
+        assert route == "/api/list"
+        assert params.get("share") == ("a" * 32 if mode == "shared" else None)
+        return dict(root=root, path=params["path"], shared=mode == "shared", title="Folder", breadcrumb="Season 1",
+                    entries=[dict(Name="sample.zip", Path="sample.zip", IsDir=False, Size=9)], positions={})
+
+    monkeypatch.setattr("flow.dialogs.choose_folder", lambda *a, **kw: pytest.fail("unexpected prompt"))
+    monkeypatch.setattr("flow.watch.start", lambda **kw: None)
+    monkeypatch.setattr(WatchBrowser, "request", request_page)
+    save_location(mode, root, "season")
+    for current in (app, Workspace()):
+        async with current.run_test(size=(120, 45)) as pilot:
+            await tab(current, pilot, "library")
+            browser = current.query_one(WatchBrowser)
+            async with asyncio.timeout(6):
+                while not browser.loaded:
+                    await pilot.pause(.03)
+            assert [e["Name"] for e in browser.entries] == ["sample.zip"]
+            assert (browser.source_mode, browser.root, browser.folder) == (mode, root, "season")
+            if mode == "shared":
+                facts = find(current.view(), "watch-refresh")["facts"]
+                assert facts["root"] == "Folder" and facts["folder"] == "Season 1"
+                assert not any(f["key"] == "watch-tools" for f in current.view()["fields"])
+            await tab(current, pilot, "new")
+            await tab(current, pilot, "library")
+            assert last_location() == (mode, root, "season")
+    assert not calls if mode in ("downloads", "custom") else len([x for x in calls if x[0] == "/api/list"]) == 2
+
+
+async def test_watch_link_restricted_file_and_private_retry(app, monkeypatch):
+    from flow.safety import FlowError
+    from flow.watch_library import last_location
+    root = "flowshare-" + "b" * 32 + ":"
+    url = "https://drive.google.com/open?id=item&resourcekey=private-example"
+    visited = []
+
+    def open_link(value, remote):
+        assert remote == "demo:"
+        if value != url:
+            raise FlowError("No access")
+        return root
+
+    def request_page(self, route, **params):
+        if route == "/health":
+            return dict(shared=True)
+        if route == "/api/folder-size":
+            return dict(state="ready", bytes=0)
+        assert route == "/api/list"
+        if "share" not in params:
+            return dict(root="demo:Library", path="", positions={}, entries=[])
+        assert params["share"] == "b" * 32
+        return dict(root=root, path="", shared=True, title="Preview.mp4", breadcrumb="", positions={},
+                    entries=[dict(Path="key.mp4", Name="Preview.mp4", IsDir=False, Size=300,
+                                  CanDownload=False, Unavailable="Only in Drive")])
+
+    save_config(dict(watch_root="demo:Library"))
+    monkeypatch.setattr("flow.drive_links.open_link", open_link)
+    monkeypatch.setattr("flow.drive_links.is_file", lambda _: True)
+    monkeypatch.setattr("flow.drive_links.web_url", lambda path: url if path == root + "key.mp4" else None)
+    monkeypatch.setattr("flow.watch.start", lambda **kw: None)
+    monkeypatch.setattr("flow.watch_view.webbrowser.open", lambda address, **kwargs: visited.append(address))
+    monkeypatch.setattr(WatchBrowser, "request", request_page)
+    async with app.run_test(size=(120, 45)) as pilot:
+        await tab(app, pilot, "library")
+        async with asyncio.timeout(4):
+            while not app.query_one(WatchBrowser).loaded:
+                await pilot.pause(.03)
+        link = await act(app, pilot, "watch-refresh", "watch-source", "shared")
+        assert link["modal"] == "WatchLink"
+        assert not app.apply(request(link, "watch-link", "edit", url))
+        assert not app.apply(request(link, "watch-link-open", "watch-link-open", ["invalid"]))
+        assert not app.apply(request(link, "watch-link-open", "watch-link-open", "x" * 8193))
+        await act(app, pilot, "watch-link-open", "watch-link-open", "bad-link")
+        async with asyncio.timeout(4):
+            while not any(f["key"] == "watch-link-error" for f in app.view()["fields"]):
+                await pilot.pause(.03)
+        assert last_location() == ("drive", "demo:Library", "")
+        await act(app, pilot, "watch-link-open", "watch-link-open", url)
+        async with asyncio.timeout(4):
+            while app.view()["modal"] != "WatchActions" or not app.screen.is_mounted:
+                await pilot.pause(.03)
+        view = app.view()
+        assert find(view, "watch-restriction")["text"] == "Only in Drive"
+        assert not any(f["key"] in {"play-web", "play-iina", "download-video", "prepare-video"} for f in view["fields"])
+        assert not visited and last_location() == ("shared", root, "")
+        assert "private-example" not in json.dumps(view) + json.dumps(Database().setting("watch_location"))
+        await act(app, pilot, "watch-drive-open")
+        assert visited == [url]
+        assert config()["watch_root"] == "demo:Library"
+
+
+async def test_watch_link_terminal_restores_deleted_child_and_opens_file(app, tmp_path, monkeypatch):
+    from flow.ui import FlowApp
+    from flow.watch_library import last_location, save_location
+    from textual.widgets import TabbedContent, Select, Input
+    root = "flowshare-" + "c" * 32 + ":"
+    save_location("custom", str(tmp_path), "deleted")
+    monkeypatch.setattr("flow.menubar.start_if_enabled", lambda: None)
+    monkeypatch.setattr("flow.watch.start", lambda **kw: None)
+    monkeypatch.setattr("flow.drive_links.open_link", lambda *a: root)
+    monkeypatch.setattr("flow.drive_links.is_file", lambda _: True)
+    monkeypatch.setattr(WatchBrowser, "request", lambda *a, **kw: dict(
+        root=root, path="", positions={}, title="Report.zip", shared=True,
+        entries=[dict(Name="Report.zip", Path="key.zip", IsDir=False, Size=9)]))
+    terminal = FlowApp()
+    async with terminal.run_test(size=(120, 45)) as pilot:
+        terminal.query_one(TabbedContent).active = "library"
+        async with asyncio.timeout(6):
+            while not terminal.query_one(WatchBrowser).loaded:
+                await pilot.pause(.03)
+        assert last_location() == ("custom", str(tmp_path), "")
+        terminal.query_one("#watch-source-picker", Select).value = "shared"
+        await pilot.pause(.15)
+        terminal.screen.query_one("#watch-link", Input).value = "https://drive.google.com/open?id=item"
+        await pilot.press("enter")
+        async with asyncio.timeout(6):
+            while type(terminal.screen).__name__ != "WatchActions" or not terminal.screen.is_mounted:
+                await pilot.pause(.03)
+        assert terminal.screen.query_one("#download-video")
+        assert last_location() == ("shared", root, "")
+
+
+async def test_watch_link_old_server_decline_keeps_previous_library(app, tmp_path, monkeypatch):
+    from flow.watch_library import save_location, last_location
+    root = "flowshare-" + "d" * 32 + ":"
+    save_location("custom", str(tmp_path), "")
+    monkeypatch.setattr("flow.watch.start", lambda **kw: None)
+    monkeypatch.setattr("flow.drive_links.open_link", lambda *args: root)
+    calls = []
+
+    def legacy(self, route, **params):
+        calls.append(route)
+        return {"app": "flow-watch"}
+
+    monkeypatch.setattr(WatchBrowser, "request", legacy)
+    monkeypatch.setattr("flow.services.stop_service", lambda name: pytest.fail("unexpected restart"))
+    async with app.run_test(size=(120, 45)) as pilot:
+        await tab(app, pilot, "library")
+        async with asyncio.timeout(4):
+            while not app.query_one(WatchBrowser).loaded:
+                await pilot.pause(.03)
+        await act(app, pilot, "watch-refresh", "watch-source", "shared")
+        await act(app, pilot, "watch-link-open", "watch-link-open", "https://drive.google.com/open?id=one")
+        async with asyncio.timeout(4):
+            while app.view()["modal"] != "Confirm" or not app.screen.is_mounted:
+                await pilot.pause(.03)
+        await act(app, pilot, "no")
+        assert calls == ["/health"]
+        assert last_location() == ("custom", str(tmp_path), "")
+        assert app.query_one(WatchBrowser).source_mode == "custom"
+
+
+def test_watch_rejects_invalid_saved_locations_and_follows_changed_downloads(tmp_path):
+    from flow.watch_library import last_location, save_location
+    db = Database()
+    default = ("drive", config()["watch_root"], "")
+    for mode, root, path in [("shared", "https://drive.google.com", ""), ("custom", str(tmp_path), "../bad"),
+                             ("shared", "flowshare-invalid:", ""), ("drive", "old:", "sub"), ("bad", 1, {})]:
+        save_location(mode, root, path)
+        assert last_location() == default
+    with db.connect() as c:
+        c.execute("UPDATE settings SET value='{' WHERE key='watch_location'")
+    assert last_location() == default
+    save_location("downloads", "/changed", "folder")
+    save_config(dict(destination=str(tmp_path)))
+    assert last_location() == ("downloads", str(tmp_path), "")

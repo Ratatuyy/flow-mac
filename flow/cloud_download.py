@@ -53,6 +53,12 @@ def folder_contents(source):
 
 
 def enqueue(db, source, info, folder, *, contents=None, variants=None):
+    from . import drive_links
+    if drive_links.is_shared(source):
+        from .drive_stream import require_shared_file
+        require_shared_file(info)
+        if contents is not None:
+            raise FlowError(_t("Выберите файл"))
     if not remote(source) or remote(folder):
         raise FlowError(_t('Выберите источник на Google Диске и папку на Mac или внешнем накопителе'))
     volume = volume_identity(folder)
@@ -231,7 +237,11 @@ def complete_file(ex, source, info, target, offset, total, meta, plan):
 
 
 def checked_file(source, original):
+    from . import drive_links
     info = stat_file(source)
+    if drive_links.is_shared(source):
+        from .drive_stream import require_shared_file
+        require_shared_file(info)
     if not info or info.get('IsDir') or info.get('Size', -1) < 0:
         raise FlowError(_t('Облачный файл недоступен или требует экспорта'))
     if any(original.get(key) is not None and original[key] != info.get(key) for key in ('Size', 'ID', 'ModTime')):

@@ -119,8 +119,10 @@ struct WorkspacePage: Decodable {
         case "Confirm", "InstallDialog": return 262
         case "WatchActions":
             let item = field("watch-item")?.media?.first
+            if field("watch-restriction") != nil { return 248 + (item?.titleAllowance ?? 0) }
             let base: CGFloat = item?.kind == "file" ? 178 : item?.duration != nil ? 256 : 214
             return (field("playback-status") == nil ? base : 434) + (item?.titleAllowance ?? 0) + 18
+        case "WatchLink": return field("watch-link-error") == nil ? 200 : 248
         case "WatchDownload": return 252
         case "WatchPreparation": return 332
         case "DestinationPicker":
@@ -268,7 +270,7 @@ enum WorkspaceEvent: Decodable {
         if let page, !page.modal.isEmpty {
             let exits = ["no", "close", "setup-back", "setup-cancel", "tp-cancel", "destination-cancel",
                          "audio-cancel", "watch-dismiss", "preview-close", "tools-close", "browser-cancel",
-                         "download-dismiss", "prepare-hide", "cloud-dismiss", "install-no"]
+                         "download-dismiss", "prepare-hide", "cloud-dismiss", "install-no", "watch-link-cancel"]
             if let button = exits.compactMap({ page.field($0) }).first {
                 if !button.disabled {
                     send("press", id: button.id)
@@ -458,7 +460,8 @@ enum WorkspaceEvent: Decodable {
         guard let input else { return }
         let origin = source ?? page
         if !id.isEmpty, op != "picked", op != "tab", origin?.page != route { return }
-        if op == "press", busy > 0 { return }
+        let submit = op == "press" || op == "watch-link-open"
+        if submit, busy > 0 { return }
         seq += 1
         var event: [String: Any] = ["op": op, "seq": seq, "id": id, "value": value,
                                     "screen": origin?.screen ?? "", "revision": origin?.revision ?? "",
@@ -475,7 +478,7 @@ enum WorkspaceEvent: Decodable {
         // are serial, and receive ignores replies preceding the last edit.
         if op == "press", let palette = origin?.fields.first(where: { $0.id == id })?.palette {
             previewPalette = palette
-        } else if op == "press" || selectingJob { busy = seq }
+        } else if submit || selectingJob { busy = seq }
         line.append(10)
         let bytes = line
         writes.async { try? input.write(contentsOf: bytes) }
@@ -1221,6 +1224,7 @@ struct WorkspaceView: View {
         case "WatchActions":
             return hub.page?.field("watch-item")?.media?.first?.kind == "file" ? tr("Файл", "File") : tr("Смотреть", "Watch")
         case "WatchPreparation": return tr("Подготовка", "Prepare")
+        case "WatchLink": return tr("Ссылка Google Диска", "Google Drive link")
         case "WatchDownload": return tr("Скачать", "Download")
         case "FilePreview": return tr("Сведения", "File information")
         case "AudioPicker": return tr("Звук", "Audio")
@@ -1442,6 +1446,10 @@ private struct FormBody: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var showTotals = false
     @State private var startTime: Double?
+    // Keep links local to this sheet. Send only the submitted value, never
+    // individual edits or a stale snapshot from the shared editor cache.
+    @State private var watchLink = ""
+    @FocusState private var linkFocused: Bool
     @State private var showPlaybackDetails = false
     @State private var showFile = false
     @State private var jumpToVersions = 0
@@ -1474,7 +1482,7 @@ private struct FormBody: View {
             return ["no", "yes", "close", "install-no", "install-yes", "setup-cancel", "setup-back", "setup-next", "tp-cancel", "tp-accept",
                     "destination-cancel", "audio-cancel", "audio-apply", "watch-dismiss", "preview-close", "tools-close",
                     "browser-cancel", "browser-select", "cloud-dismiss", "cloud-select-folder",
-                    "download-dismiss", "download-confirm"]
+                    "download-dismiss", "download-confirm", "watch-link-cancel", "watch-link-open"]
         }
         switch page.page {
         case "new": return ["analyze", "stop-analysis", "enqueue"]
@@ -1485,7 +1493,8 @@ private struct FormBody: View {
         }
     }
     var movieSheet: Bool {
-        page.modal == "WatchActions" && page.field("watch-item")?.media?.first?.kind != "file"
+        page.modal == "WatchActions" && page.field("watch-restriction") == nil &&
+            page.field("watch-item")?.media?.first?.kind != "file"
     }
     var footer: [Field] {
         if let table = page.field("history-table") ?? page.field("jobs"), table.rows?.isEmpty == true { return [] }
@@ -1499,6 +1508,7 @@ private struct FormBody: View {
         var result = page.fields.filter { field in
             if footerKeys.contains(field.key) { return false }
             if page.modal == "WatchActions" { return ["watch-item", "playback-status"].contains(field.key) }
+            if page.modal == "WatchLink" { return ["watch-link", "watch-link-tip", "watch-link-error"].contains(field.key) }
             if page.modal == "WatchDownload" { return field.key == "watch-download-path" }
             if ["AudioPicker", "FilePreview"].contains(page.modal) && field.kind == "heading" { return false }
             if field.key.hasPrefix("palette-") { return field.key == "palette-flow-dark" }
@@ -1941,9 +1951,52 @@ private struct FormBody: View {
         }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).disabled(field.disabled)
     }
 
+    private var linkValue: String { watchLink.trimmingCharacters(in: .whitespacesAndNewlines) }
+    // Match the Drive parser and keep oversized pastes out of the line-based menu protocol.
+    private var linkTooLong: Bool { linkValue.unicodeScalars.count > 8192 }
+    private var linkReady: Bool { !linkValue.isEmpty && !linkTooLong }
+
+    private func openLink() {
+        guard let button = page.field("watch-link-open"), !button.disabled, linkReady else { return }
+        hub.send("watch-link-open", id: button.id, value: linkValue, from: page)
+    }
+
+    private func linkEditor(_ field: Field) -> some View {
+        let paste = tr("Вставить", "Paste")
+        let busy = page.field("watch-link-open")?.disabled == true
+        return HStack(spacing: 7) {
+            Image(systemName: "link").foregroundStyle(secondaryInk)
+            TextField("", text: $watchLink, prompt: Text(verbatim: "https://drive.google.com/…"))
+                .textFieldStyle(.plain).lineLimit(1).disableAutocorrection(true)
+                .accessibilityLabel(tr("Ссылка Google Диска", "Google Drive link"))
+                .focused($linkFocused).onAppear { linkFocused = true }
+                .onSubmit { openLink() }
+                .onExitCommand { hub.goBack() }
+            Button {
+                if let text = NSPasteboard.general.string(forType: .string) ?? NSPasteboard.general.string(forType: .URL) {
+                    watchLink = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    linkFocused = true
+                }
+            } label: {
+                Image(systemName: "doc.on.clipboard").foregroundStyle(tint)
+                    .frame(width: 22, height: 18).contentShape(Rectangle())
+            }.buttonStyle(Press()).help(paste).accessibilityLabel(paste)
+        }.padding(.horizontal, 12).padding(.vertical, 7)
+            .background(WorkspaceControls.fill, in: Capsule()).disabled(field.disabled || busy)
+            .onChange(of: busy) { if !$0 { linkFocused = true } }
+    }
+
     @ViewBuilder func line(_ f: Field) -> some View {
         if f.key == "sources" {
             AnyView(sourceInput(f)).disabled(f.disabled)
+        } else if f.key == "watch-link" {
+            linkEditor(f)
+        } else if f.key == "watch-link-tip" && linkTooLong {
+            Text(tr("Слишком длинная ссылка. Скопируйте только адрес файла или папки.",
+                    "This link is too long. Copy only the file or folder URL.")).font(.system(size: 12))
+        } else if f.key == "watch-link-tip" || f.key == "watch-link-error" {
+            Text(verbatim: f.label).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(f.key == "watch-link-error" ? Color.orange : secondaryInk)
         } else if f.key == "tp-name" || (page.modal == "Details" && f.kind == "heading") {
             FileTitle(text: f.label).font(.system(size: 14))
         } else if f.key == "library-summary" {
@@ -2220,7 +2273,11 @@ private struct FormBody: View {
                      "browse": tr("Изменить…", "Change…"),
                      "help-more": tr("Ещё инструкции", "More guides"),
                      "watch-tools": tr("Ещё", "More")][field.key] ?? field.label
-        return Button { hub.send("press", id: field.id, from: page) } label: {
+        let disabled = field.disabled || (field.key == "watch-link-open" && !linkReady)
+        return Button {
+            if field.key == "watch-link-open" { openLink() }
+            else { hub.send("press", id: field.id, from: page) }
+        } label: {
             Group {
                 if symbolOnly {
                     Image(systemName: field.key == "pause" ? "pause.fill" : "info.circle")
@@ -2243,7 +2300,7 @@ private struct FormBody: View {
                 .padding(.horizontal, symbolOnly ? 0 : playback ? 15 : main ? 11 : 0).frame(minHeight: playback ? controlHeight : main ? 30 : 23).contentShape(Rectangle())
                 .background { if main { Color.clear.glass() } }
         }.buttonStyle(Press()).help(label).accessibilityLabel(label)
-            .disabled(field.disabled).opacity(field.disabled ? 0.45 : 1)
+            .disabled(disabled).opacity(disabled ? 0.45 : 1)
     }
 
     // A lazy stack estimates heights while its neighbours move. For the
@@ -2752,12 +2809,13 @@ private extension FormBody {
         let up = page.field("watch-up")
         let refresh = page.field("watch-refresh")
         let mode = refresh?.facts?["mode"] ?? "drive"
-        let cloud = mode == "drive"
+        let ownDrive = mode == "drive"
         let drive = tr("Google Диск", "Google Drive")
         let downloads = tr("Папка загрузок", "Downloads folder")
         let folder = refresh?.facts?["folder"] ?? ""
         let root = refresh?.facts?["root"] ?? ""
-        let base = cloud ? drive : mode == "downloads" ? downloads : tr("Папка на Mac", "Mac folder")
+        let base = ownDrive ? drive : mode == "shared" ? tr("По ссылке", "Shared") :
+            mode == "downloads" ? downloads : tr("Папка на Mac", "Mac folder")
         let title = root.isEmpty ? base : mode == "custom" ? root : base + " · " + root
         let start = root.isEmpty ? tr("Мой диск", "My Drive") : root
         let path = [start] + folder.components(separatedBy: "/")
@@ -2766,7 +2824,7 @@ private extension FormBody {
                 if let refresh {
                     Menu {
                         Button { hub.send("watch-source", id: refresh.id, value: "drive", from: page) } label: {
-                            Label(drive, systemImage: cloud ? "checkmark" : "icloud")
+                            Label(drive, systemImage: ownDrive ? "checkmark" : "icloud")
                         }
                         Button { hub.send("watch-source", id: refresh.id, value: "downloads", from: page) } label: {
                             Label(downloads + " · " + (refresh.facts?["downloads"] ?? ""),
@@ -2776,14 +2834,17 @@ private extension FormBody {
                         Button { hub.send("watch-source", id: refresh.id, value: "custom", from: page) } label: {
                             Label(tr("Выбрать папку…", "Choose folder…"), systemImage: "folder")
                         }
+                        Button { hub.send("watch-source", id: refresh.id, value: "shared", from: page) } label: {
+                            Label(tr("Открыть по ссылке Google Диска…", "Open Google Drive link…"), systemImage: "link")
+                        }
                     } label: {
                         MenuChoiceLabel(title: title)
                     }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true).help(title)
                     Spacer(minLength: 0)
                     if !folder.isEmpty, let home = page.field("watch-home") { action(home) }
                     action(refresh)
-                    if cloud, let more = page.field("watch-tools") { action(more) }
+                    if ownDrive, let more = page.field("watch-tools") { action(more) }
                 }
             }
             if !folder.isEmpty {
@@ -2860,21 +2921,26 @@ private extension FormBody {
 
     func playerPicker(_ entry: LibraryEntry, field: Field) -> some View {
         let monitor = page.field("playback-status")
+        let restriction = page.field("watch-restriction")
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(entry.name).font(.system(size: 15, weight: .medium)).lineLimit(2)
                     .truncationMode(.middle).help(field.label)
-                let caption = entry.duration != nil && (monitor == nil || monitor?.progress != nil)
+                let caption = restriction == nil && entry.duration != nil && (monitor == nil || monitor?.progress != nil)
                     ? entry.caption.components(separatedBy: "  ·  ").dropFirst().joined(separator: "  ·  ") : entry.caption
                 if !caption.isEmpty { Text(caption).font(.system(size: 12)).foregroundStyle(secondaryInk) }
-                if monitor == nil, let duration = entry.duration, duration > 0 {
+                if let restriction {
+                    Text(verbatim: restriction.label).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                } else if monitor == nil, let duration = entry.duration, duration > 0 {
                     MovieTimeline(duration: duration, progress: entry.fraction ?? 0, tint: tint, ink: ink,
                                   english: model.data.en, selection: $startTime)
                 } else if monitor == nil, let time = entry.position, !time.isEmpty {
                     Text(tr("Продолжить с ", "Resume at ") + time).font(.system(size: 12)).foregroundStyle(tint)
                 }
             }
-            if entry.kind != "file", monitor == nil {
+            if restriction != nil {
+                playerAction("watch-drive-open", "arrow.up.right.square", tr("Открыть на Google Диске", "Open in Google Drive"))
+            } else if entry.kind != "file", monitor == nil {
                 HStack(spacing: 9) {
                     playerAction("play-iina", "play.fill", "IINA")
                     playerAction("play-web", "safari", tr("Браузер", "Browser"))
@@ -2884,10 +2950,12 @@ private extension FormBody {
             } else if monitor?.style == "browser", page.field("play-iina") != nil {
                 playerAction("play-iina", "play.fill", tr("Открыть в IINA", "Open in IINA"), minor: true)
             }
-            HStack(spacing: 9) {
-                playerAction("prepare-video", "externaldrive", tr("Подготовить", "Prepare"), minor: true)
-                playerAction("download-video", "arrow.down.to.line", tr("Скачать…", "Download…"), minor: entry.kind != "file")
-                playerAction("show-in-finder", "folder", tr("Показать в Finder", "Show in Finder"), minor: entry.kind != "file")
+            if restriction == nil {
+                HStack(spacing: 9) {
+                    playerAction("prepare-video", "externaldrive", tr("Подготовить", "Prepare"), minor: true)
+                    playerAction("download-video", "arrow.down.to.line", tr("Скачать…", "Download…"), minor: entry.kind != "file")
+                    playerAction("show-in-finder", "folder", tr("Показать в Finder", "Show in Finder"), minor: entry.kind != "file")
+                }
             }
         }
     }

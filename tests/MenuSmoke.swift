@@ -721,6 +721,50 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
             capture(host, resume == "Продолжить" ? "queue-error" : "queue-start")
             precondition(rect.minX >= 16 && rect.maxX <= host.view.bounds.width - 2, "Queue extends past its insets: \(rect)")
         }
+        // Keep shared links synthetic and out of pasteboards. The same form
+        // survives a failed request, then gives way to a compact file sheet.
+        model.hub.route = "library"
+        @MainActor func watchScreen(_ name: String, modal: String, fields: String) async {
+            let raw = """
+            {"seq":6,"page":"library","modal":"\(modal)","screen":"\(modal)6","revision":"6",
+             "choices":"6","notice":"","warning":false,"fields":[\(fields)]}
+            """
+            model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            capture(host, name)
+        }
+        let linkForm = """
+          {"id":"link","key":"watch-link","kind":"input","depth":0,"disabled":false},
+          {"id":"tip","key":"watch-link-tip","kind":"text","depth":0,"disabled":false,
+           "text":"Вставьте ссылку на файл или папку. Flow проверит доступ через подключённый аккаунт."},
+          {"id":"cancel","key":"watch-link-cancel","kind":"button","depth":0,"disabled":false,"text":"Отмена"},
+          {"id":"open","key":"watch-link-open","kind":"button","depth":0,"disabled":false,"style":"primary","text":"Открыть"}
+        """
+        await watchScreen("watch-link", modal: "WatchLink", fields: linkForm)
+        let linkHeight = panel.frame.height
+        await watchScreen("watch-link-error", modal: "WatchLink", fields: linkForm + """
+          ,{"id":"error","key":"watch-link-error","kind":"text","depth":0,"disabled":false,
+            "text":"Нет доступа к файлу или папке. Проверьте ссылку и аккаунт Google Диска."}
+        """)
+        precondition(panel.frame.height > linkHeight && panel.frame.height < 320)
+        await watchScreen("watch-shared", modal: "", fields: """
+          {"id":"summary","key":"library-summary","kind":"text","depth":0,"disabled":false},
+          {"id":"home","key":"watch-home","kind":"button","depth":0,"disabled":false},
+          {"id":"up","key":"watch-up","kind":"button","depth":0,"disabled":false},
+          {"id":"refresh","key":"watch-refresh","kind":"button","depth":0,"disabled":false,
+           "facts":{"mode":"shared","root":"Северное сияние и полярная ночь","folder":"Зима/Декабрь"}},
+          {"id":"files","key":"watch-files","kind":"table","depth":0,"disabled":false,
+           "rows":[["Закат.mp4"]],"media":[{"name":"Закат.mp4","folder":false,"caption":"2:00  ·  4K","kind":"video"}]}
+        """)
+        await watchScreen("watch-restricted", modal: "WatchActions", fields: """
+          {"id":"item","key":"watch-item","kind":"text","depth":0,"disabled":false,
+           "media":[{"name":"Закат.mp4","folder":false,"caption":"125 МБ  ·  MP4","kind":"file"}]},
+          {"id":"why","key":"watch-restriction","kind":"text","depth":0,"disabled":false,
+           "text":"Владелец запретил скачивание. Откройте файл на Google Диске."},
+          {"id":"web","key":"watch-drive-open","kind":"button","depth":0,"disabled":false},
+          {"id":"end","key":"watch-dismiss","kind":"button","text":"Закрыть","depth":0,"disabled":false}
+        """)
+        precondition(panel.frame.height < 320)
         // Exercise the real Watch footer and a short, widely spaced normalized series.
         let watching = """
         {"seq":7,"page":"library","modal":"WatchActions","screen":"movie","revision":"7",
@@ -737,7 +781,6 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
             {"at":11,"wall":111,"age":0,"value":2000000,"clock":"0:11","rate":"2 MB/s"}]},
           {"id":"end","key":"watch-dismiss","kind":"button","text":"Close","depth":0,"disabled":false}]}
         """
-        model.hub.route = "library"
         model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(watching.utf8))
         try? await Task.sleep(nanoseconds: 650_000_000)
         let movieHeight = panel.frame.height

@@ -119,7 +119,28 @@ class DriveRanges:
         raise NetworkInterruption(_t('Google Drive временно не отвечает на запросы фрагмента файла.'))
 
 
+def require_shared_file(info):
+    if (not info or info.get('IsDir') or not info.get('ID') or info.get('CanDownload') is not True
+            or info.get('Unavailable')):
+        raise FlowError((info or {}).get('Unavailable') or
+                        _t('Google Drive отказал в чтении файла. Проверьте доступ и квоту скачивания.'))
+    return info
+
+
+def shared_ranges(info, access):
+    remote, settings, headers = access
+    source = DriveRanges(remote, require_shared_file(info), settings)
+    # Dedicated non-redirecting client. Covers both checksum and byte-range
+    # requests without exposing resource keys in URLs, jobs or cache files.
+    source.drive.client.headers.update(headers)
+    source.drive.client.params = {'supportsAllDrives': 'true'}
+    return source
+
+
 def drive_ranges(path, info):
+    from . import drive_links
+    if drive_links.is_shared(path):
+        return shared_ranges(info, drive_links.media_access(path, info))
     if not info.get('ID'):
         return None
     settings = remote_config(path)

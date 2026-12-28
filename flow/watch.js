@@ -1,10 +1,11 @@
 
-const token = new URLSearchParams(location.search).get('token');
+const params = new URLSearchParams(location.search);
+const token = params.get('token'), share = params.get('share');
 let folder = '', playing = '', mediaURL = '', positions = {}, entries = [], playlist = [], loadVersion = 0, playerName = null, saved = 0, positionReady = false, hls = null, browserSession = '', playVersion = 0, hlsScriptPromise = null, serverReadySeconds = 0, loadTimer = null;
 let originalPlayback = false, originalStart = 0, originalDuration = 0, originalFetch = null, originalObjectURL = null;
 let browserSuspended = false, resumeWhenReady = false;
 const $ = id => document.getElementById(id);
-function endpoint(path, args = {}) { return path + '?' + new URLSearchParams({...args, token}); }
+function endpoint(path, args = {}) { return path + '?' + new URLSearchParams({...args, token, ...(share ? {share} : {})}); }
 function size(n) { for (const u of ['Б','КБ','МБ','ГБ','ТБ']) { if (n < 1000) return n.toFixed(1) + ' ' + u; n /= 1000; } }
 function time(n) { return Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'); }
 function full(name) { return [folder,name].filter(Boolean).join('/'); }
@@ -13,11 +14,15 @@ function render() {
   const shown = entries.filter(f => f.Name.toLocaleLowerCase('ru').includes(term));
   $('items').replaceChildren();
   for (const f of shown) {
-    const b = document.createElement('button'), path = full(f.Name);
+    const b = document.createElement('button'), path = full(f.Path || f.Name);
     b.classList.toggle('active', path === playing);
     b.textContent = (f.IsDir ? '▱  ' : '▷  ') + f.Name;
     const small = document.createElement('small');
     small.textContent = f.IsDir ? 'Папка · открыть' : size(f.Size) + (positions[path] > 5 ? ' · продолжить с ' + time(positions[path]) : ' · смотреть');
+    if (f.Unavailable || (!f.IsDir && f.CanDownload === false)) {
+      b.disabled = true;
+      small.textContent = f.Unavailable || '🔒';
+    }
     b.append(small);
     b.onclick = () => f.IsDir ? load(path) : play(path,f.Name);
     $('items').append(b);
@@ -38,7 +43,7 @@ async function load(path = '', refresh = false) {
     $('open-player').textContent = playerName ? 'Открыть в ' + playerName : 'Открыть в IINA / VLC';
     $('search').value = ''; $('up').disabled = !folder;
     $('crumb').replaceChildren();
-    const labels = [(d.root.split(':').slice(1).join(':') || 'Мой диск'),...path.split('/').filter(Boolean)];
+    const labels = [d.title || (d.root.split(':').slice(1).join(':') || 'Мой диск'),...(d.breadcrumb || path).split('/').filter(Boolean)];
     labels.forEach((label,i) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => load(path.split('/').slice(0,i).join('/')); if(i === labels.length-1) b.setAttribute('aria-current','page'); $('crumb').append(b); });
     entries = d.entries.filter(f => f.IsDir || /\.(mp4|mkv|webm|mov|m4v|avi|ts|mpeg|mpg|m4a|mp3|opus|flac|ogg)$/i.test(f.Name)).sort((a,b) => Number(b.IsDir)-Number(a.IsDir) || a.Name.localeCompare(b.Name,'ru',{numeric:true}));
     render();
@@ -156,7 +161,7 @@ async function play(path, name, requestedPosition = null, autoplay = false) {
   positionReady = false;
   const video = $('video'); video.pause(); video.hidden = true;
   video.removeAttribute('src'); video.load();
-  if (!playlist.some(f => f.path === path)) playlist = entries.filter(f => !f.IsDir).map(f => ({path:full(f.Name),name:f.Name}));
+  if (!playlist.some(f => f.path === path)) playlist = entries.filter(f => !f.IsDir && !f.Unavailable && f.CanDownload !== false).map(f => ({path:full(f.Path || f.Name),name:f.Name}));
   playing = path; saved = 0; mediaURL = location.origin + endpoint('/media', {path});
   $('player').hidden = false; $('play-browser').hidden=false; $('play-browser').disabled=true; $('play-browser').textContent='Подготовка…'; video.controls=false; $('title').textContent = name; $('codec').hidden = true; $('retry-play').hidden = true;
   $('play-status').textContent = 'Подготавливаем видео и запас для просмотра…';
@@ -320,15 +325,16 @@ async function initialize() {
   const query=new URLSearchParams(location.search), path=query.get('path');
   if(location.pathname==='/player' && path) {
     try {
-      const response=await fetch(endpoint('/api/positions'));
+      const response=await fetch(endpoint('/api/positions', {path}));
       const data=await response.json();
       if(!response.ok) throw Error(data.error || 'Не удалось получить позицию');
       positions=data.positions;
       if(query.get('from_start')==='1') positions[path]=0;
-      document.title=path.split('/').pop()+' · Flow';
+      const name=data.name || path.split('/').pop();
+      document.title=name+' · Flow';
       const start=query.has('start') ? Number(query.get('start')) : null;
       const seek=Number.isFinite(start) && start>=0 && start<=7*86400;
-      await play(path,path.split('/').pop(),seek?start:null,seek);
+      await play(path,name,seek?start:null,seek);
     } catch(error) { $('player').hidden=false; $('codec').hidden=false; $('codec').textContent=error.message; }
   } else load();
 }

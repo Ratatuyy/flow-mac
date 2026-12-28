@@ -15,10 +15,12 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Static, ProgressBar
 
 from .config import config, pretty_bytes
-from .safety import FlowError, join
+from .safety import FlowError, NetworkInterruption, join
 from .storage import entry_order
 from .watch_catalog import file_label
-from .watch_library import FolderCache, download_root, local_entries, local_info, local_item, media_kind
+from . import drive_links
+from .watch_library import (FolderCache, download_root, last_location, local_entries, local_info,
+                            local_item, media_kind, restricted, save_location, share_params)
 from .playback_stats import number
 from .playback_view import PlaybackGraph, presentation
 from .viewing_trace import ViewingTrace
@@ -51,6 +53,66 @@ class Viewing:
         return True
 
 
+class WatchLink(ModalScreen):
+    BINDINGS = [('escape', 'dismiss', _t('Отмена'))]
+
+    def compose(self):
+        with VerticalScroll(id='dialog'):
+            yield Static(_t('Ссылка Google Диска'), classes='section')
+            yield Input(placeholder='https://drive.google.com/…', id='watch-link', max_length=8192)
+            yield Static(_t('Вставьте ссылку на файл или папку. Flow проверит доступ через подключённый аккаунт.'), id='watch-link-tip', classes='muted')
+            yield Static('', id='watch-link-error')
+            with Horizontal(classes='buttons'):
+                yield Button(_t('Открыть'), id='watch-link-open', variant='primary')
+                yield Button(_t('Отмена'), id='watch-link-cancel')
+
+    def on_mount(self):
+        self.query_one('#watch-link-error').display = False
+        self.query_one(Input).focus()
+
+    @on(Input.Submitted)
+    @on(Button.Pressed)
+    def submitted(self, event):
+        event.stop()
+        if event.control.id == 'watch-link-cancel':
+            self.dismiss()
+        else:
+            self.submit(self.query_one(Input).value)
+
+    def submit(self, url):
+        button = self.query_one('#watch-link-open', Button)
+        if button.disabled:
+            return
+        button.disabled = True
+        button.label = _t('Открываем…')
+        self.query_one('#watch-link-error').display = False
+        self.resolve_link(url)
+
+    @work(thread=True, exclusive=True)
+    def resolve_link(self, url):
+        try:
+            root = drive_links.open_link(url, config()['watch_root'].partition(':')[0] + ':')
+        except Exception as error:
+            message = str(error) if isinstance(error, FlowError) else _t('Не удалось получить данные Google Диска. Повторите позже.')
+            self.app.call_from_thread(self.finish, None, message)
+        else:
+            self.app.call_from_thread(self.finish, root, '')
+
+    def finish(self, root, message):
+        if not self.is_mounted or self.app.screen is not self:
+            return
+        if root:
+            self.dismiss(root)
+            return
+        error = self.query_one('#watch-link-error', Static)
+        error.update(Text(message))
+        error.display = True
+        button = self.query_one('#watch-link-open', Button)
+        button.disabled = False
+        button.label = _t('Открыть')
+        self.query_one(Input).focus()
+
+
 class WatchActions(ModalScreen):
     BINDINGS = [('escape', 'dismiss', _t('Закрыть'))]
 
@@ -78,8 +140,12 @@ class WatchActions(ModalScreen):
                         yield Button(_t('В IINA'), id='play-iina')
                         if not self.browser.local:
                             yield Button(_t('В браузере'), id='play-web')
+                if restricted(self.entry):
+                    yield Static(Text(self.entry.get('Unavailable') or _t('Владелец запретил скачивание. Откройте файл на Google Диске.')), id='watch-restriction')
                 with Horizontal(classes='buttons', id='watch-file-actions'):
-                    if self.browser.local:
+                    if restricted(self.entry):
+                        yield Button(_t('Открыть на Google Диске'), id='watch-drive-open')
+                    elif self.browser.local:
                         yield Button('Finder', id='show-in-finder')
                     else:
                         if self.playable:
@@ -147,7 +213,7 @@ class WatchActions(ModalScreen):
                 player = sync.playback_snapshot(self.browser.root, self.entry['rel']) if sync else {}
                 data = dict(player=player, transfer=dict(source='local', size=self.entry['Size']))
             else:
-                data = self.browser.request('/api/playback-status', path=self.entry['rel'], **params)
+                data = self.browser.request('/api/playback-status', path=self.entry['rel'], **share_params(self.browser.root), **params)
         except Exception:
             data = None
         if self.is_mounted:
@@ -202,6 +268,13 @@ class WatchActions(ModalScreen):
     def pressed(self, event):
         event.stop()
         action = event.button.id
+        if action == 'watch-drive-open':
+            url = drive_links.web_url(join(self.browser.root, self.entry['rel']))
+            if url:
+                webbrowser.open(url, new=1)
+            else:
+                self.app.notify(_t('Общая папка недоступна. Откройте ссылку заново.'), severity='error')
+            return
         if action == 'play-iina' or (action == 'play-web' and getattr(self.app, 'companion', False)):
             self.launch(action == 'play-web')
             return
@@ -264,6 +337,7 @@ class WatchPreparation(ModalScreen):
     def __init__(self, browser, entry):
         super().__init__()
         self.browser, self.entry = browser, entry
+        self.scope = share_params(browser.root)
         self.started = False
 
     def compose(self):
@@ -285,9 +359,9 @@ class WatchPreparation(ModalScreen):
     @work(thread=True, group='prepare-command', exclusive=True)
     def begin(self, cancel=False):
         try:
-            self.browser.request('/api/prepare', body={'path': self.entry['rel'], 'cancel': cancel})
+            self.browser.request('/api/prepare', body={'path': self.entry['rel'], 'cancel': cancel}, **self.scope)
             self.started = True
-            data = self.browser.request('/api/prepare-status', path=self.entry['rel'])
+            data = self.browser.request('/api/prepare-status', path=self.entry['rel'], **self.scope)
             self.app.call_from_thread(self.show_status, data)
         except Exception as error:
             self.app.call_from_thread(self.show_error, str(error))
@@ -302,7 +376,7 @@ class WatchPreparation(ModalScreen):
         if not self.started or not self.is_mounted:
             return
         try:
-            data = self.browser.request('/api/prepare-status', path=self.entry['rel'])
+            data = self.browser.request('/api/prepare-status', path=self.entry['rel'], **self.scope)
             self.app.call_from_thread(self.show_status, data)
         except Exception as error:
             self.app.call_from_thread(self.show_error, str(error))
@@ -349,6 +423,7 @@ class WatchBrowser(Vertical):
         self.folder = ''
         self.root = None
         self.source_mode = 'drive'
+        self.shared_title = self.shared_folder = ''
         self.local_player = None
         self.viewing = None
         self.pending_probe = None
@@ -416,11 +491,11 @@ class WatchBrowser(Vertical):
         # loopback service. Never reopen the file or poll Drive for the pill.
         rel = session.entry['rel']
         try:
-            if session.root != config()['watch_root']:
+            if session.root != config()['watch_root'] and not drive_links.is_shared(session.root):
                 data = dict(player=dict(state='inactive'))
             else:
                 params = {'player': 'browser'} if session.web else {}
-                data = self.request('/api/playback-status', path=rel, **params)
+                data = self.request('/api/playback-status', path=rel, **share_params(session.root), **params)
         except Exception:
             data = None
         if self.is_mounted:
@@ -483,36 +558,62 @@ class WatchBrowser(Vertical):
 
     @property
     def local(self):
-        return self.source_mode != 'drive'
+        return self.source_mode in ('downloads', 'custom')
 
     def activate(self):
         if self.loading_folder:
             return
-        if not self.loaded or (not self.local and self.root != config()['watch_root']):
+        if not self.loaded:
+            mode, root, path = last_location()
+            self.load_folder(path, source=mode, start_root=root, restore=True)
+        elif self.source_mode == 'drive' and self.root != config()['watch_root']:
             self.load_folder('', source='drive')
         else:
             self.refresh_positions()
 
+    def select_source(self, mode):
+        if self.opening:
+            return
+        if mode == 'shared':
+            self.app.push_screen(WatchLink(), lambda root: self.load_folder(
+                source='shared', start_root=root) if root else None)
+        else:
+            self.load_folder(source=mode)
+
     def request(self, route, *, body=None, **params):
         from .watch import address, token
         base = address().split('/?', 1)[0]
-        response = httpx.request('POST' if body is not None else 'GET', base + route,
-                                 params={'token': token(), **params}, json=body,
-                                 timeout=2 if route == '/api/playback-status' else 65, trust_env=False)
-        data = response.json()
+        try:
+            response = httpx.request('POST' if body is not None else 'GET', base + route,
+                                     params={'token': token(), **params}, json=body,
+                                     timeout=2 if route == '/api/playback-status' else 65, trust_env=False)
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise NetworkInterruption(_t('Не удалось открыть Google Drive')) from None
         if not response.is_success:
-            raise FlowError(data.get('error', _t('Не удалось открыть Google Drive')))
+            kind = NetworkInterruption if data.get('retry') and not data.get('missing') else FlowError
+            raise kind(data.get('error', _t('Не удалось открыть Google Drive')))
         return data
 
-    def load_folder(self, path='', refresh=False, *, source=None):
+    def load_folder(self, path='', refresh=False, *, source=None, start_root=None, restore=False, restart=False):
         # Capture the generation on the UI thread; slow workers may start out of order.
         self.generation += 1
         mode = source or self.source_mode
-        root = config()['watch_root'] if mode == 'drive' else self.root
+        root = config()['watch_root'] if mode == 'drive' else start_root or self.root
         self.loading_folder = True
         self.query_one('#watch-status', Static).update(_t('Открываем папку…'))
         cached = self.cache.get(root, path) if mode == 'drive' and not refresh else None
-        return self.fetch_folder(self.generation, mode, root, path, refresh, cached, source is not None)
+        return self.fetch_folder(self.generation, mode, root, path, refresh, cached,
+                                 source is not None and not restore, restore, restart)
+
+    def confirm_restart(self, generation, root, path, restore):
+        if generation != self.generation:
+            return
+        from .ui import Confirm
+        self.folder_failed(generation)
+        message = _t('Чтобы открыть ссылку, нужно перезапустить службу просмотра. Текущий поток и подготовка видео прервутся. Очередь загрузок продолжит работу. Перезапустить?')
+        self.app.push_screen(Confirm(message), lambda yes: self.load_folder(
+            path, source='shared', start_root=root, restore=restore, restart=True) if yes else None)
 
     def folder_failed(self, generation, error=None):
         if generation != self.generation:
@@ -523,10 +624,10 @@ class WatchBrowser(Vertical):
             self.query_one('#watch-status', Static).update(Text(_t('Не удалось открыть папку: ') + str(error)))
 
     @work(thread=True, group='watch-folders', exclusive=True)
-    def fetch_folder(self, generation, mode, root, path, refresh, cached, selecting):
+    def fetch_folder(self, generation, mode, root, path, refresh, cached, selecting, restore=False, restart=False):
         from .watch import start, watch_positions
         try:
-            if mode != 'drive':
+            if mode in ('custom', 'downloads'):
                 if selecting:
                     from .dialogs import choose_folder
                     chosen = download_root() if mode == 'downloads' else choose_folder(download_root(), source=True)
@@ -539,14 +640,31 @@ class WatchBrowser(Vertical):
             elif cached is not None:
                 data = dict(root=root, path=path, entries=cached, positions=watch_positions(root))
             else:
+                if restart:
+                    from .services import stop_service
+                    if not stop_service('watch'):
+                        raise FlowError(_t('Служба Flow ещё останавливается. Повторите позже.'))
                 start(open_browser=False)
-                data = self.request('/api/list', path=path, refresh='1' if refresh else '0')
+                if mode == 'shared':
+                    if not share_params(root):
+                        raise FlowError(_t('Общая папка недоступна. Откройте ссылку заново.'))
+                    if not self.request('/health').get('shared'):
+                        if restart:
+                            raise FlowError(_t('Служба Flow ещё останавливается. Повторите позже.'))
+                        self.app.call_from_thread(self.confirm_restart, generation, root, path, restore)
+                        return
+                data = self.request('/api/list', path=path, refresh='1' if refresh else '0', **share_params(root))
+                if mode == 'shared':
+                    if not data.get('shared') or data.get('root') != root or data.get('path') != path:
+                        raise FlowError(_t('Общая папка недоступна. Откройте ссылку заново.'))
+                    data['show_file'] = selecting and not path and drive_links.is_file(root)
             if generation != self.generation or not self.is_mounted:
                 return
             self.app.call_from_thread(self.show_folder, data, generation, mode, cached is None)
-            if mode != 'drive':
+            if mode in ('custom', 'downloads'):
                 return
-            self.app.call_from_thread(self.load_totals, path, generation, refresh)
+            if mode == 'drive':
+                self.app.call_from_thread(self.load_totals, path, generation, refresh)
             pending = {join(path, e['Path']) if path else e['Path']: None
                        for e in reversed(data['entries'])
                        if media_kind(e) in ('video', 'audio') and not e.get('Info')}
@@ -561,14 +679,23 @@ class WatchBrowser(Vertical):
                 else:
                     rel, _ = pending.popitem()
                 try:
-                    info = self.request('/api/info', path=rel).get('info', {})
+                    info = self.request('/api/info', path=rel, **share_params(root)).get('info', {})
                     if info:
                         self.app.call_from_thread(self.update_info, rel, info, generation)
                 except (FlowError, httpx.HTTPError, ValueError):
                     pass  # A slow metadata request must not prevent playing a file.
         except Exception as error:
             if self.is_mounted:
-                self.app.call_from_thread(self.folder_failed, generation, error)
+                if (restore and path and isinstance(error, (FileNotFoundError, NotADirectoryError, FlowError))
+                        and not isinstance(error, NetworkInterruption)):
+                    self.app.call_from_thread(self.restore_root, generation, mode, root)
+                else:
+                    self.app.call_from_thread(self.folder_failed, generation, error)
+
+    def restore_root(self, generation, mode, root):
+        if generation == self.generation and self.loading_folder:
+            self.app.notify(_t('Прошлая папка недоступна. Открываем корневую папку.'), severity='warning')
+            self.load_folder(source=mode, start_root=root, restore=True)
 
     @work(thread=True)
     def reveal_local(self, rel):
@@ -588,8 +715,9 @@ class WatchBrowser(Vertical):
         self.loading_folder = False
         self.root, self.folder = data['root'], data['path']
         self.source_mode = mode
+        self.shared_title, self.shared_folder = data.get('title', ''), data.get('breadcrumb', '')
         self.pending_probe = None
-        if mode == 'drive' and 'player' in data:
+        if not self.local and 'player' in data:
             self.legacy_server = not data.get('timeline')
             if data['player'] != 'IINA':
                 self.default_player = 'web'
@@ -599,8 +727,8 @@ class WatchBrowser(Vertical):
                          for f in data['entries']] if remember else data['entries'])
         self.entries.sort(key=entry_order)
         self.by_path = {entry['rel']: entry for entry in self.entries}
-        if self.local:
-            self.totals = dict(state='ready', bytes=sum(e['Size'] for e in self.entries if not e['IsDir']))
+        if mode != 'drive':
+            self.totals = dict(state='ready', bytes=sum(max(0, e['Size']) for e in self.entries if not e['IsDir']))
         elif remember:
             self.cache.put(self.root, self.folder, self.entries)
         self.loaded = True
@@ -610,12 +738,25 @@ class WatchBrowser(Vertical):
         self.update_path()
         self.query_one('#watch-up', Button).disabled = not bool(self.folder)
         self.render_files(new_folder=True)
+        save_location(mode, self.root, self.folder)
+        if data.get('show_file') and len(self.entries) == 1:
+            self.call_after_refresh(self.show_linked_file, generation)
+
+    def show_linked_file(self, generation):
+        from textual.widgets import TabbedContent
+        if (self.generation == generation and len(self.app.screen_stack) == 1
+                and self.app.query_one(TabbedContent).active == 'library'):
+            self.choose()
 
     def update_path(self):
         from .ui import destination_label
         root = self.root or config()['watch_root']
         label = ('Mac › ' + (Path(root).name or '/')) if self.local else destination_label(root).replace('/', ' › ')
-        self.app.query_one('#library-summary', Static).update(Text(label + (' › ' + self.folder.replace('/', ' › ') if self.folder else '')))
+        folder = self.folder
+        if self.source_mode == 'shared':
+            label, folder = self.shared_title, self.shared_folder
+        self.app.query_one('#library-summary', Static).update(Text(label + (' › ' + folder.replace('/', ' › ') if folder else '')))
+        self.app.query_one('#watch-tools').display = self.source_mode == 'drive'
 
     def folder_summary(self, entries=None):
         entries = self.entries if entries is None else entries
@@ -623,7 +764,7 @@ class WatchBrowser(Vertical):
         folders = len(entries) - len(files)
         summary = _t('Объектов: {} · папок: {} · файлов: {}').format(len(entries), folders, len(files))
         totals = self.totals
-        if totals and self.local:
+        if totals and self.source_mode != 'drive':
             return summary + ' · ' + pretty_bytes(totals['bytes'])
         if totals and totals.get('state') == 'ready':
             summary += _t(' · вся папка: {}{}').format('≥ ' if totals.get('unknown') else '', pretty_bytes(totals['bytes']))
@@ -776,7 +917,10 @@ class WatchBrowser(Vertical):
         elif action == 'watch-up':
             self.load_folder(self.folder.rsplit('/', 1)[0] if '/' in self.folder else '')
         elif action == 'watch-refresh':
-            self.load_folder(self.folder, True)
+            if self.loaded:
+                self.load_folder(self.folder, True)
+            else:
+                self.activate()
         elif action == 'watch-open':
             self.choose()
         elif action in ('watch-iina', 'watch-web'):
@@ -786,6 +930,8 @@ class WatchBrowser(Vertical):
 
     @work(thread=True, group='watch-download-folder', exclusive=True)
     def download_video(self, entry):
+        if self.local or restricted(entry):
+            return
         from .dialogs import choose_folder
         from .db import Database
         from .safety import volume_identity
@@ -803,6 +949,8 @@ class WatchBrowser(Vertical):
 
     @work(thread=True)
     def open_video(self, rel, web=False, from_start=False, monitor=True, start_at=None, restart=False):
+        if rel in self.by_path and restricted(self.by_path[rel]):
+            return
         if not self.app.call_from_thread(self.begin_open, web):
             return
         try:
@@ -831,14 +979,14 @@ class WatchBrowser(Vertical):
                 self.legacy_server = False
             selection = {'start': start_at} if start_at is not None else {}
             if web:
-                query = {'token': token(), 'path': rel, 'from_start': '1' if from_start else '0'}
+                query = {'token': token(), 'path': rel, 'from_start': '1' if from_start else '0', **share_params(self.root)}
                 if getattr(self.app, 'companion', False):
                     query['monitor'] = '1'
                 query.update(selection)
                 url = address().split('/?', 1)[0] + '/player?' + urlencode(query)
                 webbrowser.open(url, new=1)
             else:
-                self.request('/api/open-player', body={'path': rel, 'from_start': from_start, **selection})
+                self.request('/api/open-player', body={'path': rel, 'from_start': from_start, **selection}, **share_params(self.root))
             if not getattr(self.app, 'companion', False):
                 self.app.call_from_thread(self.app.notify,
                                           _t('Открыто в браузере') if web else _t('Открыто в IINA · позиция сохраняется'))

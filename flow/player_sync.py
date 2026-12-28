@@ -233,6 +233,9 @@ class PlayerSync:
         # read-ahead, disk pressure and initial buffering policy on a Mac file.
         options = {'resume-playback': 'no', 'force-media-title': PurePosixPath(rel).name}
         if not self.local:
+            from . import drive_links
+            if drive_links.is_shared(root):
+                options['force-media-title'] = drive_links.folder_title(root, rel).rsplit('/', 1)[-1] or drive_links.title(root)
             options.update(PLAYBACK_OPTIONS)
         with self.lock:
             if not self.sock:

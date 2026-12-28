@@ -596,6 +596,8 @@ class Workspace(FlowApp):
         elif isinstance(widget, (TextArea, Input)):
             data = dict(kind="input", text=words(getattr(widget, "placeholder", "")),
                         value=widget.text if isinstance(widget, TextArea) else widget.value)
+            if name == "watch-link":
+                data["value"] = ""
             if name == "sources" and self.dropped_local:
                 data["options"] = [p for p in widget.text.splitlines() if p in self.dropped_local]
         elif isinstance(widget, (DataTable, ListView)):
@@ -685,6 +687,8 @@ class Workspace(FlowApp):
             folder = Path(root if browser.local else root.partition(":")[2]).name
             data["facts"] = dict(mode=browser.source_mode, downloads=Path(download_root()).name,
                                  root=folder or ("/" if browser.local else ""), folder=browser.folder)
+            if browser.source_mode == "shared":
+                data["facts"].update(root=browser.shared_title, folder=browser.shared_folder)
         if name == "watch-files":
             browser = widget.parent
             if len(browser.shown) == len(opts):
@@ -936,9 +940,14 @@ class Workspace(FlowApp):
         if op == "watch-source" and widget.id == "watch-refresh":
             browser = self.query_one("#watch-browser")
             if (current["page"] != "library" or current["modal"] or browser.opening
-                    or value not in ("drive", "downloads", "custom") or current["choices"] != request.get("choices")):
+                    or value not in ("drive", "downloads", "custom", "shared") or current["choices"] != request.get("choices")):
                 return False
-            browser.load_folder(source=value)
+            browser.select_source(value)
+        elif op == "watch-link-open" and widget.id == "watch-link-open":
+            if (current["modal"] != "WatchLink" or current["page"] != "library"
+                    or not isinstance(value, str) or len(value) > 8192 or not value.strip()):
+                return False
+            self.screen.submit(value.strip())
         elif op == "cookies-picker" and widget.id == "setting-cookie_file":
             self.picker = dict(id=str(next(self.serial)), kind="cookies", path="")
         elif op == "inspect-one" and widget.id == "sources":
@@ -966,6 +975,8 @@ class Workspace(FlowApp):
                 return False
             return inspect_history(self.screen, widget, value)
         elif op == "edit" and isinstance(value, str):
+            if widget.id == "watch-link":
+                return False
             if isinstance(widget, TextArea):
                 if widget.id == "sources" and not bounded_draft(value):
                     self.draft_warning()

@@ -20,7 +20,7 @@ from .db import Database
 from .safety import FlowError, Lock, join, safe_relative
 from .storage import listing, stat_file
 from .cloud_errors import cloud_problem
-from . import __version__, i18n
+from . import __version__, drive_links, i18n
 from .i18n import translate as _t
 from .web_language import asset
 
@@ -64,7 +64,17 @@ METADATA = MetadataCache()
 STREAM_ERRORS = MetadataCache()
 
 
+def media_info(path):
+    if drive_links.is_shared(path):
+        # A listing or a prepared copy is not proof of current access.
+        from .drive_stream import require_shared_file
+        return require_shared_file(stat_file(path))
+    return METADATA.get(("stat", path), lambda: stat_file(path))
+
+
 def folder_entries(path, *, refresh=False):
+    if drive_links.is_shared(path):
+        return drive_links.list_folder(path)
     if refresh:
         with METADATA.lock:
             METADATA.values.pop(("list", path), None)
@@ -94,7 +104,7 @@ def watch_positions(root, path=None, position=None):
             libraries = json.loads(row[0])
         else:
             old = c.execute("SELECT value FROM settings WHERE key='watch_positions'").fetchone()
-            legacy_root = config()['watch_root'] if root.startswith('/') else root
+            legacy_root = config()['watch_root'] if root.startswith('/') or drive_links.is_shared(root) else root
             libraries = {legacy_root: json.loads(old[0]) if old else {}}
         values = libraries.setdefault(root, {})
         if path is not None:
@@ -171,16 +181,44 @@ class Handler(BaseHTTPRequestHandler):
 
     def authorized(self):
         parsed = urlsplit(self.path)
-        query = parse_qs(parsed.query)
+        query = parse_qs(parsed.query, keep_blank_values=True)
         host = self.headers.get("Host", "")
         if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
             self.reply(403, {"error": _t("Неверный адрес сервера")})
             return None
         provided = query.get("token", [""])[0]
-        if not hmac.compare_digest(provided, token()):
+        if not provided.isascii() or not hmac.compare_digest(provided, token()):
             self.reply(403, {"error": _t("Откройте просмотр командой flow watch")})
             return None
+        self.share_args = {}
+        if "share" in query:
+            shares = query["share"]
+            if len(shares) != 1 or not re.fullmatch(r"[0-9a-f]{32}", shares[0]):
+                self.reply(400, {"error": _t("Недопустимый путь")})
+                return None
+            self.root = f"flowshare-{shares[0]}:"
+            try:
+                self.share_title = drive_links.title(self.root)
+            except FlowError as error:
+                self.reply(404, {"error": str(error)})
+                return None
+            self.share_args = {"share": shares[0]}
+        else:
+            self.root = config()["watch_root"]
+            if drive_links.is_shared(self.root):
+                self.reply(400, {"error": _t("Недопустимый путь")})
+                return None
         return parsed, query
+
+    def media_url(self, rel, **options):
+        query = urlencode({"path": rel, "token": token(), **self.share_args, **options})
+        return f"http://127.0.0.1:{self.server.server_port}/media?{query}"
+
+    def browser_session(self, identifier):
+        session = self.server.browser.get(identifier)
+        if session.root != self.root:
+            raise FlowError(_t("Сеанс просмотра завершён. Откройте видео заново."))
+        return session
 
     def do_HEAD(self):
         self.do_GET()
@@ -199,21 +237,23 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, asset(name, i18n.LANGUAGE),
                            'text/html; charset=utf-8' if name.endswith('.html') else 'text/javascript; charset=utf-8')
             elif parsed.path == '/api/positions':
-                self.reply(200, {'positions': watch_positions(config()['watch_root']),
-                                 'show_progress': config()['watch_show_progress']})
+                data = {'positions': watch_positions(self.root), 'show_progress': config()['watch_show_progress']}
+                if self.share_args and (rel := safe_relative(q.get("path", [""])[0])):
+                    data['name'] = drive_links.folder_title(self.root, rel).rsplit('/', 1)[-1] or self.share_title
+                self.reply(200, data)
             elif parsed.path == '/api/info':
                 rel = safe_relative(q.get('path', [''])[0])
                 if not rel:
                     raise FlowError(_t('Выберите файл'))
-                root = config()['watch_root']
+                root = self.root
                 location = join(root, rel)
-                actual = METADATA.get(('stat', location), lambda: stat_file(location))
+                actual = media_info(location)
                 if not actual or actual.get('IsDir'):
                     raise FlowError(_t('Видео не найдено'))
                 from .watch_catalog import cached, remember
                 info = cached(location, actual['Size'])
                 if not info:
-                    url = f'http://127.0.0.1:{self.server.server_port}/media?' + urlencode({'path': rel, 'token': token()})
+                    url = self.media_url(rel)
                     # A single background metadata probe cannot multiply cloud traffic.
                     if not self.server.info_slot.acquire(blocking=False):
                         self.reply(202, {'info': {}})
@@ -225,12 +265,12 @@ class Handler(BaseHTTPRequestHandler):
                         self.server.info_slot.release()
                 self.reply(200, {'info': info})
             elif parsed.path == "/health":
-                self.reply(200, {"app": "flow-watch", "version": __version__})
+                self.reply(200, {"app": "flow-watch", "version": __version__, "shared": True})
             elif parsed.path == '/api/playback-status':
                 rel = safe_relative(q.get('path', [''])[0])
                 if not rel:
                     raise FlowError(_t('Выберите видео'))
-                root = config()['watch_root']
+                root = self.root
                 # Cached local values only: no stat/probe/Drive request on this path.
                 path = join(root, rel)
                 player = (self.server.playback.browser_snapshot(path) if q.get("player") == ["browser"]
@@ -240,24 +280,29 @@ class Handler(BaseHTTPRequestHandler):
                 rel = safe_relative(q.get('path', [''])[0])
                 if not rel:
                     raise FlowError(_t('Выберите видео'))
-                path = join(config()['watch_root'], rel)
-                info = METADATA.get(('stat', path), lambda: stat_file(path))
+                path = join(self.root, rel)
+                info = media_info(path)
                 if not info or info.get('IsDir'):
                     raise FlowError(_t('Видео не найдено'))
                 self.reply(200, self.server.prepared.status(path, info))
             elif parsed.path == "/api/folder-size":
                 rel = safe_relative(q.get("path", [""])[0])
-                root = config()["watch_root"]
+                root = self.root
+                if self.share_args:
+                    self.reply(400, {"error": _t("Выберите файл")})
+                    return
                 result = self.server.folder_totals.get(join(root, rel) if rel else root,
                                                        refresh=q.get("refresh") == ["1"])
                 self.reply(200, {"root": root, "path": rel, **result})
             elif parsed.path == "/api/list":
                 rel = safe_relative(q.get("path", [""])[0])
-                root = config()["watch_root"]
+                root = self.root
                 self.reply(
                     200,
                     {
                         "root": root,
+                        **({"shared": True, "title": self.share_title,
+                            "breadcrumb": drive_links.folder_title(root, rel)} if self.share_args else {}),
                         "path": rel,
                         "entries": self.entries(root, rel, refresh=q.get("refresh") == ["1"]),
                         "show_progress": config()["watch_show_progress"],
@@ -275,20 +320,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.original(safe_relative(q.get('path', [''])[0]), float(q.get('start', ['0'])[0]))
             elif parsed.path == "/api/media-error":
                 rel = safe_relative(q.get("path", [""])[0])
-                key = join(config()["watch_root"], rel)
+                key = join(self.root, rel)
                 self.reply(200, {"problem": STREAM_ERRORS.get(key, lambda: None)})
             elif parsed.path == "/hls.min.js":
                 self.reply(200, Path(__file__).with_name("hls.min.js").read_bytes(), "text/javascript; charset=utf-8")
             elif parsed.path == "/browser-playlist":
-                session = self.server.browser.get(q.get("session", [""])[0])
+                session = self.browser_session(q.get("session", [""])[0])
                 self.reply(
                     200, session.playlist(token(), float(q.get("start", ["0"])[0])), "application/vnd.apple.mpegurl"
                 )
             elif parsed.path == "/browser-segment":
-                session = self.server.browser.get(q.get("session", [""])[0])
+                session = self.browser_session(q.get("session", [""])[0])
+                if self.share_args:
+                    media_info(join(self.root, session.rel))
                 self.reply(200, session.segment(int(q.get("number", ["-1"])[0])), "video/mp2t")
             elif parsed.path == "/api/browser-status":
-                session = self.server.browser.get(q.get("session", [""])[0])
+                session = self.browser_session(q.get("session", [""])[0])
                 self.reply(200, {"ready_seconds": session.ready_seconds(float(q.get("position", ["0"])[0]))})
             else:
                 self.reply(404, {"error": _t("Страница не найдена")})
@@ -296,10 +343,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         except Exception as e:
             problem = cloud_problem(e)
+            if parsed.path == '/api/list' and isinstance(e, drive_links.MissingLink):
+                problem['missing'] = True
+            if self.share_args:
+                detail = problem.pop("details", None)
+                if detail and isinstance(e, FlowError):
+                    problem["error"] = detail
             if parsed.path == "/media":
                 try:
                     rel = safe_relative(q.get("path", [""])[0])
-                    STREAM_ERRORS.put(join(config()["watch_root"], rel), problem)
+                    STREAM_ERRORS.put(join(self.root, rel), problem)
                 except FlowError:
                     pass
             if self.streaming_started:
@@ -332,19 +385,19 @@ class Handler(BaseHTTPRequestHandler):
                 rel = safe_relative(str(data["path"]))
                 if not rel:
                     raise FlowError(_t("Выберите видео"))
-                self.server.playback.browser_report(join(config()["watch_root"], rel), data)
+                self.server.playback.browser_report(join(self.root, rel), data)
                 self.reply(200, {"ok": True})
             elif parsed.path == "/api/position":
                 key = safe_relative(str(data["path"]))
                 position = float(data["position"])
-                watch_positions(config()["watch_root"], key, position)
+                watch_positions(self.root, key, position)
                 self.reply(200, {"saved": True})
             elif parsed.path == '/api/prepare':
                 rel = safe_relative(str(data['path']))
                 if not rel:
                     raise FlowError(_t('Выберите видео'))
-                path = join(config()['watch_root'], rel)
-                info = METADATA.get(('stat', path), lambda: stat_file(path))
+                path = join(self.root, rel)
+                info = media_info(path)
                 if not info or info.get('IsDir') or info.get('Size', 0) <= 0:
                     raise FlowError(_t('Видео не найдено'))
                 if data.get('cancel'):
@@ -361,16 +414,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not player:
                     self.reply(409, {"error": _t("Установите IINA или VLC либо скопируйте адрес потока.")})
                     return
-                url = f"http://127.0.0.1:{self.server.server_port}/media?" + urlencode(
-                    {"path": rel, "token": token(), "prebuffer": "1"}
-                )
-                if hasattr(self.server, 'prepared'):
-                    path = join(config()['watch_root'], rel)
-                    info = METADATA.get(('stat', path), lambda: stat_file(path))
-                    if info and self.server.prepared.ready(path, info):
+                url = self.media_url(rel, prebuffer="1")
+                prepared = getattr(self.server, "prepared", None)
+                if self.share_args or prepared:
+                    path = join(self.root, rel)
+                    info = media_info(path)
+                    if info and prepared and prepared.ready(path, info):
                         from .watch_cache import identity
                         url += '&prepared=' + identity(path, info)
-                root = config()['watch_root']
+                root = self.root
                 if 'start' in data:
                     position = data['start']
                     if type(position) not in (int, float) or not 0 <= position <= 7 * 86400:
@@ -390,15 +442,17 @@ class Handler(BaseHTTPRequestHandler):
                 rel = safe_relative(str(data['path']))
                 if not rel:
                     raise FlowError(_t('Выберите видео'))
-                root = config()['watch_root']
+                root = self.root
                 self.server.player_sync.handoff_to_browser(root, rel)
                 self.reply(200, {'positions': watch_positions(root)})
             elif parsed.path == "/api/browser-start":
                 rel = safe_relative(str(data["path"]))
                 if not rel:
                     raise FlowError(_t("Выберите видео"))
-                root = config()["watch_root"]
-                url = f"http://127.0.0.1:{self.server.server_port}/media?" + urlencode({"path": rel, "token": token()})
+                root = self.root
+                if self.share_args:
+                    media_info(join(root, rel))
+                url = self.media_url(rel)
                 if data.get('quality', 'compatible') == 'original':
                     metadata = self.server.browser.describe(root, rel, url)
                     if metadata.get('audio_only'):
@@ -414,13 +468,13 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.reply(200, {"mode": "hls", "session": session.id, **session.metadata})
             elif parsed.path == "/api/browser-stop":
-                self.server.browser.stop(str(data.get("session", "")))
+                self.server.browser.stop(str(data.get("session", "")), root=self.root)
                 self.reply(200, {"stopped": True})
             else:
                 self.reply(404, {"error": _t("Не найдено")})
         except FlowError as e:
             self.reply(400, {'error': str(e)})
-        except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
             self.reply(400, {"error": _t("Не удалось подготовить просмотр. Повторите или откройте оригинал в IINA.")})
 
     def entries(self, root, rel, refresh=False):
@@ -434,14 +488,16 @@ class Handler(BaseHTTPRequestHandler):
         from .remux import RemuxStream
         if not rel or not math.isfinite(start) or not 0 <= start <= 7 * 86400:
             raise FlowError(_t('Неверная позиция просмотра'))
-        url = f'http://127.0.0.1:{self.server.server_port}/media?' + urlencode({'path': rel, 'token': token()})
+        url = self.media_url(rel)
+        if self.share_args:
+            media_info(join(self.root, rel))
         if self.command == 'HEAD':
             self.send_response(200)
             self.send_header('Content-Type', 'video/mp4')
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             return
-        metadata = self.server.browser.describe(config()['watch_root'], rel, url)
+        metadata = self.server.browser.describe(self.root, rel, url)
         if metadata.get('codec') not in ('h264', 'hevc'):
             raise FlowError(_t('Этот кодек нужно открыть в IINA.'))
         if not self.server.original_slots.acquire(blocking=False):
@@ -472,12 +528,21 @@ class Handler(BaseHTTPRequestHandler):
     def media(self, rel, *, prefill=1024**2, prepared_key=''):
         if not rel:
             raise FlowError(_t("Выберите файл"))
-        path = join(config()["watch_root"], rel)
+        path = join(self.root, rel)
         prepared = getattr(self.server, 'prepared', None)
         snapshot = prepared.snapshot(path, prepared_key) if prepared and prepared_key else None
         if prepared_key and not snapshot:
             raise FlowError(_t('Подготовленная копия больше недоступна. Повторите открытие или подготовку.'))
-        info = snapshot[1] if snapshot else METADATA.get(("stat", path), lambda: stat_file(path))
+        access = None
+        if self.share_args:
+            # One live permission check per request, including cached ranges.
+            info, access = drive_links.read_info(path)
+            if snapshot:
+                from .watch_cache import identity
+                if identity(path, info) != prepared_key:
+                    raise FlowError(_t('Подготовленная копия больше недоступна. Повторите открытие или подготовку.'))
+        else:
+            info = snapshot[1] if snapshot else media_info(path)
         if not info or info.get("IsDir"):
             problem = {
                 "code": "not_found",
@@ -547,8 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                         playback.delivered(path, len(block))
                     remaining -= len(block)
             return
-        from .drive_stream import drive_ranges
-        source = drive_ranges(path, info)
+        from .drive_stream import drive_ranges, shared_ranges
+        source = shared_ranges(info, access) if access else drive_ranges(path, info)
         if source and playback:
             source.on_bytes = lambda amount: playback.received(path, amount)
         elif playback:
@@ -743,7 +808,7 @@ def start(root=None, open_browser=True):
     if root:
         from .safety import destination, remote
 
-        if not remote(destination(root)):
+        if not remote(destination(root)) or drive_links.is_shared(destination(root)):
             raise FlowError(_t("Для просмотра выберите облачное расположение rclone"))
         save_config({"watch_root": destination(root)})
     import httpx

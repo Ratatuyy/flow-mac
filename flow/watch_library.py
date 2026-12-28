@@ -11,14 +11,21 @@ from .db import Database
 from .i18n import translate as _t
 from .safety import FlowError, join, remote, require_volume, safe_relative
 from .variants import VIDEO_SUFFIXES
+from . import drive_links
 
 AUDIO = {'.mp3', '.m4a', '.flac', '.opus', '.ogg', '.wav', '.aac', '.aiff'}
 VIDEO = VIDEO_SUFFIXES | {'.mpeg', '.mpg'}
 
 
+def restricted(entry):
+    return not entry.get('IsDir') and (entry.get('CanDownload') is False or bool(entry.get('Unavailable')))
+
+
 def media_kind(entry):
     if entry['IsDir']:
         return 'folder'
+    if restricted(entry):
+        return 'file'
     suffix = PurePosixPath(entry['Name']).suffix.lower()
     if suffix in AUDIO:
         return 'audio'
@@ -67,6 +74,52 @@ class FolderCache:
 def download_root():
     folder = config()['destination']
     return folder if not remote(folder) else str(Path.home() / 'Downloads')
+
+
+def last_location():
+    """Restore a validated source, never a URL or a replacement Drive configuration."""
+    default = ('drive', config()['watch_root'], '')
+    try:
+        saved = Database().setting('watch_location', {})
+    except (ValueError, TypeError):
+        return default
+    if not isinstance(saved, dict):
+        return default
+    mode, root, path = (saved.get(key) for key in ('mode', 'root', 'path'))
+    if not all(isinstance(item, str) and '\x00' not in item for item in (mode, root, path)):
+        return default
+    try:
+        if safe_relative(path) != path or '//' in path:
+            return default
+    except FlowError:
+        return default
+    if mode == 'drive' and root == default[1]:
+        return mode, root, path
+    if mode == 'shared' and drive_links.is_shared(root) and root.count(':') == 1 and root.endswith(':'):
+        return mode, root, path
+    if mode == 'downloads':
+        current = download_root()
+        return mode, current, path if current == root else ''
+    if mode == 'custom' and Path(root).is_absolute() and '..' not in Path(root).parts:
+        return mode, root, path
+    return default
+
+
+def save_location(mode, root, path):
+    db = Database()
+    location = dict(mode=mode, root=root, path=path)
+    try:
+        if db.setting('watch_location', {}) == location:
+            return
+    except (ValueError, TypeError):
+        pass
+    db.set_setting('watch_location', location)
+
+
+def share_params(root):
+    if not drive_links.is_shared(root):
+        return {}
+    return {'share': root.removeprefix('flowshare-').removesuffix(':')}
 
 
 def local_item(root, rel):

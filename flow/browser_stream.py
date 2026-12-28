@@ -18,6 +18,7 @@ import threading
 import time
 from urllib.parse import urlencode
 
+from . import drive_links
 from .config import GIB, HOME, config, tool
 from .process import terminate
 from .safety import FlowError, redacted
@@ -107,12 +108,14 @@ class BrowserSession:
         ]
         if math.isfinite(start) and 0 < start < self.duration - 5:
             lines.append(f"#EXT-X-START:TIME-OFFSET={start:.6f},PRECISE=YES")
+        from .watch_library import share_params
+        query = {"session": self.id, "token": token, **share_params(self.root)}
         for index in range(self.count):
             if index and index % BATCH == 0:
                 lines.append("#EXT-X-DISCONTINUITY")
             lines += [
                 f"#EXTINF:{min(SEGMENT, self.duration - index * SEGMENT):.6f},",
-                "/browser-segment?" + urlencode({"session": self.id, "number": index, "token": token}),
+                "/browser-segment?" + urlencode({**query, "number": index}),
             ]
         return ("\n".join(lines) + "\n#EXT-X-ENDLIST\n").encode()
 
@@ -148,7 +151,7 @@ class BrowserSession:
 
         if self.closed.is_set():
             return
-        if config()["watch_root"] != self.root:
+        if not drive_links.is_shared(self.root) and config()["watch_root"] != self.root:
             raise FlowError("Library changed; reopen the video")
         if shutil.disk_usage(ROOT).free < float(config()["min_free_gib"]) * GIB + 64 * 1024**2:
             raise FlowError("Not enough temporary space for browser playback; use IINA")
@@ -388,9 +391,12 @@ class BrowserStreams:
         session.touched = time.monotonic()
         return session
 
-    def stop(self, identifier):
+    def stop(self, identifier, *, root=None):
         with self.lock:
-            session = self.sessions.pop(identifier, None)
+            session = self.sessions.get(identifier)
+            if session and root is not None and session.root != root:
+                raise FlowError(_t("Сеанс просмотра завершён. Откройте видео заново."))
+            self.sessions.pop(identifier, None)
         if session:
             session.close()
 

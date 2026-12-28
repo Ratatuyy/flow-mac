@@ -78,7 +78,12 @@ def entry_order(entry):
 
 
 def listing(path: str, recursive=False, *, cancel=None) -> list[dict]:
+    from . import drive_links
     path = destination(path)
+    if drive_links.is_shared(path):
+        if recursive:
+            raise FlowError(_t("Выберите файл"))
+        return drive_links.list_folder(path)
     if remote(path):
         args = [tool("rclone"), "lsjson", path, "--hash", "--retries", "1", "--low-level-retries", "2"]
         if recursive:
@@ -115,6 +120,9 @@ def listing(path: str, recursive=False, *, cancel=None) -> list[dict]:
 
 
 def stat_file(path: str) -> dict | None:
+    from . import drive_links
+    if drive_links.is_shared(path):
+        return drive_links.stat_file(path)
     if remote(path):
         try:
             return json_run(

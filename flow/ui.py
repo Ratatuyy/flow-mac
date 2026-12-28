@@ -1024,6 +1024,10 @@ class FlowApp(App):
             with TabPane(_t("Смотреть"), id="library"):
                 with Vertical(id="watch-pane"):
                     with Horizontal(id="watch-root-toolbar"):
+                        if not self.companion:
+                            yield Select([(_t("Google Диск"), "drive"), (_t("Папка загрузок"), "downloads"),
+                                          (_t("Выбрать папку…"), "custom"), (_t("Открыть по ссылке…"), "shared")],
+                                         prompt=_t("Источник"), id="watch-source-picker")
                         yield Static(destination_label(cfg["watch_root"]), id="library-summary")
                         yield Button("⋯", id="watch-tools", tooltip=_t("Папка просмотра и дополнительные действия"))
                     yield WatchBrowser(id="watch-browser")
@@ -1391,6 +1395,12 @@ class FlowApp(App):
     def local_version_folder_changed(self):
         if self.is_mounted:
             self.refresh_version_plan()
+
+    @on(Select.Changed, "#watch-source-picker")
+    def select_library_source(self, event):
+        if event.value != Select.BLANK:
+            self.query_one(WatchBrowser).select_source(event.value)
+            event.select.clear()
 
     @on(Select.Changed, "#source-kind")
     def source_kind_changed(self, event):

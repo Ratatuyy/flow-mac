@@ -1,4 +1,4 @@
-# Flow 1.29.1 · User guide
+# Flow 1.30.0 · User guide
 
 ## Get started
 
@@ -89,6 +89,12 @@ In Menu bar and window → Progress bar, choose particles from 8 to 12 pt or the
 The DMG includes the menu helper. Source installations build the helper locally on first launch, which requires macOS 13 or later and Swift from the Apple Command Line Tools (`xcode-select --install`). Check with `flow menubar status`, retry with `flow menubar on` or disable it with `flow menubar off`. Terminal downloads still work without the menu item.
 
 ## Watch from Drive and your Mac
+
+Watch remembers your last source and folder across restarts. If a drive is unplugged, reconnect it and click **Refresh**.
+
+Open the source menu and choose **Open Google Drive link…**. In the terminal interface, choose **Source → Open link…**. Paste a file or folder link and click **Open**. A file opens its action sheet. A folder opens its contents. Choose **Google Drive** to return to your own library.
+
+Connect the account that has access. If Google asks you to accept an invitation, do so in the browser first. IINA and the Flow player need permission to download the file. If downloads are disabled, open the file in Google Drive. You can also export Google Docs, Sheets and Slides there. Flow checks access online even for prepared shared files.
 
 In the menu bar, open **Watch**. Choose **Google Drive**, **Downloads folder** or **Choose folder…** next to Refresh. If the download destination is in the cloud, Downloads opens your Mac’s Downloads folder. Local videos open in IINA. Other local files can be revealed in Finder. Your folder stays private to the desktop app.
 
