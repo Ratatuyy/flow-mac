@@ -245,6 +245,24 @@ setImmediate(()=>{
     assert.equal(clickable,false);
     events["mpv.end-file"]();
   }
+  // With native pointer reporting, observe the lead-in only in automatic
+  // mode. No notice or enabled button before the actual warning.
+  messages.ready({pointer:true});
+  prefs.position="auto";
+  load({...info,segments:[[30,36,"sponsor"]]});
+  frame(20);
+  assert.equal(clickable,false);
+  frame(24);
+  assert.equal(clickable,true);
+  assert.equal(banner.hide,true);
+  paused=true;
+  frame(24);
+  assert.equal(clickable,false);
+  paused=false;
+  frame(24.5);
+  assert.equal(clickable,true);
+  events["mpv.end-file"]();
+  assert.equal(clickable,false);
   console.log("Flow Skip player events verified");
 });
 
@@ -280,4 +298,50 @@ setImmediate(()=>{
   assert.equal(grains.cursor,null);
   watch.onclick();close.onclick();watch.disabled=true;watch.onclick();
   assert.deepEqual(actions,[["action","primary","test",3],["action","close","test",3]]);
+
+  // IINA may ask for native hit tests without dispatching DOM mousemove.
+  // Replay this sequence in the same running banner, including a reversal.
+  let clock=0,queued;
+  Object.assign(box,{innerWidth:800,innerHeight:450,
+    performance:{now:()=>clock},requestAnimationFrame:fn=>{queued=fn;return 7;}});
+  pill.offsetHeight=32;
+  pill.style={setProperty(k,v){this[k]=v;}};
+  const run=code=>vm.runInContext(code,box);
+  assert.equal(run("observePointer()"),false);
+  box.iina._hitTest=(x,y)=>x===130 && y===129;
+  assert.equal(run("observePointer()"),true);
+  assert.equal(run("observePointer()"),true);
+  run('current=null');
+  assert.equal(box.iina._hitTest(130,129),false);
+  queued();
+  run('current={position:"auto",layout:{mode:0,x:.5,y:.1},inset:0};place()');
+  assert.equal(pill.style.top,"281px");
+  assert.equal(box.iina._hitTest(130,129),true);
+  assert.equal(box.iina._hitTest(110,128),false);
+  queued();
+  assert.equal(grains.cursor.x,100);
+  clock=3000;
+  run("settle()");
+  assert.equal(pill.style.top,"281px","hold the target under the pointer");
+  for(const [mode,top] of [[0,"281px"],[1,"86px"],[2,"356px"]]){
+    run('current.layout.mode='+mode+';place()');
+    box.iina._hitTest(450,170);queued();
+    assert.equal(pill.style.top,top);
+    clock+=2501;run("settle()");
+    assert.equal(pill.style.top,top,"wait for controls to fade");
+    clock+=220;run("settle()");
+    assert.equal(pill.style.top,"401px");
+    box.iina._hitTest(451,170);queued();
+    assert.equal(pill.style.top,top);
+    assert.equal(pill.style.left,"400px");
+  }
+  box.iina._hitTest(450,435);queued();
+  clock+=3100;run("settle()");
+  assert.equal(pill.style.top,"356px","keep clear while scrubbing the timeline");
+  box.iina._hitTest(470,210);queued();
+  clock+=3100;run("current.inset=.1;settle()");
+  assert.equal(pill.style.top,"356px","stay inside the picture");
+  run("current.inset=0;current.layout.mode=0;current.layout.x=.3;current.layout.y=.9;delay=0;settle()");
+  assert.equal(pill.style.top,"104px","use the space below a high island");
+  assert.equal(pill.style.left,"240px");
 }

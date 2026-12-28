@@ -1307,6 +1307,7 @@ async def test_watch_sources_cache_search_and_file_actions(app, tmp_path, monkey
 async def test_watch_play_button_uses_selected_second_without_overwriting_resume(app, monkeypatch):
     from urllib.parse import parse_qs, urlsplit
     from flow.watch import watch_positions
+    from flow.watch_view import WatchActions
     root = "test-drive:Films"
     save_config({"watch_root": root})
     watch_positions(root, "Clip.mp4", 20)
@@ -1326,10 +1327,20 @@ async def test_watch_play_button_uses_selected_second_without_overwriting_resume
     monkeypatch.setattr("flow.watch.start", lambda **kw: None)
     monkeypatch.setattr("flow.watch_view.webbrowser.open",
                         lambda url, **kw: launches.append(parse_qs(urlsplit(url).query)))
+
+    async def open_clip(pilot):
+        # As in serve(), don't read a dialog while its controls are still
+        # mounting. WatchActions restores the existing session in on_mount.
+        assert app.apply(request(app.view(), "watch-files", "choose", 0))
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, WatchActions) or not app.screen.is_mounted:
+                await pilot.pause(.02)
+        return app.view()
+
     async with app.run_test(size=(120, 45)) as pilot:
         await open_sample_library(app, pilot, monkeypatch, sample)
         for player, at in (("play-iina", 0), ("play-web", 42)):
-            view = await act(app, pilot, "watch-files", "choose", 0)
+            view = await open_clip(pilot)
             item = find(view, "watch-item")["media"][0]
             assert item["duration"] == 120 and item["fraction"] == 20 / 120
             for bad in (-1, 120, True, "10"):
@@ -1352,7 +1363,7 @@ async def test_watch_play_button_uses_selected_second_without_overwriting_resume
             # A second visit returns to the existing session. Once the player
             # has actually closed, the normal time chooser is available again.
             count = len(launches)
-            view = await act(app, pilot, "watch-files", "choose", 0)
+            view = await open_clip(pilot)
             assert find(view, "playback-status")["progress"] == .15
             assert find(view, "playback-status")["period"] == 60
             assert len(launches) == count

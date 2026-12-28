@@ -79,15 +79,20 @@ let file, marks = [], allowed = new Set(), ready = false, mounted = false;
 let notice = null, last = null, undoUntil = 0, prevTime = null, seeking = false;
 let timer, generation = 0, seenPrefs = 0, inFlight = null;
 let dismissed = null, token = 0, rendered = "";
-function paint(value) {
+let tracking = false, canObserve = false;
+function paint(value, anticipate = false) {
+  // For automatic placement only, pick up pointer activity just before the
+  // warning too. The WebView declines every click until it has a real button.
+  const listen = ready && (!!value || (canObserve && anticipate));
+  if (listen !== tracking) {
+    overlay.setClickable(listen);
+    tracking = listen;
+  }
   if (!notice && !value) return;
-  const wasVisible = ready && !!notice;
   if (value && (!notice || notice.mark.a !== value.mark.a ||
       !!notice.manual !== !!value.manual || !!notice.done !== !!value.done)) token++;
   notice = value;
   if (!ready) return;
-  // IINA synchronously asks the WebView about each mouse event while clickable.
-  if (wasVisible !== !!value) overlay.setClickable(!!value);
   if (!value) { rendered = ""; overlay.postMessage("paint", {hide:true}); return; }
   const m = value.mark;
   const done = value.done;
@@ -198,7 +203,12 @@ function tick() {
     paint({mark:m,done:false,paused,lead:secondsBefore,fill:Math.min(1,1-(m.a-t)/lead)});
   } else if (notice?.done && now < undoUntil && !quiet && pref.get("undo")) {
     paint(notice);
-  } else paint(null);
+  } else {
+    const until = m ? (m.a-t)/speed - (upcoming ? secondsBefore : 0) : Infinity;
+    const anticipate = !quiet && !paused && (!upcoming || secondsBefore>0) &&
+      until>=0 && until<Math.min(layout.delay,5)+.25 && pref.get("position")==="auto";
+    paint(null,anticipate && layout.delay>0);
+  }
   // Use the fine timer one coarse tick before the warning, even at 2x.
   return upcoming && m.a-t < lead+.3*speed;
 }
@@ -237,7 +247,8 @@ function mount() {
   setTimeout(() => {
     if (!mounted) return;
     overlay.show();
-    overlay.onMessage("ready",() => {
+    overlay.onMessage("ready",capabilities => {
+      canObserve = capabilities?.pointer === true;
       overlay.show();
       readLayout(Date.now());
       overlay.postMessage("ack", layout.delay);
