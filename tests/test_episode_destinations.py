@@ -1,5 +1,7 @@
 """The folder checked in preview must be the folder actually enqueued."""
 
+import asyncio
+
 import pytest
 from textual.widgets import DataTable, Input, Static
 
@@ -123,7 +125,9 @@ async def test_changed_season_is_rechecked_instead_of_using_stale_plan(tmp_path,
         app.query_one("#season", Input).value = "5"
         app.fill_analysis()
         app.enqueue()
-        await pilot.pause(0.3)
+        async with asyncio.timeout(5):
+            while app.recheck_rows is not None:
+                await pilot.pause(0.02)
         assert Database().jobs() == []
         assert app.results[0]["dest"] == root + "/Сезон 05"
         app.enqueue()
