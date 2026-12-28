@@ -136,8 +136,15 @@ async def test_full_width_graph_click_selects_file_and_footer_stays_below_list(m
     db = Database()
     ids = [db.add("video", f"https://example.test/{n}", f"Own {n}", str(tmp_path), config(), group_id="own")
            for n in range(2)]
+    # This fixture has no worker heartbeat. Control the age of its only sample
+    # independently of Textual startup and click latency on a busy runner.
+    sampled_at = time.time()
+    now = sampled_at + 1
+    clock = SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
+    monkeypatch.setattr("flow.ui.time", clock)
+    monkeypatch.setattr("flow.transfer_graph.time", clock)
     db.update(ids[0], state="uploading", bytes_total=10000, bytes_done=5000, progress=0.5,
-              speed=1000, eta=7265, progress_at=time.time())
+              speed=1000, eta=7265, progress_at=sampled_at)
     app = FlowApp()
     async with app.run_test(size=size) as pilot:
         app.query_one("#tabs", TabbedContent).active = "queue"
@@ -161,6 +168,9 @@ async def test_full_width_graph_click_selects_file_and_footer_stays_below_list(m
         assert table.get_row(ids[0])[-1] != "—"
         if size[0] >= 80:
             assert table.get_row(ids[0])[-2] == "≈ 2ч01м"
+            now = sampled_at + 8
+            app.refresh_queue()
+            assert table.get_row(ids[0])[-2] == "—"
         assert table.get_row(ids[1])[-1] == "—"
         assert "Google Диск" in str(app.query_one("#health", Static).render())
 
