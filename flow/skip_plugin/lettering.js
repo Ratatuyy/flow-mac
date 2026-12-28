@@ -72,9 +72,57 @@ const FlowType=(()=>{
     cloud.sort((a,b)=>a.cost-b.cost);
     return cloud.splice(Math.ceil(cloud.length/2));
   }
-  // Assign by horizontal rank to keep nearby streams together. Every pixel
-  // in the final antialiased lettering has one destination, including the X.
-  function routes(field,source,target,width,height,assembly="stream",span=1.16) {
+  // Bin grains by where they will be during assembly, then pick a nearby
+  // stroke they actually cross. A common landing time would require the
+  // fast grains on the right to brake or even reverse direction.
+  function currentRoutes(cloud,source,target,width,span){
+    const bins=Array.from({length:Math.ceil(width/2)+1},()=>[]);
+    for(const d of cloud){
+      if(!(d.vx>0 && d.a>0))continue;
+      // Favour the last grains along the left cap for the first strokes,
+      // so the outline of the pill doesn't travel with the stream.
+      const tail=limit(1-d.x/16);
+      d.projected=d.x+d.vx*span*(.31+.42*d.u+.15*tail);
+      bins[Math.floor(d.projected/2)]?.push(d);
+    }
+    const paths=[],quota=Math.min(target.length,Math.ceil(cloud.length/2));
+    for(let i=0;i<target.length;i++){
+      const to=target[i],col=Math.floor(to.x/2);
+      let best=null,cost=Infinity;
+      // Keep half the field moving through the text. Each real origin is
+      // used once. Extra antialias samples can share a flight at zero ink.
+      const share=Math.floor(i*quota/target.length)===Math.floor((i-1)*quota/target.length);
+      // Search the closest bin first. Stop when even a perfect vertical
+      // match in a farther bin would lose to the current candidate.
+      for(const offset of [0,-1,1,-2,2,-3,3]){
+        if(2*(Math.abs(offset)-1)>=cost)break;
+        const k=col+offset;
+        if(!bins[k])continue;
+        for(const d of bins[k]){
+          if(!share && d.to)continue;
+          const at=(to.x-d.x)/d.vx;
+          if(at<span*.17 || at>span*.88)continue;
+          const score=Math.abs(to.x-d.projected)+.18*Math.abs(to.y-d.y);
+          if(score<cost){cost=score;best=d;}
+        }
+      }
+      if(best){
+        const d=share ? {...best,a:0} : best;
+        d.to=to;
+        d.flight=(to.x-d.x)/d.vx;
+        to.speed=d.vx;
+        paths.push(d);
+      } else {
+        // A seek can skip an entire lane. Restore only the missing ink
+        // at its final position without inventing a grain at the edge.
+        paths.push({x:to.x,y:to.y,a:0,vx:0,vy:0,v:to.v,to,flight:span*(.45+.4*to.u)});
+      }
+    }
+    for(const d of cloud)if(!d.to)paths.push(d);
+    for(const d of source)paths.push({...d,vx:width/5,vy:0});
+    return {paths,total:cloud.length+source.length};
+  }
+  function routes(field,source,target,width,height,assembly="stream",span=1.16,motion=null) {
     if(!target.length)return {paths:[],total:0};
     const bound=[];
     let free=[];
@@ -92,6 +140,7 @@ const FlowType=(()=>{
       if(assembly==="stream" && d.vx>0 && d.u<.1+.79*side*side)free.push(d);
       else bound.push(d);
     }
+    if(assembly==="blend" && motion==="current")return currentRoutes(bound,source,target,width,span);
     // Only live grains count towards the split. Any surviving warning ink
     // is already part of the text and must not displace an incoming grain.
     if(assembly==="blend")free=splitCloud(bound,target,width,height);
@@ -255,7 +304,7 @@ const FlowType=(()=>{
       this.dots=samples(mask);
       this.duration=Math.min(this.air?1160:850,Math.max(360,after*580));
       const result=settled?{paths:[],total:0}:
-        routes(field,from,this.dots,this.width,this.height,assembly,this.duration/1000);
+        routes(field,from,this.dots,this.width,this.height,assembly,this.duration/1000,this.motion);
       this.cloud=result.paths;
       if(this.motion && !settled)this.inlet=inflow(field,this.height,this.duration/1000);
       this.marks=result.marks;
@@ -288,6 +337,10 @@ const FlowType=(()=>{
         return;
       }
       if(this.inlet)this.feed(time,seconds);
+      if(this.motion==="current"){
+        this.current(time,seconds);
+        return;
+      }
       const jitter=this.motion==="soft" ? .68 : this.motion==="balanced" ? .74 : .8;
       const spread=this.motion==="soft" ? .16 : this.motion==="balanced" ? .58 : 1;
       for(const d of this.cloud){
@@ -324,6 +377,36 @@ const FlowType=(()=>{
         const a=d.merge?d.a*(1-ease((flow-.7)/.3)):d.a+(to.a-d.a)*rise;
         if(d.r && thin<1)this.grain(x,y,d.r,a*(1-thin));
         this.paint(x,y,a*(d.r?thin:1));
+      }
+    }
+    current(time,seconds){
+      for(const d of this.cloud){
+        const to=d.to;
+        if(!to){
+          const x=d.x+d.vx*seconds;
+          const drift=(d.v-.5)*this.height*.15-(d.y-this.height*.5)*.43;
+          const y=d.y+d.vy*seconds/(1+seconds*5)+drift*ease(time/.78);
+          const fade=ease((time-.26-.22*d.u)/.47);
+          const a=d.a*(1-fade)*(1-ease((x-this.width-3)/(margin-6)));
+          if(a>.002){
+            if(d.r)this.grain(x,y,d.r,a);
+            else this.paint(x,y,a);
+          }
+          continue;
+        }
+        if(seconds>=d.flight){
+          this.paint(to.x,to.y,to.a);
+          continue;
+        }
+        // Only steer across the stream. Keep the measured horizontal
+        // velocity right up to contact, including the last moving frame.
+        const t=seconds/d.flight,rise=ease(t);
+        const x=d.x+d.vx*seconds;
+        const y=d.y+d.vy*seconds*(1-t)**2+(to.y-d.y)*rise+(d.v-.5)*rise*(1-rise)*6;
+        const thin=ease((t-.47)/.53);
+        const a=d.a+(to.a-d.a)*thin;
+        if(d.r && d.a)this.grain(x,y,d.r,a*(1-thin));
+        this.paint(x,y,a*thin);
       }
     }
     feed(time,seconds){
@@ -367,13 +450,40 @@ const FlowType=(()=>{
       this.advance(this.start);
       return true;
     }
+    trail(x,y,a){
+      this.paint(x,y,a*(1-ease((x-this.width-3)/(margin-6))));
+    }
+    release(d,time,count){
+      // Break up each letter over several frames, then release each speck
+      // at its own incoming speed. A rebuilt caption has no field history.
+      const delay=.16*d.x/this.width+.20*d.u;
+      const t=limit((time-delay)/(1-delay));
+      const distance=(d.speed||this.width/5)*.75*(1-delay)*t;
+      const peel=count?ease(t/.36):0;
+      const fade=d.a*(1-ease(t));
+      const curl=t*t*(1-t)*4;
+      this.trail(d.x+distance,d.y+t*(d.v-.5)*11+curl*(d.u-.5)*4,fade*(1-.22*peel));
+      if(peel){
+        const a=fade*peel*.62/count;
+        this.trail(d.x+distance*(.7+.6*d.v),d.y+t*(.5-d.u)*12,a);
+        if(count===2)this.trail(d.x+distance*(1.3-.6*d.u),d.y+t*(.5-d.v)*10,a);
+      }
+    }
     depart(time){
       this.clear(this.air?1:0);
       if(!this.air)this.pill.style.setProperty("--glass",1-ease(time/.88));
       const flight=this.matchExit && this.motion==="inertia";
+      const current=this.matchExit && this.motion==="current";
       const spread=!this.matchExit ? 1 : flight ? .87 : this.motion==="balanced" ? .9 : .8;
       let split=0;
       for(const d of this.dots){
+        split+=this.fragments;
+        const count=Math.floor(split/this.dots.length);
+        split-=count*this.dots.length;
+        if(current){
+          this.release(d,time,count);
+          continue;
+        }
         const delay=.22*d.x/this.width+.085*d.v;
         const t=limit((time-delay)/(1-delay));
         // Preserve the original delays, breakup, curl and fade. Releasing
@@ -383,9 +493,6 @@ const FlowType=(()=>{
         const x=d.x+travel*(10+29*d.u);
         const y=d.y+travel*spread*((d.v-.53)*35+(d.y-this.height*.5)*.65)+curl*(d.u-.5)*5;
         const fade=d.a*(1-ease(t));
-        split+=this.fragments;
-        const count=Math.floor(split/this.dots.length);
-        split-=count*this.dots.length;
         // Additional flecks share the stroke's brightness as they peel
         // away, so the held frame stays exact and there is no white flash.
         const peel=count?ease(t/.36):0;

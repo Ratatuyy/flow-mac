@@ -98,7 +98,7 @@ function paint(value) {
   const payload = {
     name: names[m.c][lang()], duration, paused: !!value.paused,
     lead: value.lead ?? warningSeconds(), assembly: ["all","wave","stream"].includes(assembly) ? assembly : "blend",
-    motion: ["classic","inertia","balanced"].includes(motion) ? motion : "soft",
+    motion: ["classic","inertia","balanced","current"].includes(motion) ? motion : "soft",
     matchExit: !!pref.get("matchExit"),
     classic: fillStyle==="bar", dissolve: ["grains","sweep","air","erosion","wash"].includes(fillStyle),
     ...picture(Date.now()), fillStyle, after: num("after",30),
