@@ -64,6 +64,19 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         precondition(abs(x + FlowGrainSweep.position(t+1) - 1) < 0.00001)
         precondition(abs(x - FlowGrainSweep.position(2-t)) < 0.00001)
     }
+    // Every trajectory must reach both physical ends, including the tails.
+    // At 120 Hz the nearest sample is within 1 pt of contact.
+    var leftmost = positions(0)
+    var rightmost = leftmost
+    // Include the complete first return even for the last grain to leave.
+    for frame in 1...300 {
+        let xs = positions(Float(frame) / 120)
+        for i in xs.indices {
+            leftmost[i] = min(leftmost[i], xs[i])
+            rightmost[i] = max(rightmost[i], xs[i])
+        }
+    }
+    precondition(leftmost.allSatisfy { $0 <= 5.5 } && rightmost.allSatisfy { $0 >= 294.5 })
     for leg in [Float(0), 1] {
         let edge = positions(leg)
         let mid = positions(leg + 0.5)

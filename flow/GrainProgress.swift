@@ -11,7 +11,6 @@ import QuartzCore
 // the instant when the centre of mass changes direction.
 struct FlowGrainSweep {
     let delay: Float
-    let inset: Float
     let phase: Float
     let rate: Float
     let row: Float
@@ -20,10 +19,11 @@ struct FlowGrainSweep {
     var displacement = SIMD2<Float>.zero
 
     static func position(_ time: Float) -> Float {
-        // Constant velocity in the middle, finite acceleration into a turn.
+        // A short elastic contact (about 3.7 pt on a 300 pt track).
+        // Staggered impacts, not braking across the track, slow the group.
         let x = abs(time - 2 * (time * 0.5).rounded())
         let d = min(x, 1 - x)
-        let turn: Float = 0.24
+        let turn: Float = 0.024
         let distance = (d < turn ? d * d / (2 * turn) : d - turn / 2) / (1 - turn)
         return x < 0.5 ? distance : 1 - distance
     }
@@ -32,11 +32,14 @@ struct FlowGrainSweep {
                         cursor: SIMD2<Float>?) -> SIMD2<Float> {
         let angle = phase + time * rate
         let lane = sinf(angle)
-        let x = Self.position(time + delay + 0.042 * lane)
+        let x = Self.position(time + delay + 0.05 * lane)
         let mid = height / 2
         let inner = max(0, mid - radius - 0.35)
         let y = mid + inner * (row * 0.82 + 0.18 * cosf(angle * 1.7))
-        let margin = width * inset
+        // Reflect each centre at the wall in its own row. Randomising the
+        // turning point makes the outer grains reverse in empty space.
+        let offset = y - mid
+        let margin = min(width / 2, mid - max(0, inner * inner - offset * offset).squareRoot())
         let base = SIMD2(margin + (width - 2 * margin) * x, y)
         let relax = 1 - expf(-delta * 14)
         var push = SIMD2<Float>.zero
@@ -48,7 +51,8 @@ struct FlowGrainSweep {
         }
         displacement += (push - displacement) * relax
         let dy = min(inner, max(-inner, y + displacement.y - mid))
-        // Stay inside the rounded caps even in the outermost lanes.
+        if displacement == .zero { return base }
+        // Pointer deflection can move a grain into a narrower row.
         let cap = min(width / 2, mid - max(0, inner * inner - dy * dy).squareRoot())
         return SIMD2(min(width - cap, max(cap, base.x + displacement.x)), mid + dy)
     }
@@ -424,10 +428,9 @@ struct FlowGrainField {
             for _ in 0..<count {
                 let grain = make(height: height)
                 // A bell-shaped spread in arrival times puts a few grains well
-                // ahead and behind. Different travel distances let them pass.
+                // ahead and behind. Small pace variations let them pass.
                 let delay = (random() + random() + random() + random() - 2) * 0.21
-                let inset = random()
-                let traveler = FlowGrainSweep(delay: delay, inset: 0.21 * inset * inset,
+                let traveler = FlowGrainSweep(delay: delay,
                     phase: random() * 2 * .pi, rate: 2.8 + random() * 3.4, row: 2 * random() - 1,
                     radius: grain.radius, tone: grain.tone)
                 travelers.append(traveler)
