@@ -209,3 +209,45 @@ def test_activating_only_restarts_worker_not_watch(monkeypatch, tmp_path):
         installation.activate(new)
     assert calls == [("stop", "worker"), ("start", "worker")]
     assert launcher.resolve() == new and db.get(queued)["state"] == "queued"
+
+
+def test_worker_restart_recovers_active_jobs_and_respects_late_controls(tmp_path, monkeypatch):
+    """Race controls against the old startup snapshot before the queue can claim."""
+    db = Database()
+    jobs = {}
+    for key, kind, state in (
+        ("active", "torrent", "downloading"), ("parked", "torrent", "paused"),
+        ("retry", "torrent", "waiting_network"), ("legacy", "torrent", "seeding"),
+        ("pause", "torrent", "analyzing"), ("cancel", "direct", "downloading"),
+        ("remove", "video", "processing"), ("disk", "upload", "waiting_disk"),
+    ):
+        jid = db.add(kind, "synthetic", key, str(tmp_path), {"torrent_files": [1]})
+        db.update(jid, state=state, bytes_done=321, bytes_total=999, speed=0,
+                  next_try=time.time() + 120 if state.startswith("waiting_") else 0)
+        jobs[key] = jid
+
+    snapshots = Database.jobs
+    raced = False
+
+    def pending(self, *a, **kw):
+        nonlocal raced
+        rows = snapshots(self, *a, **kw)
+        if not raced:
+            raced = True
+            for action in ("pause", "cancel", "remove"):
+                db.control(jobs[action], action)
+        return rows
+
+    monkeypatch.setattr(Database, "jobs", pending)
+    monkeypatch.setattr(worker, "perform", lambda job: db.update(job["id"], state="done"))
+    thread = start_worker(monkeypatch)
+    try:
+        wait_for(lambda: db.get(jobs["active"])["state"] == "done")
+        for key, state in (("parked", "paused"), ("legacy", "paused"), ("retry", "waiting_network"),
+                           ("disk", "waiting_disk"), ("pause", "paused"), ("cancel", "cancelled")):
+            job = db.get(jobs[key])
+            assert job["state"] == state and job["bytes_done"] == 321
+        removed = db.get(jobs["remove"])
+        assert not removed or removed["state"] == "cancelled"
+    finally:
+        stop_worker(thread)

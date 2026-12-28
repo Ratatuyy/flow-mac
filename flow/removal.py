@@ -104,6 +104,9 @@ def torrent_parts(ex, client, tid, directory):
     if remote(ex.job['dest']):
         ex.db.update_meta(jid, incomplete_torrent_inventory=False)
         return
+    # A writer can stop because the selected volume went away. Never adopt a
+    # same-named disk's files just because they match Transmission's listing.
+    require_volume(str(directory), ex.options.get('volume'))
     paths = []
     chosen = ex.options.get('torrent_files')
     root = directory.resolve()
@@ -172,6 +175,16 @@ def cleanup(db, job):
     cleanup_parts(db, job)
 
 
+def _check_part_volume(job, path):
+    # Session state may be internal even when the output is on another drive.
+    for key in ('volume', 'variants_local_volume'):
+        volume = job['options'].get(key)
+        if volume and path.is_relative_to(volume['mount']):
+            require_volume(str(path), volume)
+            return
+    require_volume(str(path))
+
+
 def cleanup_parts(db, job):
     jid = job['id']
     with db.connect() as conn:
@@ -193,7 +206,7 @@ def cleanup_parts(db, job):
                         raise ValueError("Source still needed")
                 shutil.rmtree(path)
                 continue
-            require_volume(name)
+            _check_part_volume(job, path)
             if expected[0] == "empty":
                 folders.append((path, expected))
                 continue
@@ -213,11 +226,12 @@ def cleanup_parts(db, job):
             changed = True  # Keep working through independent parts.
     for path, expected in sorted(folders, key=lambda item: len(item[0].parts), reverse=True):
         try:
+            _check_part_volume(job, path)
             if folder_stamp(path) == expected:
                 path.rmdir()  # Never recurse into a torrent's destination.
         except OSError:
             pass  # Not empty, missing, or no longer accessible.
-        except ValueError:
+        except (FlowError, ValueError):
             changed = True
     if changed:
         raise ValueError("File changed")

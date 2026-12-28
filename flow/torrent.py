@@ -4,7 +4,7 @@ import base64
 import time
 from pathlib import Path
 import httpx
-from .config import config
+from .config import HOME, config
 from .safety import FlowError, NetworkInterruption, WaitSpace
 from .i18n import translate as _t
 
@@ -45,14 +45,16 @@ class Transmission:
     def __init__(self):
         self.address = f"http://127.0.0.1:{config()['torrent_port']}/transmission/rpc"
         self.session = ""
-        self._waiting_tid = None
+        self._tracker_tid = None
         self._tracker_due = 0
-        self._tracker_state = None
+        self._tracker_report = {}
+        self._light_until = 0
+        self._slow_since = None
 
     def call(self, method, args=None):
         # Bound the time until a lost service can be recovered. Large metadata
         # reads and operations that flush files keep the longer timeout.
-        poll = method == "session-get" or (method == "torrent-get" and "peers" in (args or {}).get("fields", []))
+        poll = method == "session-get" or (method == "torrent-get" and "peersConnected" in (args or {}).get("fields", []))
         for _ in range(2):
             try:
                 r = httpx.post(
@@ -62,6 +64,8 @@ class Transmission:
                     timeout=3 if poll else 15,
                     trust_env=False,
                 )
+            except httpx.ConnectError as exc:
+                raise TransmissionUnavailable(_t("Transmission Flow недоступен.")) from exc
             except httpx.HTTPError:
                 raise TransmissionUnavailable(_t("Transmission Flow недоступен.")) from None
             if r.status_code == 409:
@@ -71,7 +75,12 @@ class Transmission:
                 raise TransmissionUnavailable(_t('Transmission: ошибка связи {}').format(r.status_code))
             if r.status_code != 200:
                 raise FlowError(_t('Transmission: ошибка связи {}').format(r.status_code))
-            data = r.json()
+            try:
+                data = r.json()
+            except ValueError:
+                raise TransmissionUnavailable(_t("Transmission Flow недоступен.")) from None
+            if not isinstance(data, dict) or not isinstance(data.get("arguments", {}), dict):
+                raise TransmissionUnavailable(_t("Transmission Flow недоступен."))
             if data.get("result") != "success":
                 raise FlowError("Transmission: " + str(data.get("result")))
             return data.get("arguments", {})
@@ -94,6 +103,7 @@ class Transmission:
                     continue
             else:
                 raise TransmissionUnavailable(_t("Transmission не запустился")) from None
+        _check_profile(session)
         return self.prefer_transport(session)
 
     def prefer_transport(self, session):
@@ -134,54 +144,57 @@ class Transmission:
         # Previews can become persistent job metadata, so never add peers there.
         # A transfer can have thousands of files. Fetch their names and
         # individual counters only at setup, stop or inventory time.
-        extra = (["peers", "peersConnected", "peersSendingToUs", "peersGettingFromUs",
+        extra = (["peersConnected", "peersSendingToUs", "peersGettingFromUs",
                   "webseedsSendingToUs", "uploadLimit", "uploadLimited", "sizeWhenDone", "leftUntilDone"]
                  if with_peers else ["name", "files", "totalSize"])
-        # Include tracker results only when a worker has been waiting for peers.
-        # This reads the local daemon's last reply, never triggers an announce.
+        # Include the local daemon's cached reply even with connected peers.
+        # Never request a fresh announce or keep private tracker details.
         now = time.monotonic()
-        probe = with_peers and tid == self._waiting_tid and now >= self._tracker_due
+        detailed = with_peers and now >= self._light_until
+        if detailed:
+            extra.append("peers")
+        probe = detailed and tid == self._tracker_tid and now >= self._tracker_due
         if probe:
             extra.append("trackerStats")
-        r = self.call(
-            "torrent-get",
-            {
-                "ids": [tid],
-                "fields": [
-                    "id",
-                    "hashString",
-                    "error",
-                    "percentDone",
-                    "rateDownload",
-                    "rateUpload",
-                    "downloadedEver",
-                    "uploadedEver",
-                    *extra,
-                    "eta",
-                    "status",
-                    "errorString",
-                    "metadataPercentComplete",
-                    "downloadDir",
-                    "isFinished",
-                ],
-            },
-        )
+        fields = [
+            "id", "hashString", "error", "percentDone", "rateDownload", "rateUpload",
+            "downloadedEver", "uploadedEver", *extra, "eta", "status", "errorString",
+            "metadataPercentComplete", "downloadDir", "isFinished",
+        ]
+        try:
+            r = self.call("torrent-get", {"ids": [tid], "fields": fields})
+        except TransmissionUnavailable:
+            # poll_download checks the user's pause/cancel before retrying.
+            # A busy daemon may still serve progress without the large lists.
+            if detailed:
+                self._light_until = time.monotonic() + 30
+            raise
         if not r.get("torrents"):
             raise FlowError(_t("Торрент отсутствует в отдельной службе Flow"))
         info = r["torrents"][0]
         trackers = info.pop("trackerStats", None)
+        if info.get("error") in (1, 2):
+            info.pop("errorString", None)
         if with_peers:
-            if (info.get("status") != 4 or info.get("peersConnected") != 0
-                    or info.get("rateDownload") or info.get("webseedsSendingToUs") or info.get("percentDone") == 1):
-                self._waiting_tid = self._tracker_state = None
-            elif self._waiting_tid != tid:
-                self._waiting_tid, self._tracker_due, self._tracker_state = tid, now + 10, None
+            # Avoid flickering advice during startup and brief rate dips.
+            from .torrent_stats import slow_source, tracker_report
+
+            if not slow_source(info):
+                self._slow_since = None
+            elif self._tracker_tid != tid or self._slow_since is None:
+                self._slow_since = now
+            elif now - self._slow_since >= 10:
+                info["slow_source"] = True
+            if info.get("status") != 4 or info.get("percentDone") == 1:
+                self._tracker_tid, self._tracker_report = None, {}
+            elif self._tracker_tid != tid:
+                self._tracker_tid, self._tracker_due, self._tracker_report = tid, now + 10, {}
             elif probe:
-                from .torrent_stats import tracker_state
-                self._tracker_state = tracker_state(trackers)
+                self._tracker_report = tracker_report(trackers)
                 self._tracker_due = now + 30
-            if self._tracker_state:
-                info["tracker_state"] = self._tracker_state
+            elif now >= self._tracker_due:
+                self._tracker_report = {}
+            info.update(self._tracker_report)
         return info
 
     def select(self, tid, indices):
@@ -195,21 +208,26 @@ class Transmission:
         )
 
     def start(self, tid, *, metadata_only=False, guard=None):
+        # Even outgoing requests for incoming blocks use Transmission's upload
+        # budget. Never let a magnet preview throttle other active torrents.
+        limit = 1 if metadata_only else config()["torrent_upload_kbps"]
+        if type(limit) is not int or not 0 <= limit <= 1_000_000:
+            raise FlowError(_t("Лимит отдачи должен быть целым числом от 0 до 1 000 000 КБ/с."))
         session_limits = {
             "speed-limit-down-enabled": False,
-            "speed-limit-up": 1,
-            "speed-limit-up-enabled": True,
+            "speed-limit-up-enabled": False,
             "alt-speed-enabled": False,
             "alt-speed-time-enabled": False,
             "start-added-torrents": False,
         }
         torrent_limits = {
             "downloadLimited": metadata_only,
-            "uploadLimit": 1,
-            "uploadLimited": True,
+            "uploadLimited": limit > 0,
             "seedRatioMode": 1,
             "seedRatioLimit": 0,
         }
+        if limit:
+            torrent_limits["uploadLimit"] = limit
         if metadata_only:
             torrent_limits["downloadLimit"] = 16
         self.call("session-set", session_limits)
@@ -228,9 +246,54 @@ class Transmission:
         self.call("torrent-stop", {"ids": [tid]})
 
 
+def _check_profile(session):
+    # Never reconfigure a personal Transmission instance on an occupied RPC port.
+    folder = session.get("config-dir", session.get("config_dir"))
+    if not isinstance(folder, str) or Path(folder).resolve() != (HOME / "transmission").resolve():
+        raise FlowError(_t("Порт управления Flow занят другим профилем Transmission."))
+
+
+def apply_peer_mapping(enabled: bool):
+    """A stopped daemon will read the saved choice on its next launch."""
+    tr = Transmission()
+    try:
+        session = tr.call("session-get")
+    except TransmissionUnavailable as exc:
+        if isinstance(exc.__cause__, httpx.ConnectError):
+            return
+        raise
+    _check_profile(session)
+    key = "port-forwarding-enabled"
+    if session.get(key) is enabled:
+        return
+    tr.call("session-set", {key: enabled})
+    if tr.call("session-get", {"fields": [key]}).get(key) is not enabled:
+        raise FlowError(_t("Transmission не подтвердил настройку входящих соединений."))
+
+
+def check_peer_port() -> str:
+    """Only called on a user's explicit request. Test the peer port, never RPC."""
+    tr = Transmission()
+    session = tr.ensure()
+    port = session.get("peer-port")
+    if not isinstance(port, int) or not 0 < port <= 65535:
+        raise FlowError(_t("Не удалось определить входящий порт Transmission."))
+    try:
+        result = tr.call("port-test")
+        opened = result.get("port-is-open", result.get("port_is_open"))
+        if tr.call("session-get", {"fields": ["peer-port"]}).get("peer-port") != port:
+            opened = None
+    except FlowError:
+        opened = None
+    if opened is True:
+        return _t("Входящий порт {} доступен.").format(port)
+    if opened is False:
+        return _t("Порт {} недоступен извне. Скачивание возможно через исходящие соединения.").format(port)
+    raise FlowError(_t("Проверка порта не удалась. Повторите позже."))
+
+
 def inspect(source, *, cancel=None):
     """Read torrent contents in Flow's isolated session before queueing payload data."""
-    from .config import HOME
     from .safety import Interrupted
     import hashlib
 

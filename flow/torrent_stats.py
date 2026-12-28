@@ -13,23 +13,47 @@ def _number(value):
     return value if type(value) in (int, float) and 0 <= value < 1e20 else None
 
 
-def tracker_state(trackers):
-    """Reduce local tracker results before they leave the RPC client. Never retain URLs or messages."""
+def _count(value):
+    # Transmission uses -1 for unknown. Never present a missing count as zero.
+    return value if type(value) is int and 0 <= value < 2**63 else None
+
+
+def tracker_report(trackers):
+    """Reduce cached tracker results before they leave the RPC client. Never retain URLs or messages."""
     if not isinstance(trackers, list):
-        return None
+        return {}
     if not trackers:
-        return "none"
-    tried = [r for r in trackers if isinstance(r, dict) and r.get("hasAnnounced") is True]
-    if not tried and all(isinstance(r, dict) and r.get("hasAnnounced") is False for r in trackers):
-        return "pending"
+        return {"tracker_state": "none"}
+    active = [r for r in trackers if isinstance(r, dict) and not r.get("isBackup")]
+    if not active:
+        return {}
+    tried = [r for r in active if r.get("hasAnnounced") is True]
     replies = [r for r in tried if r.get("lastAnnounceSucceeded") is True]
-    if any(_number(r.get("lastAnnouncePeerCount")) for r in replies):
-        return "found"
-    if replies and all(r.get("lastAnnouncePeerCount") == 0 for r in replies):
-        return "empty"
-    if tried and all(r.get("lastAnnounceSucceeded") is False for r in tried):
-        return "failed"
-    return None
+    # Several trackers can describe the same peers. An announce gives a
+    # sample of addresses, whereas seederCount describes the whole swarm.
+    addresses = [_count(r.get("lastAnnouncePeerCount")) for r in replies]
+    seeds = [_count(r.get("seederCount")) for r in active
+             if r.get("lastAnnounceSucceeded") is True or r.get("lastScrapeSucceeded") is True]
+    report = {
+        "tracker_peers": max((n for n in addresses if n is not None), default=None),
+        "tracker_seeds": max((n for n in seeds if n is not None), default=None),
+    }
+    if all(r.get("hasAnnounced") is False for r in active):
+        report["tracker_state"] = "pending"
+    elif report["tracker_peers"]:
+        report["tracker_state"] = "found"
+    elif addresses and all(n == 0 for n in addresses):
+        report["tracker_state"] = "empty"
+    elif tried and all(r.get("lastAnnounceSucceeded") is False for r in tried):
+        report["tracker_state"] = "failed"
+    return report
+
+
+def slow_source(info):
+    rate = _number(info.get("rateDownload"))
+    return (info.get("status") == 4 and info.get("percentDone") != 1
+            and not info.get("webseedsSendingToUs") and bool(_count(info.get("peersConnected")))
+            and rate is not None and rate < 1_000_000)
 
 
 def _waiting(stats):
@@ -56,7 +80,14 @@ def waiting(job, now=None):
 
 
 def explanation(stats):
-    if stats.get("checking") or stats.get("queued") or not _waiting(stats):
+    if stats.get("checking") or stats.get("queued") or stats.get("webseeds"):
+        return ""
+    if stats.get("slow_source"):
+        if stats.get("limit") is not None and stats["limit"] <= 4:
+            return _t("Малый лимит отдачи может замедлять скачивание.")
+        if stats.get("sending") == 1:
+            return _t("Данные передаёт один пир. Проверьте входящий порт в настройках торрентов.")
+    if not _waiting(stats):
         return ""
     if stats.get("connected"):
         return _t("Пиры подключены, но пока не передают данные.")
@@ -85,6 +116,11 @@ def snapshot(info, previous):
         stats["queued"] = True
     if info.get("tracker_state") in ("found", "empty", "failed", "pending", "none"):
         stats["tracker"] = info["tracker_state"]
+    for field in ("tracker_peers", "tracker_seeds"):
+        if field in info:
+            stats[field] = _count(info[field])
+    if info.get("slow_source") is True:
+        stats["slow_source"] = True
     rows = info.get("peers")
     peers = [p for p in rows if isinstance(p, dict)] if isinstance(rows, list) else []
     connected = _number(info.get("peersConnected"))
@@ -98,6 +134,8 @@ def snapshot(info, previous):
                  up=_number(info.get("rateUpload")), webseeds=_number(info.get("webseedsSendingToUs")))
     if info.get("uploadLimited") is True:
         stats["limit"] = _number(info.get("uploadLimit"))
+    elif info.get("uploadLimited") is False:
+        stats["unlimited"] = True
     for group, count, field, rate, active in (
         ("sources", "sending", "peersSendingToUs", "rateToClient", "isDownloadingFrom"),
         ("recipients", "receiving", "peersGettingFromUs", "rateToPeer", "isUploadingTo"),
@@ -154,6 +192,10 @@ def sections(job, *, now=None):
     if live:
         if note := explanation(stats):
             summary.append((note, ""))
+        for key, label in (("tracker_seeds", _t("Сидов по трекерам · макс.")),
+                           ("tracker_peers", _t("Пиров в ответе · макс."))):
+            if key in stats:
+                summary.append((label, str(stats[key]) if stats[key] is not None else "—"))
         for key, label in (("connected", _t("Подключено пиров")), ("seeds", _t("Из них сидов")),
                            ("sending", _t("Отдают нам")), ("receiving", _t("Скачивают у нас"))):
             summary.append((label, str(stats[key]) if stats[key] is not None else "—"))
@@ -165,6 +207,8 @@ def sections(job, *, now=None):
             sources.append((_t("Активные веб-сиды"), str(stats["webseeds"])))
         if stats.get("limit") is not None:
             recipients.append((_t("Лимит отдачи"), _rate(stats["limit"] * 1000)))
+        elif stats.get("unlimited"):
+            recipients.append((_t("Лимит отдачи"), _t("Без ограничений")))
     else:
         if downloading and "connected" in stats:
             summary.append((_t("Нет свежих данных о пирах"), ""))

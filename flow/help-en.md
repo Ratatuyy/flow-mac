@@ -1,4 +1,4 @@
-# Flow 1.28.0 · User guide
+# Flow 1.29.0 · User guide
 
 ## Get started
 
@@ -55,7 +55,11 @@ Choose the versions for this download and check where each should be saved. Keep
 
 Use only content you have permission to download and a network that allows P2P. Choose a .torrent or magnet link. Magnets need metadata from peers before you can choose files. Review the selection before starting. Flow uses the current network on the Mac. It does not enforce a particular VPN or route.
 
-Transmission limits upload to 1 KB/s while downloading. Some upload is possible. Flow checks that the torrent has stopped before sending files to Drive. After an unexpected restart, check the queue and resume paused torrents yourself.
+Peers can download parts of the file from you without a speed cap by default. Flow stops sharing on completion and checks that the torrent has stopped before sending files to Drive. Set an upload limit per torrent in **Settings → Torrents**. It takes effect on the next start or resume. Very low limits can slow requests for new blocks. After a queue crash, interrupted jobs resume. Manual pauses and cancellations are preserved.
+
+If a torrent is slow, compare the tracker seed count, connected peers and active senders in **Queue → Details**. Flow shows the highest counts from individual trackers to avoid adding duplicates. A dash means the count is unknown.
+
+In **Settings → Torrents**, checking the incoming port sends your IP address and peer port to Transmission’s external test service. This check leaves router settings unchanged. A closed port still allows outbound connections. Separately, you can enable automatic port mapping if your router and network support UPnP or NAT-PMP.
 
 ## Queue and history
 

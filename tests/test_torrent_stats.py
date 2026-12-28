@@ -1,5 +1,6 @@
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,8 +8,8 @@ from flow import i18n
 from flow.config import save_config
 from flow.db import Database
 from flow.menu_ui import Workspace
-from flow.torrent import Transmission
-from flow.torrent_stats import sections, snapshot
+from flow.torrent import Transmission, TransmissionUnavailable, poll_download
+from flow.torrent_stats import sections, snapshot, tracker_report
 from flow.worker import Executor
 from test_menu_workspace import act, find, tab
 
@@ -54,7 +55,6 @@ def test_peer_fields_only_requested_in_worker_poll(monkeypatch):
       dict(hasAnnounced=True, lastAnnounceSucceeded=True, lastAnnouncePeerCount=2)], "found"),
 ])
 def test_waiting_for_peers_uses_only_coarse_local_reports(monkeypatch, trackers, code):
-    from types import SimpleNamespace
     from flow.torrent_stats import waiting
 
     tr = Transmission()
@@ -84,11 +84,100 @@ def test_waiting_for_peers_uses_only_coarse_local_reports(monkeypatch, trackers,
         assert "private-" not in str((result, stats, rows))
         assert (rows[0][1] == "") == bool(code and now >= 110)
     assert probes == [110, 140]
+    # One connected peer no longer invalidates the tracker report.
     peers = 1
-    assert not tr.info("fixture", with_peers=True).get("tracker_state")
-    peers = 0
+    assert tr.info("fixture", with_peers=True).get("tracker_state") == code
+    assert not tr.info("other", with_peers=True).get("tracker_state")
     assert not tr.info("fixture", with_peers=True).get("tracker_state")
     assert probes == [110, 140]
+
+
+def test_tracker_counts_separate_swarm_from_addresses_and_sources(monkeypatch):
+    tr = Transmission()
+    probes = []
+    now = 100
+    tracker = dict(hasAnnounced=True, lastAnnounceSucceeded=True, seederCount=160,
+                   lastAnnouncePeerCount=40, announce="private-url", lastAnnounceResult="private-result")
+
+    def rpc(method, args):
+        assert method == "torrent-get"
+        result = dict(status=4, peersConnected=1, peersSendingToUs=1, rateDownload=500_000,
+                      peers=[dict(progress=1)], error=2, errorString="private-message",
+                      uploadLimited=False, uploadLimit=1)
+        if "trackerStats" in args["fields"]:
+            probes.append(now)
+            result["trackerStats"] = [tracker, dict(tracker, seederCount=90, lastAnnouncePeerCount=50),
+                                      dict(tracker, seederCount=999, isBackup=True),
+                                      dict(tracker, seederCount=888, lastAnnounceSucceeded=False)]
+        return {"torrents": [result]}
+
+    monkeypatch.setattr(tr, "call", rpc)
+    monkeypatch.setattr("flow.torrent.time", SimpleNamespace(monotonic=lambda: now))
+    for now in (100, 109, 110, 111, 140):
+        info = tr.info("fixture", with_peers=True)
+        assert "private-" not in str((info, vars(tr)))
+        stats = dict(snapshot(info, {}), at=now)
+        assert ("tracker_peers" in stats) == (now >= 110)
+        assert ("slow_source" in stats) == (now >= 110)
+    assert probes == [110, 140]
+    job = dict(state="downloading", progress_at=now, meta=dict(torrent_stats=stats))
+    rows = sections(job, now=now)
+    summary = dict(rows["torrent-summary"])
+    assert "один пир" in rows["torrent-summary"][0][0]
+    assert summary["Сидов по трекерам · макс."] == "160"
+    assert summary["Пиров в ответе · макс."] == "50"
+    assert summary["Подключено пиров"] == summary["Из них сидов"] == summary["Отдают нам"] == "1"
+    assert dict(rows["torrent-recipients"])["Лимит отдачи"] == "Без ограничений"
+    assert "Сидов по трекерам · макс." not in dict(sections(job, now=now + 9)["torrent-summary"])
+    monkeypatch.setattr(i18n, "LANGUAGE", "en")
+    rows = sections(job, now=now)
+    assert dict(rows["torrent-recipients"])["Upload limit"] == "Unlimited"
+    assert dict(rows["torrent-summary"])["Seeds reported by trackers · max"] == "160"
+    stats.update(limit=1, unlimited=False)
+    assert "low upload limit" in sections(job, now=now)["torrent-summary"][0][0]
+    for now, rate in ((141, 20_000_000), (142, 40_000), (151, 50_000), (152, 50_000)):
+        monkeypatch.setattr(tr, "call", lambda *_, speed=rate: {"torrents": [dict(poll(), rateDownload=speed)]})
+        assert bool(tr.info("fixture", with_peers=True).get("slow_source")) == (now == 152)
+
+
+@pytest.mark.parametrize("count", [-1, None, True, 1.5, "0", 2**64])
+def test_invalid_tracker_counts_are_unknown_not_empty(count):
+    row = dict(hasAnnounced=True, lastAnnounceSucceeded=True, seederCount=count, lastAnnouncePeerCount=count)
+    result = tracker_report([row])
+    assert result == {"tracker_peers": None, "tracker_seeds": None}
+    assert tracker_report([dict(row, lastAnnounceSucceeded=False, lastScrapeSucceeded=True,
+                                seederCount=0)])["tracker_seeds"] == 0
+    stats = dict(snapshot(dict(poll(), **result), {}), at=10)
+    job = dict(state="downloading", progress_at=10, meta=dict(torrent_stats=stats))
+    summary = dict(sections(job, now=10)["torrent-summary"])
+    assert summary["Сидов по трекерам · макс."] == summary["Пиров в ответе · макс."] == "—"
+
+
+def test_lost_heavy_poll_falls_back_to_light_counts_then_restores_details(monkeypatch):
+    tr = Transmission()
+    requests, guards = [], []
+    now = 100
+
+    def rpc(method, args):
+        assert method == "torrent-get"
+        fields = set(args["fields"])
+        requests.append(fields)
+        assert {"peersConnected", "sizeWhenDone", "leftUntilDone", "percentDone", "status", "error"} <= fields
+        assert "files" not in fields
+        if len(requests) == 2:
+            raise TransmissionUnavailable("timeout")
+        return {"torrents": [{k: v for k, v in poll().items() if k in fields}]}
+
+    monkeypatch.setattr(tr, "call", rpc)
+    monkeypatch.setattr("flow.torrent.time", SimpleNamespace(monotonic=lambda: now, sleep=lambda _: None))
+    for now in (100, 110, 139, 140):
+        info = poll_download(tr, "fixture", lambda at=now: guards.append(at))
+        stats = snapshot(info, {})
+        assert stats["connected"] == 3 and stats["sending"] == 2
+        assert stats["seeds"] == (None if 110 <= now < 140 else 1)
+    assert guards == [100, 110, 110, 139, 140]
+    assert all({"peers", "trackerStats"} <= requests[i] for i in (1, 4))
+    assert all(not {"peers", "trackerStats"}.intersection(requests[i]) for i in (2, 3))
 
 
 def test_anonymous_peer_readings_are_bounded_and_missing_data_is_not_zero():

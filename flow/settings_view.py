@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import math
 from rich.text import Text
-from textual import on
+from textual import on, work
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Input, Select, Static, Switch
 
 from .appearance import LAYOUTS, PALETTES
 from .config import GIB, config
-from . import youtube_profile, skip
+from . import youtube_profile, skip, torrent_preferences
 from .permission_view import SafariAccess
 from .safety import FlowError
 from .update_view import UpdatePanel, VideoUpdater
@@ -27,6 +27,10 @@ GROUPS = {
         ("retries", _t("Повторных попыток · 0–20")),
         ("rate_limit", _t("Лимит скорости")),
         ("auto_cleanup", _t("Очищать временные файлы после проверки")),
+    )),
+    "torrents": (_t("Торренты"), _t("Во время загрузки другие участники могут скачивать у вас части файла. После завершения раздача остановится."), (
+        ("torrent_upload_kbps", _t("Лимит отдачи")),
+        ("torrent_port_mapping", _t("Открывать порт на роутере")),
     )),
     "video": (_t("Видео и звук"), _t("Сжатие выключено. Дополнительные копии можно выбрать при добавлении."), (
         ("quality", _t("Качество видео")), ("container", _t("Формат видео")),
@@ -129,10 +133,20 @@ class Preferences(Vertical):
                                 yield Static(label, classes="pref-label")
                                 if toggle:
                                     yield Switch(value, id="setting-" + key, animate=False)
+                                elif key == "torrent_upload_kbps":
+                                    yield Select(torrent_preferences.upload_choices(int(value)), value=value,
+                                                 allow_blank=False, id="setting-" + key)
                                 elif key in CHOICES:
                                     yield Select(CHOICES[key], value=value, allow_blank=False, id="setting-" + key)
                                 else:
                                     yield Input(value, placeholder=HINTS.get(key, ""), id="setting-" + key)
+                            if key == "torrent_upload_kbps":
+                                yield Static(_t("Слишком низкий лимит замедляет скачивание. Новый лимит действует со следующего запуска торрента."), classes="muted")
+                            if key == "torrent_port_mapping":
+                                yield Static(_t("Входящие подключения помогают найти больше пиров, если роутер поддерживает UPnP или NAT-PMP."), classes="muted")
+                                yield Static(torrent_preferences.check_notice(), classes="muted", id="peer-port-notice")
+                                yield Button(_t("Проверить входящий порт"), id="peer-port-check", classes="text-action")
+                                yield Static("", id="peer-port-result")
                             if key == "destination":
                                 yield Button(_t("Выбрать папку…"), id="storage-browse", classes="text-action")
                             if key == "youtube_chrome_flow":
@@ -221,6 +235,46 @@ class Preferences(Vertical):
         self.query_one("#prefs-state", Static).update(_t("Есть изменения") if changed else _t("Сохранено"))
         self.query_one("#prefs-undo").disabled = not changed
 
+    @on(Button.Pressed, "#peer-port-check")
+    def check_port(self, event):
+        event.stop()
+        if self.query_one("#setting-torrent_port_mapping").value != self.original["torrent_port_mapping"]:
+            self.query_one("#peer-port-result", Static).update(_t("Сначала сохраните или отмените изменение порта."))
+            return
+        self.port_action()
+
+    def port_action(self, mapping=None):
+        # Only an explicit check may contact the external port test service.
+        self.query_one("#peer-port-check").disabled = True
+        self.query_one("#setting-torrent_port_mapping").disabled = True
+        self.query_one("#peer-port-result", Static).update(
+            _t("Проверяем порт…") if mapping is None else _t("Применяем настройку порта…"))
+        self._port_action(mapping)
+
+    @work(thread=True, group="peer-port")
+    def _port_action(self, mapping):
+        from .torrent import apply_peer_mapping, check_peer_port
+
+        try:
+            if mapping is None:
+                message = check_peer_port()
+            else:
+                apply_peer_mapping(mapping)
+                message = ""
+        except FlowError as exc:
+            message = str(exc) if mapping is None else torrent_preferences.mapping_warning()
+        except Exception:
+            # Keep the controller usable even if the local service returns malformed data.
+            message = _t("Проверка порта не удалась. Повторите позже.") if mapping is None else torrent_preferences.mapping_warning()
+        self.app.call_from_thread(self._port_result, message, mapping is not None)
+
+    def _port_result(self, message, changed_mapping):
+        self.query_one("#peer-port-check").disabled = False
+        self.query_one("#setting-torrent_port_mapping").disabled = False
+        self.query_one("#peer-port-result", Static).update(Text(message))
+        if message and changed_mapping:
+            self.app.notify(message, severity="warning")
+
     @on(Button.Pressed, "#install-skip")
     def install_skip(self, event):
         from .skip_install import offer
@@ -252,6 +306,8 @@ class Preferences(Vertical):
                     "setting-youtube_safari": "setting-youtube_chrome_flow"}
         if event.control.id in browsers and event.control.value:
             self.query_one("#" + browsers[event.control.id], Switch).value = False
+        if event.control.id == "setting-torrent_port_mapping" and not event.control.disabled:
+            self.query_one("#peer-port-result", Static).update("")
         if event.control.id == "prefs-layout" and self.layout_name in LAYOUTS:
             self.apply_preview()
         elif event.control.id.startswith("setting-"):
@@ -274,6 +330,8 @@ class Preferences(Vertical):
                     value = float(w.value.strip().replace(",", ".")) * 10**9 / GIB
                     if not math.isfinite(value) or value < 1:
                         raise ValueError
+                elif key == "torrent_upload_kbps":
+                    value = int(w.value)
                 elif key in ("parallelism", "retries"):
                     value = int(w.value)
                     if value not in (range(1, 5) if key == "parallelism" else range(21)):
@@ -300,6 +358,8 @@ class Preferences(Vertical):
             field = self.query_one("#setting-" + key)
             value = displayed(key, saved[key])
             if field.value != value:
+                if key == "torrent_upload_kbps":
+                    field.set_options(torrent_preferences.upload_choices(int(value)))
                 field.value = value
         if "theme" in saved:
             self.preview_theme = saved["theme"]

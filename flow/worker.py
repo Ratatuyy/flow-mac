@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 import httpx
-from . import __version__, engines, handoff
+from . import engines, handoff
 from .catalog import output_name
 from .config import HOME, GIB, config
 from .db import ACTIVE, Database
@@ -539,6 +539,7 @@ class Executor:
         tid = self.job["meta"].get("torrent_id")
         # Cleanup of torrent payload is an explicit per-job choice made in review.
         directory = self.stage / "torrent" if remote(self.job["dest"]) else Path(self.job["dest"])
+        self.guard()  # The volume can disappear while the daemon is starting.
         directory.mkdir(parents=True, exist_ok=True)
         if not tid:
             from .torrent import inspect
@@ -548,6 +549,7 @@ class Executor:
             self.db.update(self.job["id"], meta=meta)
             self.job["meta"] = meta
         info = tr.info(tid)
+        self.guard()
         previous = Path(info.get("downloadDir", str(directory))).absolute()
         preview = previous.name.startswith("metadata-") and previous.parent in (self.root, HOME / "staging")
         owned = self.job["meta"].get("torrent_directory") == str(directory)
@@ -575,6 +577,7 @@ class Executor:
             self.db.update(self.job["id"], meta=meta)
             self.job["meta"] = meta
         tr.pause(tid)
+        self.guard()
         tr.call("torrent-set-location", {"ids": [tid], "location": str(directory), "move": preview})
         if preview and previous != directory.absolute() and previous.is_dir() and not previous.is_symlink():
             # Transmission may move asynchronously. Never remove payload still being moved.
@@ -707,6 +710,26 @@ def transient_network_error(error, text):
     ))
 
 
+def detached_volume(job):
+    """Recheck an external drive lost between a guard and a failed read/write."""
+    options = job["options"]
+    targets = [(job["dest"], options.get("volume"))]
+    if job["kind"] in ("upload", "variant") and options.get("source_volume"):
+        targets.append((job["source"], options["source_volume"]))
+    if options.get("variants_local_volume") and options.get("variants_local_dir"):
+        targets.append((options["variants_local_dir"], options["variants_local_volume"]))
+    for path, identity in targets:
+        if identity or path.startswith("/Volumes/"):
+            try:
+                require_volume(path, identity)
+            except WaitDisk as reason:
+                return reason
+            except OSError:
+                # An unrelated I/O or permission failure is not proof of detachment.
+                continue
+    return None
+
+
 def perform(job):
     db = Database()
     try:
@@ -737,10 +760,12 @@ def perform(job):
         attempts = retry.get('failures', 0)
         limit = int(job["options"].get("retries", config()["retries"]))
         code = getattr(e, 'errno', None)
-        if isinstance(e, WaitDisk) or code in (errno.ENXIO, errno.ENODEV, errno.ESTALE):
+        disk = e if isinstance(e, WaitDisk) else None
+        if not disk and isinstance(e, (OSError, FlowError)) and not isinstance(e, WaitSpace):
+            disk = detached_volume(current)
+        if disk or code in (errno.ENXIO, errno.ENODEV, errno.ESTALE):
             state = "waiting_disk"
-            if not isinstance(e, WaitDisk):
-                message = _t("Накопитель недоступен. Проверьте подключение.")
+            message = redacted(str(disk)) if disk else _t("Накопитель недоступен. Проверьте подключение.")
         elif isinstance(e, WaitSpace) or code in (errno.ENOSPC, errno.EDQUOT):
             state = "waiting_space"
             if not isinstance(e, WaitSpace):
@@ -826,31 +851,27 @@ def _worker():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     with handoff.QueueLease(HOME, STOP) as lease, worker_owns_daemon():
-        replacing = handoff.pending(HOME) == __version__
         if not lease.ready():
             return
         from .menubar import MenuSupervisor
         menu = MenuSupervisor()
         menu.poll()
+        from .variant_jobs import split_family, finish_cleanup
         for j in db.jobs():
-            if j["kind"] == "torrent" and (j["state"] in ACTIVE or (
-                    not replacing and j["state"] in ("waiting_network", "waiting_disk", "waiting_space"))):
-                db.update(j["id"], state="paused", control="", run_requested=0, speed=0, eta=0,
-                          error=_t("Торрент приостановлен после перезапуска Flow"))
-                continue
             clean_torrent = (
                 j["kind"] == "torrent" and remote(j["dest"]) and j["options"].get("torrent_policy") == "cleanup"
             )
-            from .variant_jobs import split_family, finish_cleanup
             if j["state"] == "done" and not split_family(j["options"]) and (
                 clean_torrent or (j["kind"] != "torrent" and j["options"].get("auto_cleanup", True))
             ):
                 stage = safe_staging(Path(config()["temp_dir"]).expanduser()) / j["id"]
                 if stage.is_dir() and not stage.is_symlink():
                     shutil.rmtree(stage)
-            if j["state"] in ACTIVE and j["state"] != "seeding":
-                state = "paused" if j["control"] == "pause" else "cancelled" if j["control"] == "cancel" else "queued"
-                db.update(j["id"], state=state, control="", error=_t("Восстановлено после остановки"), next_try=0)
+            if j["state"] in ACTIVE:
+                # Only a crash leaves an active row. An orderly stop has
+                # already parked torrents. Re-read controls under the DB lock
+                # so pause, cancel and removal always win during startup.
+                db.interrupted(j["id"], recovering=True)
         for j in db.jobs():
             if split_family(j["options"]) and j["state"] in ("done", "seeding"):
                 finish_cleanup(db, j)

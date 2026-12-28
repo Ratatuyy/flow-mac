@@ -38,7 +38,7 @@ Select missing tools and choose Install. If you installed a tool yourself, check
 
 ## How do I select torrent files?
 Add → Torrent → Select a .torrent or paste a magnet link
-Load the file list and tick only the files you want. Magnets may need peers to return metadata. Use a network that permits P2P. Uploads can occur while downloading.
+Load the file list and tick only the files you want. Magnets may need peers to return metadata. Use a network that permits P2P. Uploads are unlimited by default during the transfer and stop on completion. Set a limit under Settings → Torrents.
 
 ## How do I change the theme or fit more rows?
 Settings → Appearance

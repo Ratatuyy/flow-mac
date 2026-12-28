@@ -22,13 +22,13 @@ def parser():
         "command",
         nargs="?",
         default="",
-        help=_t("watch, upload, status, doctor, service, config, library, language, setup-test, menubar, update, uninstall или ссылка"),
+        help=_t("watch, upload, status, doctor, service, config, torrent-port, library, language, setup-test, menubar, update, uninstall или ссылка"),
     )
     p.add_argument("sources", nargs="*", help=_t("Ссылки, пути или параметры команды"))
     p.add_argument("--dest", help=_t("Папка: gdrive:Путь или локальный путь"))
     p.add_argument("--enqueue", action="store_true", help=_t("Добавить без интерфейса (для скриптов)"))
     p.add_argument("--move", action="store_true", help=_t("Удалить локальный оригинал после проверки копии"))
-    p.add_argument("--yes", action="store_true", help=_t("Подтверждение удаления исходника или установки обновления"))
+    p.add_argument("--yes", action="store_true", help=_t("Подтвердить удаление, обновление или действие с портом"))
     p.add_argument("--dry-run", action="store_true", help=_t("Показать план удаления Flow без изменений"))
     p.add_argument("--stop", action="store_true", help=_t("Остановить Flow Watch"))
     p.add_argument("--no-open", action="store_true", help=_t("Запустить просмотр без открытия браузера"))
@@ -95,6 +95,9 @@ def enqueue(sources, args, upload=False):
             raise FlowError(_t("Есть неоднозначные совпадения. Откройте интерфейс для выбора."))
         group = uuid.uuid4().hex if len(rows) > 1 else None
         if result["kind"] == "torrent":
+            from .torrent_preferences import sharing_notice
+            if not args.json:
+                print(sharing_notice(options["torrent_upload_kbps"]), file=sys.stderr)
             group = torrent_group
         for row in rows:
             if row["state"] == "present":
@@ -223,6 +226,13 @@ def main():
                 print(_t("Работает") if running("worker") else _t("Остановлена"))
             else:
                 raise FlowError("flow service start | stop | status")
+        elif command == "torrent-port":
+            from .torrent import check_peer_port
+            from .torrent_preferences import check_notice
+
+            if not args.yes or args.sources or args.offline:
+                raise FlowError(check_notice() + "  flow torrent-port --yes")
+            print(check_peer_port())
         elif command == "config":
             if not args.sources:
                 print(json.dumps(config(), ensure_ascii=False, indent=2))
@@ -234,7 +244,17 @@ def main():
                     value = json.loads(value)
                 except ValueError:
                     pass
+                if key == "torrent_port_mapping" and value is True and not args.yes:
+                    from .torrent_preferences import mapping_consent
+                    raise FlowError(mapping_consent() + "  flow config torrent_port_mapping true --yes")
                 save_config({key: value})
+                if key == "torrent_port_mapping":
+                    from .torrent import apply_peer_mapping
+                    from .torrent_preferences import mapping_warning
+                    try:
+                        apply_peer_mapping(value)
+                    except (OSError, FlowError, ValueError):
+                        raise FlowError(mapping_warning()) from None
                 print(_t("Настройка сохранена"))
             else:
                 raise FlowError(_t("flow config [ключ значение]"))

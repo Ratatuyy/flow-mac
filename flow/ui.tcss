@@ -257,7 +257,7 @@ HelpView .help-route { color: $primary; height: auto; margin: 0 0 1 0; }
 #prefs-nav { width: 24; margin-right: 3; padding-right: 2; border-right: solid $surface; }
 #prefs-nav .prefs-link {
     border: none; height: 2; min-height: 1; width: 100%; content-align: left middle;
-    background: transparent; margin: 0 0 1 0; padding: 0 1; color: $text-muted; text-style: none;
+    background: transparent; margin: 0; padding: 0 1; color: $text-muted; text-style: none;
 }
 #prefs-nav .active-pref { background: $primary 12%; color: $primary; text-style: bold; }
 #prefs-nav .prefs-link:hover, #prefs-nav .prefs-link:focus, #prefs-nav .prefs-link.-active { background: $primary 9%; color: $primary; text-style: none; border: none; }
@@ -293,13 +293,12 @@ HelpView .help-route { color: $primary; height: auto; margin: 0 0 1 0; }
 .short-terminal #palette-list { grid-rows: 2 2 2; height: 6; grid-gutter: 0 1; }
 .short-terminal .palette { height: 2; }
 .narrow #palette-list .palette { padding: 0; }
-.short-terminal #prefs-nav .prefs-link { margin: 0; }
 
 /* Presentation only. No change to jobs or shortcuts. */
 .dense-ui #brand { height: 1; }
 .dense-ui TabPane { padding: 0 1; }
 .dense-ui #new-form .section, .dense-ui #source-hint, .dense-ui #new-form .row,
-.dense-ui #queue-status, .dense-ui #prefs-nav .prefs-link { margin: 0; }
+.dense-ui #queue-status { margin: 0; }
 .dense-ui #queue-actions { margin: 0; height: 3; }
 .dense-ui #watch-files { margin: 0; padding: 0 1; }
 .focus-ui #brand, .focus-ui #prefs-setup-hint, .focus-ui #source-hint { display: none; }

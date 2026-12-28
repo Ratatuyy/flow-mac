@@ -656,7 +656,7 @@ class Workspace(FlowApp):
                 return
             if name == "detail-chart-note":
                 return
-            if "prefs-intro" in widget.classes and widget.parent.id not in {"page-look", "page-space", "page-updates", "page-skip"}:
+            if "prefs-intro" in widget.classes and widget.parent.id not in {"page-look", "page-space", "page-updates", "page-skip", "page-torrents"}:
                 return
             if "pref-label" in widget.classes and widget.parent.query("#setting-cookie_file"):
                 return

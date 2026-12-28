@@ -59,6 +59,7 @@ def wait_for_worker(attempts=100):
 
 
 def torrent_command():
+    cfg = config()
     try:
         binary = tool("transmission-daemon")
     except RuntimeError:
@@ -70,13 +71,13 @@ def torrent_command():
         "--config-dir",
         str(HOME / "transmission"),
         "--port",
-        str(config()["torrent_port"]),
+        str(cfg["torrent_port"]),
         "--rpc-bind-address",
         "127.0.0.1",
         "--no-auth",
         "--allowed",
         "127.0.0.1",
-        "--no-portmap",
+        "--portmap" if cfg.get("torrent_port_mapping") is True else "--no-portmap",
     ]
 
 

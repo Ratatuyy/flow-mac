@@ -53,6 +53,8 @@ DEFAULTS = {
     "watch_port": 19080,
     "torrent_port": 19091,
     "torrent_transport": "tcp_first",
+    "torrent_upload_kbps": 0,
+    "torrent_port_mapping": False,
     "torrent_seed_ratio": 1.0,
     "torrent_seed_minutes": 60,
 }
@@ -89,7 +91,7 @@ def validate_config(c: dict) -> None:
     from .skip import MODES, selected
     if c.get("skip_mode", "original") not in MODES or (c.get("skip_mode", "original") != "original" and not selected(c)):
         raise ValueError(_t("Выберите хотя бы одну категорию Flow Skip."))
-    for key in ("youtube_safari", "youtube_chrome_flow"):
+    for key in ("youtube_safari", "youtube_chrome_flow", "torrent_port_mapping"):
         if type(c.get(key, False)) is not bool:
             raise ValueError(f"{key}: true / false")
     if c.get("youtube_chrome_flow") and c.get("youtube_safari"):
@@ -102,6 +104,9 @@ def validate_config(c: dict) -> None:
         raise ValueError(_t("Выберите накопитель в настройках Flow"))
     if c.get("torrent_transport", "tcp_first") not in ("tcp_first", "native"):
         raise ValueError(_t("Транспорт торрентов: tcp_first или native"))
+    limit = c.get("torrent_upload_kbps", 0)
+    if type(limit) is not int or not 0 <= limit <= 1_000_000:
+        raise ValueError(_t("Лимит отдачи должен быть целым числом от 0 до 1 000 000 КБ/с."))
     if c["mode"] not in ("safe", "fast", "stream"):
         raise ValueError(_t("Режим: safe, fast или stream"))
     if not 1 <= int(c["parallelism"]) <= 4:

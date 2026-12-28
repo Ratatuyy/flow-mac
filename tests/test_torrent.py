@@ -227,7 +227,7 @@ def test_transport_preference_preserves_limits_protocols_and_older_engines(monke
 
     monkeypatch.setattr("flow.torrent.config", lambda: {**config(), "torrent_transport": mode})
     tr = Transmission()
-    session = {"speed-limit-down-enabled": False, "peer-limit-global": 200}
+    session = {"config-dir": str(HOME / "transmission"), "speed-limit-down-enabled": False, "peer-limit-global": 200}
     if current is not None:
         session["preferred_transports"] = current
     calls = []
@@ -249,7 +249,7 @@ def test_optional_transport_tuning_failure_does_not_break_torrent(monkeypatch):
     from flow.torrent import Transmission
 
     tr = Transmission()
-    session = {"preferred_transports": ["utp", "tcp"]}
+    session = {"config-dir": str(HOME / "transmission"), "preferred_transports": ["utp", "tcp"]}
 
     def call(method, args=None):
         if method == "session-get":
@@ -308,9 +308,14 @@ def test_stopped_engine_never_restarts_inline(transmission, tmp_path, monkeypatc
 
 @pytest.mark.parametrize("limits_match", [True, False])
 @pytest.mark.parametrize("metadata_only", [False, True])
-def test_start_requires_confirmed_speed_settings(monkeypatch, limits_match, metadata_only):
+@pytest.mark.parametrize("limit", [0, 1, 64])
+def test_start_requires_confirmed_speed_settings(monkeypatch, limits_match, metadata_only, limit):
+    from flow.config import save_config
     from flow.torrent import Transmission
 
+    if limit:
+        save_config({"torrent_upload_kbps": limit})
+    expected = 1 if metadata_only else limit
     calls = []
     applied = {}
 
@@ -321,14 +326,17 @@ def test_start_requires_confirmed_speed_settings(monkeypatch, limits_match, meta
         if method == "session-get":
             return applied["session-set"]
         if method == "torrent-get":
-            return {"torrents": [{**applied["torrent-set"], "uploadLimited": limits_match}]}
+            return {"torrents": [{**applied["torrent-set"], "uploadLimited": bool(expected) == limits_match}]}
 
     tr = Transmission()
     monkeypatch.setattr(tr, "call", call)
     if limits_match:
         tr.start("fixture", metadata_only=metadata_only)
         assert calls[-1] == "torrent-start"
-        assert applied["torrent-set"]["uploadLimit"] == applied["session-set"]["speed-limit-up"] == 1
+        assert applied["session-set"]["speed-limit-up-enabled"] is False
+        assert applied["torrent-set"]["uploadLimited"] == bool(expected)
+        assert applied["torrent-set"].get("uploadLimit", 0) == expected
+        assert applied["torrent-set"]["seedRatioMode"] == 1
         assert applied["torrent-set"]["seedRatioLimit"] == 0
         assert applied["session-set"]["speed-limit-down-enabled"] is False
         assert applied["torrent-set"]["downloadLimited"] is metadata_only
@@ -607,3 +615,29 @@ def test_update_resumes_same_torrent_and_selection(transmission, monkeypatch, tm
     assert transmission.selected == [1]
     assert transmission.calls.count("start") == 2
     assert transmission.calls.count("torrent-remove") == 1
+
+
+@pytest.mark.parametrize("phase", ["ensure", "pause"])
+def test_disconnect_while_setting_up_does_not_send_location(transmission, tmp_path, monkeypatch, phase):
+    from flow.safety import WaitDisk
+
+    target = tmp_path / "target"
+    db, jid = add(target, "keep")
+    disconnected = False
+
+    def check(path, identity=None):
+        if disconnected and path == str(target):
+            raise WaitDisk("detached")
+
+    def unplug(*args):
+        nonlocal disconnected
+        disconnected = True
+
+    monkeypatch.setattr("flow.worker.require_volume", check)
+    monkeypatch.setattr(transmission, phase, unplug)
+    perform(db.claim_next())
+    assert db.get(jid)["state"] == "waiting_disk"
+    assert "torrent-set-location" not in transmission.calls
+    assert not transmission.started
+    if phase == "ensure":
+        assert not target.exists()

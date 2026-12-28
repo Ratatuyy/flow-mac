@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.28.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.29.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Install
 
-**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.28.0/Flow-1.28.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.28.0/Flow-1.28.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
+**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.29.0/Flow-1.29.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.29.0/Flow-1.29.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 or later, Apple silicon.** This test build is signed locally and has no Apple Developer ID or notarization. The DMG includes Python. You can install it without Git or Terminal. For Intel Macs, expand the source installation instructions below.
 
@@ -38,7 +38,7 @@ Open a new Terminal window and type `flow`. Flow appends a single guarded line t
 You need Git and Python 3.11–3.13. No GitHub account is required. Open Terminal in a folder that does not already contain `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.28.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.29.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 Run `~/.local/bin/flow` for the Terminal interface. The menu bar requires macOS 13+ and Apple Command Line Tools. The installer adds a shortcut in `~/Applications` if the name is free. If you switch methods, check which app the old shortcut opens.
@@ -150,7 +150,7 @@ To hide the icon on future launches, open **Settings → Background**, turn off 
 
 - Copying keeps the original. Moving requires confirmation. Flow verifies the result and checks the source before removal.
 - Uploading a video to Drive may need temporary space on the Mac. Check free space and the staging limit. Reconnect the same disk if it goes offline.
-- Torrent files and magnets use the current network on the Mac. Some upload is possible while downloading, with a 1 KB/s limit in Transmission. Flow checks that the torrent stops before a cloud transfer.
+- Torrent files and magnets use the current network on the Mac. **Uploads are unlimited by default during downloads.** Flow stops sharing when the download finishes. In **Settings → Torrents** you can limit uploads, check the incoming port and opt in to automatic port mapping.
 - Flow Watch runs locally. Keep its playback address private. Smooth playback depends on the connection, stream size and codec support.
 
 </details>

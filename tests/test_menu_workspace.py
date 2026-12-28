@@ -1562,3 +1562,52 @@ async def test_skip_history_original_only_requests_marks_on_expansion(app, tmp_p
         assert find(app.view(), "skip-report")["facts"]["duration"] == "12.0"
         await act(app, pilot, "skip-detail", "check", False)
         await act(app, pilot, "close")
+
+
+async def test_torrent_settings_apply_only_after_consent_and_check_only_on_request(app, monkeypatch):
+    from flow import torrent
+    from flow.safety import FlowError
+
+    applied, checked = [], []
+    monkeypatch.setattr(torrent, "apply_peer_mapping", applied.append)
+
+    def check():
+        checked.append(True)
+        if len(checked) > 1:
+            raise FlowError("offline")
+        return "reachable"
+
+    monkeypatch.setattr(torrent, "check_peer_port", check)
+    async with app.run_test(size=(128, 45)) as pilot:
+        await pilot.pause()
+        assert app.apply(dict(op="tab", value="settings", id="torrents"))
+        await pilot.pause()
+        view = app.view()
+        assert find(view, "prefs-picker")["facts"]["section"] == "torrents"
+        key = "setting-torrent_port_mapping"
+        rate = "setting-torrent_upload_kbps"
+        assert not find(view, key)["on"]
+        assert "IP" in find(view, "peer-port-notice")["text"]
+        select = find(view, rate)
+        assert select["options"][select["index"]] == "Без ограничений"
+        await act(app, pilot, rate, "choose", select["options"].index("64 КБ/с"))
+        for decision in ("no", "yes"):
+            await act(app, pilot, key, "check", True)
+            await act(app, pilot, "peer-port-check")
+            assert not checked and not applied
+            prompt = await act(app, pilot, "save-settings")
+            assert prompt["modal"] == "Confirm" and "роутере" in json.dumps(prompt, ensure_ascii=False)
+            assert config()["torrent_upload_kbps"] == 0 and not config()["torrent_port_mapping"]
+            view = await act(app, pilot, decision)
+            assert find(view, key)["on"] == (decision == "yes")
+        assert applied == [True] and not checked
+        assert config()["torrent_upload_kbps"] == 64 and config()["torrent_port_mapping"]
+        for expected in ("reachable", "offline"):
+            view = await act(app, pilot, "peer-port-check")
+            assert find(view, "peer-port-result")["text"] == expected
+            assert not find(view, "peer-port-check")["disabled"]
+        await act(app, pilot, key, "check", False)
+        await act(app, pilot, rate, "choose", 0)
+        await act(app, pilot, "save-settings")
+        assert applied == [True, False] and len(checked) == 2
+        assert not config()["torrent_port_mapping"] and config()["torrent_upload_kbps"] == 0

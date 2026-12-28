@@ -252,3 +252,21 @@ def test_upload_skips_appledouble_and_copies_original_without_video_probe(tmp_pa
     assert (result / hidden.name).read_bytes() == hidden.read_bytes()
     assert not (result / sidecar.name).exists()
     assert sidecar.exists()
+
+
+def test_volume_uuid_prevents_reused_device_number_and_survives_remount(monkeypatch):
+    from flow import safety
+
+    requested = {'mount': '/Volumes/Test', 'device': 1, 'uuid': 'first'}
+    live = dict(requested, device=2)
+    monkeypatch.setattr(safety, 'volume_identity', lambda path: live)
+    safety.require_volume('/Volumes/Test/target', requested)
+    with pytest.raises(safety.WaitDisk):
+        safety.require_volume('/Volumes/Test/target', {'mount': '/Volumes/Test', 'device': 1})
+    live.update(device=1, uuid='second')
+    with pytest.raises(safety.WaitDisk):
+        safety.require_volume('/Volumes/Test/target', requested)
+    live.pop('uuid')
+    with pytest.raises(safety.WaitDisk):
+        safety.require_volume('/Volumes/Test/target', requested)
+    safety.require_volume('/Volumes/Test/target', {'mount': '/Volumes/Test', 'device': 1})

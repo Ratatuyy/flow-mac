@@ -250,7 +250,7 @@ class Database:
                 meta.update(values)
                 c.execute("UPDATE jobs SET meta=? WHERE id=?", (json.dumps(meta), jid))
 
-    def interrupted(self, jid, *, updating=False):
+    def interrupted(self, jid, *, updating=False, recovering=False):
         """Return the same job to its lane. A simultaneous user command wins."""
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -260,7 +260,8 @@ class Database:
             state = "queued"
             if row["control"] == "cancel":
                 state = "cancelled"
-            elif row["control"] == "pause" or (row["kind"] == "torrent" and not updating):
+            elif row["control"] == "pause" or row["state"] == "seeding" or (
+                    row["kind"] == "torrent" and not (updating or recovering)):
                 state = "paused"
             c.execute("UPDATE jobs SET state=?,control='',speed=0,eta=0 WHERE id=?", (state, jid))
             c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)", (jid, time.time(), state, ""))

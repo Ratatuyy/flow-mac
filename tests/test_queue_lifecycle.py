@@ -180,3 +180,34 @@ def test_remove_discards_youtube_fragments_and_mux_cache_only_for_its_job(tmp_pa
     assert ex.stage.exists()
     drain(db, set())
     assert not ex.stage.exists() and (other / 'media.part').read_bytes() == b'other'
+
+
+def test_replacement_volume_never_adopted_or_cleaned_as_torrent_output(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from flow import safety
+    from flow.removal import torrent_parts
+
+    db = Database()
+    drive = {'mount': str(tmp_path), 'device': 7, 'uuid': 'first'}
+    jid = db.add('torrent', 'sample', 'example', str(tmp_path),
+                 {'volume': drive}, {'torrent_exclusive': True})
+    ex = Executor(db.claim_next())
+    part = tmp_path / 'test.bin.part'
+    part.write_bytes(b'keep')
+    client = SimpleNamespace(info=lambda tid: {
+        'hashString': tid, 'downloadDir': str(tmp_path), 'status': 0, 'percentDone': .5,
+        'files': [{'name': 'test.bin', 'length': 8, 'bytesCompleted': 4}],
+    })
+    current = dict(drive, uuid='replacement')
+    monkeypatch.setattr(safety, 'volume_identity', lambda _: current)
+    with pytest.raises(safety.WaitDisk):
+        torrent_parts(ex, client, 'torrent', tmp_path)
+    current.update(drive)
+    torrent_parts(ex, client, 'torrent', tmp_path)
+    # Even an identical inode, size and timestamp cannot grant permission to
+    # delete files from another volume mounted before deferred cleanup runs.
+    current.update(uuid='replacement')
+    db.control(jid, 'remove')
+    drain(db, set())
+    assert db.get(jid)['error']
+    assert part.read_bytes() == b'keep'

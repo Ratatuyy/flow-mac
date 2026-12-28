@@ -2982,7 +2982,7 @@ class FlowApp(App):
         proposed = planned if planned and planned != current else suggested_folder(current, item, cfg)
         return current, proposed, matched
 
-    def save_settings(self, *, hide_confirmed=False):
+    def save_settings(self, *, hide_confirmed=False, mapping_confirmed=False):
         prefs = self.query_one(Preferences)
         prefs.error("")
         changes = prefs.values()
@@ -2998,6 +2998,17 @@ class FlowApp(App):
             message = _t("Скрыть значок Flow? При запуске Flow.app откроется Терминал. "
                          "Чтобы вернуть значок, выполните в Терминале команду ~/.local/bin/flow menubar on")
             self.push_screen(Confirm(message), confirm_hide)
+            return
+        if changes.get("torrent_port_mapping") is True and not mapping_confirmed:
+            from .torrent_preferences import mapping_consent
+
+            def confirm_mapping(yes):
+                if yes:
+                    self.save_settings(hide_confirmed=hide_confirmed, mapping_confirmed=True)
+                else:
+                    prefs.remember(torrent_port_mapping=config()["torrent_port_mapping"])
+
+            self.push_screen(Confirm(mapping_consent()), confirm_mapping)
             return
         invalid = "destination"
         try:
@@ -3016,6 +3027,8 @@ class FlowApp(App):
             prefs.error(str(exc), invalid)
             return
         prefs.remember(**changes)
+        if "torrent_port_mapping" in changes:
+            prefs.port_action(changes["torrent_port_mapping"])
         for key in skip.DEFAULTS.keys() & changes.keys():
             self.query_one("#"+key.replace("_", "-")).value = changes[key]
         for name, key in (("quality", "quality"), ("container", "container"), ("mode", "mode"),

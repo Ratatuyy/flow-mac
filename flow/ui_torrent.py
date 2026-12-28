@@ -11,6 +11,7 @@ from textual.widgets import Button, DataTable, Select, Static
 
 from .config import GIB, config, pretty_bytes
 from .safety import remote
+from .torrent_preferences import sharing_notice
 from .i18n import translate as _t
 
 
@@ -51,7 +52,7 @@ class TorrentPicker(ModalScreen[dict | None]):
                     (_t("После скачивания остановить раздачу"), "keep"),
                 ]
             )
-            yield Static(_t("После загрузки"), classes="section")
+            yield Static(_t("После загрузки") if self.cloud else _t("Обмен данными"), classes="section")
             yield Select(choices, value=self.policy, allow_blank=False, id="tp-policy")
             yield Static("", id="tp-policy-help", classes="muted")
             with Horizontal(classes="buttons"):
@@ -84,7 +85,7 @@ class TorrentPicker(ModalScreen[dict | None]):
             Text(_t('Выбрано {} из {} · {}.').format(len(self.selected), len(self.files), pretty_bytes(total)) + warning)
         )
         self.query_one("#tp-accept", Button).disabled = not self.selected or bool(warning)
-        self.policy_help()
+        self.policy_help(cfg)
 
     @staticmethod
     def disk_path(path):
@@ -98,14 +99,14 @@ class TorrentPicker(ModalScreen[dict | None]):
         if self.is_mounted:
             self.policy_help()
 
-    def policy_help(self):
+    def policy_help(self, cfg=None):
         if not self.query("#tp-policy-help"):
             return
         value = self.query_one("#tp-policy", Select).value
-        message = {
-            "cleanup": _t("По завершении скачивания торрент остановится. После проверки копии на Drive временные данные Flow будут удалены."),
-            "keep": _t("Раздача остановится. Локальные данные сохранятся; автоматического удаления нет."),
-        }[value]
+        message = sharing_notice((cfg or config())["torrent_upload_kbps"])
+        if self.cloud:
+            message += " " + (_t("После проверки копии на Drive Flow удалит временные файлы.")
+                              if value == "cleanup" else _t("Копия останется на Mac."))
         self.query_one("#tp-policy-help", Static).update(message)
 
     @on(DataTable.RowSelected, "#tp-files")

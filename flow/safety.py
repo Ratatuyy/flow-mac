@@ -5,7 +5,9 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 from .i18n import translate as _t
@@ -76,6 +78,36 @@ def safe_staging(path: Path) -> Path:
     return p
 
 
+@lru_cache(maxsize=1)
+def _getattrlist():
+    # Cache the function only. A disk can change between two calls to guard().
+    import ctypes
+
+    fn = getattr(ctypes.CDLL(None), "getattrlist", None)
+    if fn:
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+    return fn
+
+
+def _volume_uuid(mount: Path) -> str | None:
+    if sys.platform != "darwin" or not (read := _getattrlist()):
+        return None
+    import ctypes
+    import struct
+
+    # Darwin sys/attr.h: five bitmaps, ATTR_VOL_INFO | ATTR_VOL_UUID.
+    # The result starts with its packed length followed by a 16-byte uuid_t.
+    request = struct.pack("=HH5I", 5, 0, 0, 0x80000000 | 0x00040000, 0, 0, 0)
+    reply = ctypes.create_string_buffer(20)
+    if read(os.fsencode(mount), request, reply, len(reply), 0) != 0:
+        return None
+    length, value = struct.unpack("=I16s", reply.raw)
+    if length != len(reply) or not any(value):
+        return None  # Some network filesystems don't report a volume identifier.
+    return value.hex()
+
+
 def volume_identity(path: str) -> dict:
     if remote(path):
         return {}
@@ -86,7 +118,10 @@ def volume_identity(path: str) -> dict:
             raise WaitDisk(_t("Подключите выбранный внешний накопитель"))
         if not p.resolve().is_relative_to(mount.resolve()):
             raise WaitDisk(_t("Путь на внешнем накопителе ведёт за его пределы"))
-        return {"mount": str(mount), "device": os.stat(mount).st_dev}
+        identity = {"mount": str(mount), "device": os.stat(mount).st_dev}
+        if uuid := _volume_uuid(mount):
+            identity["uuid"] = uuid
+        return identity
     return {}
 
 
@@ -94,10 +129,13 @@ def require_volume(path: str, identity: dict | None = None) -> None:
     if remote(path):
         return
     actual = volume_identity(path)
-    if identity and (
-        actual.get("mount") != identity.get("mount")
-        or (identity.get("device") is not None and actual.get("device") != identity.get("device"))
-    ):
+    if not identity:
+        return
+    # Device numbers may be recycled for a different disk and change on remount.
+    # Keep the previous check for older jobs and volumes without a UUID.
+    key = "uuid" if identity.get("uuid") else "device"
+    if (actual.get("mount") != identity.get("mount")
+            or (identity.get(key) is not None and actual.get(key) != identity.get(key))):
         raise WaitDisk(_t("Накопитель отключён или заменён; выберите его заново"))
 
 

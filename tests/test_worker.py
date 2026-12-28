@@ -152,3 +152,106 @@ def test_failed_notice_does_not_requeue_completed_file(tmp_path, monkeypatch):
     assert db.get(jid)['state'] == 'done'
     assert (tmp_path / 'out/original').read_bytes() == original.read_bytes()
     assert db.claim_next() is None
+
+
+@pytest.mark.parametrize('side', ['source_volume', 'volume'])
+def test_external_disconnect_during_copy_preserves_parts_until_same_drive_returns(tmp_path, monkeypatch, side):
+    import errno
+    import json
+    from flow import safety, storage, worker
+
+    src, dest = tmp_path / 'input', tmp_path / 'output'
+    data = b'file' * 400000
+    src.write_bytes(data)
+    disk = {'mount': str(dest if side == 'volume' else src), 'device': 42}
+    connected = dict(disk)
+
+    def identity(path):
+        if Path(path).is_relative_to(disk['mount']):
+            if not connected:
+                raise safety.WaitDisk("detached")
+            return connected
+        return {}
+
+    monkeypatch.setattr(safety, 'volume_identity', identity)
+    monkeypatch.setattr(storage, 'clone_local', lambda *_: False)
+    db = Database()
+    jid = db.add('upload', str(src), src.name, str(dest), {**config(), side: disk, 'delete_original': True})
+    progress = worker.Executor.upload_progress
+
+    def unplug(ex, message):
+        progress(ex, message)
+        if json.loads(message)["stats"]["bytes"] == 1024**2:
+            connected.clear()
+            raise OSError(errno.EIO, 'write failed between checks')
+
+    with monkeypatch.context() as m:
+        m.setattr(worker.Executor, 'upload_progress', unplug)
+        perform(db.claim_next())
+    assert db.get(jid)['state'] == 'waiting_disk'
+    assert not db.get(jid)['meta']['network_retry'].get('failures')
+    partial, = dest.glob('.flow-*.part')
+    assert partial.read_bytes() == data[:1024**2]
+    assert not (dest / src.name).exists() and src.read_bytes() == data
+
+    connected.update(disk, device=43)
+    db.update(jid, next_try=0)
+    perform(db.claim_next())
+    assert db.get(jid)['state'] == 'waiting_disk'
+    assert src.exists() and partial.exists() and not (dest / src.name).exists()
+
+    connected.update(disk)
+    db.update(jid, next_try=0)
+    perform(db.claim_next())
+    assert db.get(jid)['state'] == 'done'
+    assert (dest / src.name).read_bytes() == data
+    assert not partial.exists() and not src.exists()
+
+
+def test_io_error_with_mounted_drive_is_not_misreported_as_disconnect(tmp_path, monkeypatch):
+    import errno
+    from flow import worker
+
+    src = tmp_path / 'input'
+    src.write_bytes(b'keep')
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.EIO, 'bad sector')
+
+    monkeypatch.setattr(worker, 'transfer', fail)
+    db = Database()
+    jid = db.add('upload', str(src), src.name, str(tmp_path / 'out'), {**config(), 'delete_original': True})
+    perform(db.claim_next())
+    assert db.get(jid)['state'] == 'error'
+    assert src.read_bytes() == b'keep'
+
+
+def test_fresh_worker_requeues_all_interrupted_transfer_kinds_with_progress(tmp_path):
+    """Run real startup in another process, stopping before it dispatches a transfer."""
+    import subprocess
+    import sys
+
+    db = Database()
+    # A current profile has already migrated its legacy torrent queue.
+    db.set_setting("torrent_downloads_restored", True)
+    jobs = {}
+    for kind, state in [('direct', 'downloading'), ('video', 'processing'), ('torrent', 'downloading'),
+                        ('upload', 'uploading'), ('cloud', 'verifying'), ('variant', 'processing')]:
+        jid = db.add(kind, 'synthetic', kind, str(tmp_path), {'name': kind}, {'resume_marker': kind})
+        db.update(jid, state=state, bytes_done=1024, bytes_total=8192, progress=.125,
+                  speed=1024, eta=7, attempts=1)
+        partial = Path(config()['temp_dir']) / jid / 'pending.part'
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        partial.write_bytes(kind.encode())
+        jobs[jid] = (db.get(jid), partial)
+    subprocess.run([sys.executable, '-c', '''
+from flow import worker, menubar
+menubar.MenuSupervisor.poll = lambda self: worker.STOP.set()
+worker.worker()
+'''], check=True, timeout=15)
+    for jid, (prior, partial) in jobs.items():
+        job = db.get(jid)
+        assert job['state'] == 'queued' and job['speed'] == job['eta'] == 0
+        for key in ('kind', 'progress', 'bytes_done', 'bytes_total', 'attempts', 'options', 'meta'):
+            assert job[key] == prior[key]
+        assert partial.read_bytes() == job['kind'].encode()
