@@ -641,3 +641,57 @@ def test_disconnect_while_setting_up_does_not_send_location(transmission, tmp_pa
     assert not transmission.started
     if phase == "ensure":
         assert not target.exists()
+
+
+@pytest.mark.parametrize("interruption", [False, True])
+def test_only_recheck_lost_progress_on_owned_torrent(transmission, tmp_path, monkeypatch, interruption):
+    db, jid = add(tmp_path, "keep")
+    db.update_meta(jid, torrent_directory=str(tmp_path), incomplete_torrent_inventory=True)
+    db.update(jid, bytes_done=2, bytes_total=3)
+    transmission.directory = tmp_path
+    observed = []
+
+    def recheck(tid, guard):
+        observed.append(db.get(jid)["state"])
+        if interruption and len(observed) == 1:
+            db.control(jid, "pause")
+        guard()
+        transmission.files[1]["bytesCompleted"] = 2
+
+    start = transmission.start
+
+    def download(tid, *, guard):
+        assert db.get(jid)["bytes_done"] == 2
+        start(tid, guard=guard)
+
+    monkeypatch.setattr(transmission, "recheck", recheck, raising=False)
+    monkeypatch.setattr(transmission, "start", download)
+    perform(db.claim_next())
+    if interruption:
+        assert db.get(jid)["state"] == "paused"
+        assert not transmission.started
+        db.control(jid, "resume")
+        perform(db.claim_next())
+    assert observed == ["verifying"] * (2 if interruption else 1)
+    assert db.get(jid)["state"] == "done"
+    assert "torrent_recheck_pending" not in db.get(jid)["meta"]
+    assert not transmission.running
+
+
+def test_recheck_waits_for_hashing_and_never_starts_transfer(monkeypatch):
+    from flow.torrent import Transmission
+
+    tr = Transmission()
+    statuses = iter([1, 2, 0])
+    calls = []
+
+    def rpc(method, args):
+        calls.append(method)
+        if method == "torrent-get":
+            assert "files" not in args["fields"]
+            return {"torrents": [{"status": next(statuses), "error": 0}]}
+
+    monkeypatch.setattr(tr, "call", rpc)
+    monkeypatch.setattr("flow.torrent.time.sleep", lambda _: None)
+    tr.recheck("fixture", lambda: None)
+    assert calls == ["torrent-verify", "torrent-get", "torrent-get", "torrent-get"]

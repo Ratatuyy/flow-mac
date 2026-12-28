@@ -245,6 +245,27 @@ class Transmission:
     def pause(self, tid):
         self.call("torrent-stop", {"ids": [tid]})
 
+    def recheck(self, tid, guard):
+        """Ask the stopped torrent to hash its files. Do not fetch file lists on every poll."""
+        from .handoff import checkpoint
+
+        self.call("torrent-verify", {"ids": [tid]})
+        while True:
+            guard()
+            checkpoint()
+            reply = self.call("torrent-get", {"ids": [tid], "fields": ["status", "error"]})
+            results = reply.get("torrents", [])
+            if len(results) != 1:
+                raise FlowError(_t("Торрент отсутствует в отдельной службе Flow"))
+            if results[0].get("error") == 3:
+                raise FlowError(_t("Transmission не смог записать данные. Проверьте папку и свободное место."))
+            status = results[0].get("status")
+            if status == 0:
+                return
+            if status not in (1, 2):
+                raise TorrentRetry(_t("Transmission не подтвердил остановку. Файлы сохранены."))
+            time.sleep(0.25)
+
 
 def _check_profile(session):
     # Never reconfigure a personal Transmission instance on an occupied RPC port.

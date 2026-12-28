@@ -593,11 +593,27 @@ class Executor:
             chosen = self.options.get("torrent_files")
             if chosen is not None:
                 tr.select(tid, chosen)
+                chosen = set(chosen)
             info = tr.info(tid)
+            recorded = self.job["bytes_done"] or 0
+            if (owned and (self.job["meta"].get("incomplete_torrent_inventory")
+                           or self.job["meta"].get("torrent_recheck_pending"))
+                    and recorded > 0 and info["percentDone"] < 1
+                    and recorded > sum(f.get("bytesCompleted", 0) for i, f in enumerate(info["files"])
+                                       if chosen is None or i in chosen)):
+                # A crashed daemon can leave valid pieces without a recent
+                # resume file. Verify them before reserving space or starting
+                # network traffic. A normal pause already saved its inventory.
+                self.guard()
+                self.state("verifying")
+                self.db.update_meta(self.job["id"], torrent_recheck_pending=True)
+                tr.recheck(tid, self.guard)
+                info = tr.info(tid)
             wanted = [f for i, f in enumerate(info["files"]) if chosen is None or i in chosen]
             total_size = sum(f["length"] for f in wanted)
             meta = {**self.db.get(self.job["id"])["meta"], "torrent_total_bytes": total_size,
                     "torrent_downloaded_bytes": sum(f.get("bytesCompleted", 0) for f in wanted)}
+            meta.pop("torrent_recheck_pending", None)
             self.db.update(self.job["id"], meta=meta)
             expected = sum(f["length"] - f.get("bytesCompleted", 0) for f in wanted)
             if remote(self.job["dest"]):
