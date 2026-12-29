@@ -58,10 +58,13 @@ def test_browser_playlist_seek_cache_and_cleanup(tmp_path, monkeypatch):
 
     def encode(self, number):
         calls.append(number)
-        folder = self.folder / str(number)
-        folder.mkdir(exist_ok=True)
+        # Match BrowserSession._encode: only publish a complete batch. Otherwise
+        # segment(0) can return while the fake is still writing segments 1–7.
+        folder = self.folder / f"pending-{number}"
+        folder.mkdir()
         for i in range(number * b.BATCH, min((number + 1) * b.BATCH, self.count)):
             (folder / f"segment-{i:06d}.ts").write_bytes(f"own segment {i}".encode())
+        os.replace(folder, self.folder / str(number))
 
     monkeypatch.setattr(b.BrowserSession, "_encode", encode)
     manager = b.BrowserStreams()

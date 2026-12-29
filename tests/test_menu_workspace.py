@@ -1049,23 +1049,40 @@ async def test_quick_setup_chrome_needs_both_consent_and_done(app, monkeypatch, 
     monkeypatch.setattr(youtube_profile, "chrome", lambda: "Chrome.app")
     monkeypatch.setattr(youtube_profile, "open_signin", lambda: calls.append("login"))
     async with app.run_test(size=(140, 45)) as pilot:
+        async def visible(key):
+            # The fold state and its children arrive in separate UI frames.
+            async with asyncio.timeout(5):
+                while True:
+                    view = app.view()
+                    if any(field["key"] == key for field in view["fields"]):
+                        return view
+                    await pilot.pause(.03)
+
         await tab(app, pilot, "settings")
+        initial = app.screen
         await act(app, pilot, "setup-open")
-        async with asyncio.timeout(5):
-            while not any(f["key"] == "setup-youtube" for f in app.view()["fields"]):
-                await pilot.pause(.04)
-        view = await act(app, pilot, "setup-youtube", "check", True)
+        await visible("setup-youtube")
+        await act(app, pilot, "setup-youtube", "check", True)
+        view = await visible("setup-youtube-login")
         assert not calls and not any(f["key"] == "setup-youtube-use" for f in view["fields"])
-        view = await act(app, pilot, "setup-youtube-login")
+        await act(app, pilot, "setup-youtube-login")
+        view = await visible("setup-youtube-use")
         assert calls == ["login"] and not find(view, "setup-youtube-use")["on"]
         assert "Safari" in find(view, "setup-youtube-use")["text"]
         if select:
             await act(app, pilot, "setup-youtube-use", "check", True)
-        for _ in range(3):
-            view = await act(app, pilot, "setup-next")
+        for step in range(1, 4):
+            await act(app, pilot, "setup-next")
+            async with asyncio.timeout(5):
+                while app.screen.step != step:
+                    await pilot.pause(.03)
+        view = await visible("setup-result")
         assert ("Chrome" in find(view, "setup-result")["text"]) is select
         assert config()["youtube_safari"] and not config()["youtube_chrome_flow"]
         await act(app, pilot, "setup-next" if finish else "setup-cancel")
+        async with asyncio.timeout(5):
+            while app.screen is not initial:
+                await pilot.pause(.03)
         assert config()["youtube_safari"] is not (select and finish)
         assert config()["youtube_chrome_flow"] is (select and finish)
 
