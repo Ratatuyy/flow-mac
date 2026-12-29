@@ -232,6 +232,83 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(clicks == [90, 400], "Timeline click changed: \(clicks)")
 }
 
+@MainActor private func verifyMovieFrames(_ app: Delegate) async {
+    let hub = app.model.hub
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 9, bitsPerSample: 8,
+                                  samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+                                  bytesPerRow: 0, bitsPerPixel: 0)!
+    for y in 0..<9 {
+        let color = NSColor(deviceRed: 0.2, green: y < 6 ? 0.68 : 0.31, blue: 0.76, alpha: 1)
+        for x in 0..<16 { bitmap.setColor(color, atX: x, y: y) }
+    }
+    let jpeg = bitmap.representation(using: .jpeg, properties: [:])!.base64EncodedString()
+    func frame(_ payload: String) -> CGImage? {
+        let raw = #"{"thumbnail":"test","jpeg":"\#(payload)"}"#
+        guard case .thumbnail("test", let image) = try! JSONDecoder().decode(WorkspaceEvent.self, from: Data(raw.utf8))
+            else { preconditionFailure("Thumbnail interpreted as a form") }
+        return image
+    }
+    guard let image = frame(jpeg) else { preconditionFailure("Valid JPEG dropped") }
+    precondition(frame("") == nil && frame("invalid") == nil)
+    var requests: [(id: String, time: Double?)] = []
+    hub.frameFixture = { id, screen, time in
+        precondition(screen == "scrub")
+        requests.append((id, time))
+    }
+    defer { hub.movieFrames.clear(); hub.frameFixture = nil }
+    let state = """
+    {"seq":6,"page":"library","modal":"WatchActions","screen":"scrub","revision":"6",
+     "choices":"6","notice":"","warning":false,"fields":[
+       {"id":"item","key":"watch-item","kind":"text","depth":0,"disabled":false,
+        "facts":{"frameSource":"local"},
+        "media":[{"name":"Landscape","folder":false,"caption":"2:00  ·  MP4","kind":"video","duration":120}]},
+       {"id":"iina","key":"play-iina","kind":"button","depth":0,"disabled":false},
+       {"id":"end","key":"watch-dismiss","kind":"button","text":"Close","depth":0,"disabled":false}]}
+    """
+    hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(state.utf8))
+    try? await Task.sleep(nanoseconds: 580_000_000)
+    func surface(_ view: NSView) -> NSView? {
+        if view.identifier?.rawValue == "movie-frame-preview" { return view }
+        return view.subviews.lazy.compactMap(surface).first
+    }
+    let panel = app.panel
+    let bounds = panel.frame
+    guard let bar = surface(app.host.view) else { preconditionFailure("Timeline lost its drag surface") }
+    func scrub(_ event: NSEvent.EventType, _ fraction: Double) {
+        let p = bar.convert(NSPoint(x: bar.bounds.width * fraction, y: bar.bounds.midY), to: nil)
+        panel.sendEvent(NSEvent.mouseEvent(with: event, location: p, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+    }
+    scrub(.leftMouseDown, 0.1)
+    try? await Task.sleep(nanoseconds: 170_000_000)
+    precondition(requests.count == 1 && abs(requests[0].time! - 12) < 0.5)
+    scrub(.leftMouseDragged, 0.5)
+    scrub(.leftMouseDragged, 0.95)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    precondition(requests.count == 1, "Overlapping frame decodes")
+    hub.movieFrames.receive(requests[0].id, image)
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    precondition(requests.count == 2 && abs(requests[1].time! - 114) < 0.5)
+    hub.movieFrames.receive(requests[1].id, image)
+    try? await Task.sleep(nanoseconds: 220_000_000)
+    precondition(panel.frame == bounds && hub.movieFrames.image != nil, "Preview resized the sheet")
+    capture(app.host, "watch-frame")
+    scrub(.leftMouseUp, 0.95)
+    try? await Task.sleep(nanoseconds: 210_000_000)
+    precondition(hub.movieFrames.image == nil)
+    hub.movieFrames.aim(at: 15, screen: "scrub", local: false)
+    hub.movieFrames.aim(at: 16, screen: "scrub", local: false)
+    try? await Task.sleep(nanoseconds: 110_000_000)
+    precondition(requests.count == 2, "Cloud request issued while scrubbing")
+    try? await Task.sleep(nanoseconds: 280_000_000)
+    precondition(requests.count == 3 && requests[2].time == 16)
+    hub.movieFrames.clear()
+    precondition(requests.count == 4 && requests[3].id == requests[2].id && requests[3].time == nil)
+    hub.movieFrames.receive(requests[2].id, image)
+    precondition(hub.movieFrames.image == nil, "A cancelled cloud frame leaked into the next screen")
+}
+
 @MainActor private func verifyHistory(_ panel: NSPanel, model: Model) async {
     let zoom = HistoryViewport(source: "download", start: 10, end: 15, page: 0, pages: 0, zoomed: true)
     let seconds = GraphFrame(line: [GraphPoint(age: 60, value: 10, at: 10),
@@ -294,7 +371,33 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(commands.compactMap { $0["action"] as? String } == ["zoom", "older", "newer"])
 }
 
+@MainActor private func verifyTransferFeedback() {
+    func table(_ values: [String: Any]) -> Field {
+        var raw: [String: Any] = ["id":"t","key":"jobs","kind":"table","disabled":false,"depth":0]
+        raw.merge(values) { _, new in new }
+        return try! JSONDecoder().decode(Field.self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+    let previous = table(["rows":[["One"], ["Two"]],
+                          "transfers":[["id":"1","state":"verifying","fraction":1.0,"at":1],
+                                       ["id":"2","state":"paused","at":1]]])
+    let empty = table(["rows":[]])
+    let missing = TransferEffect.changes(from: previous, to: empty)
+    precondition(missing.finish == nil && missing.dust == nil)
+    let done = table(["rows":[["One"]], "finishedIDs":["1"], "removedIDs":["2"],
+                      "transfers":[["id":"1","state":"done","at":2]]])
+    let change = TransferEffect.changes(from: previous, to: done)
+    precondition(change.finish?.title == "One" && change.dust?.title == "Two")
+    precondition(change.dust?.removed?.index == 1)
+    let duplicate = TransferEffect.changes(from: done, to: done)
+    precondition(duplicate.dust == nil && duplicate.finish == nil)
+    let history = table(["key":"history-table","rows":[["Item"]],"rowIDs":["h"]])
+    let forgotten = table(["key":"history-table","rows":[],"removedIDs":["h"]])
+    precondition(TransferEffect.changes(from: history, to: forgotten).dust?.title == "Item")
+    precondition(TransferEffect.changes(from: previous, to: forgotten).dust == nil)
+}
+
 @MainActor func smoke(_ app: Delegate) {
+    verifyTransferFeedback()
     func packageHeight(_ states: [String], _ fraction: Double?) -> CGFloat {
         let rows = states.map { ["Test", $0] }
         let view = NSHostingView(rootView: PackageRows(rows: rows, tint: .green, ink: .white, fraction: fraction)
@@ -839,6 +942,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
           {"id":"end","key":"watch-dismiss","kind":"button","text":"Закрыть","depth":0,"disabled":false}
         """)
         precondition(panel.frame.height < 320)
+        await verifyMovieFrames(app)
         // Exercise the real Watch footer and a short, widely spaced normalized series.
         let watching = """
         {"seq":7,"page":"library","modal":"WatchActions","screen":"movie","revision":"7",

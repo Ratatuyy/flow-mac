@@ -186,6 +186,18 @@ class Handler(BaseHTTPRequestHandler):
         if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
             self.reply(403, {"error": _t("Неверный адрес сервера")})
             return None
+        if parsed.path == "/frame-media" and self.command in ("GET", "HEAD"):
+            from .watch_library import share_params
+            frame = getattr(self.server, "frame", None)
+            if not frame or not frame.accept(query.get("key", [""])[0]):
+                self.reply(403, {})
+                return None
+            # The scoped key grants only this lease, never arbitrary paths
+            # or a caller-supplied share, root or prepared cache key.
+            self.frame = frame
+            self.root = frame.root
+            self.share_args = share_params(frame.root)
+            return parsed, query
         provided = query.get("token", [""])[0]
         if not provided.isascii() or not hmac.compare_digest(provided, token()):
             self.reply(403, {"error": _t("Откройте просмотр командой flow watch")})
@@ -311,6 +323,14 @@ class Handler(BaseHTTPRequestHandler):
                         "timeline": True,
                     },
                 )
+            elif parsed.path == "/frame-media":
+                if not self.server.frame_slots.acquire(blocking=False):
+                    self.reply(429, {})
+                    return
+                try:
+                    self.media(self.frame.rel, frame=self.frame)
+                finally:
+                    self.server.frame_slots.release()
             elif parsed.path == "/media":
                 self.media(
                     safe_relative(q.get("path", [""])[0]), prefill=(16 if q.get("prebuffer") == ["1"] else 1) * 1024**2,
@@ -342,6 +362,11 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as e:
+            if parsed.path == "/frame-media":
+                if not self.streaming_started:
+                    self.reply(404, {})
+                self.close_connection = True
+                return
             problem = cloud_problem(e)
             if parsed.path == '/api/list' and isinstance(e, drive_links.MissingLink):
                 problem['missing'] = True
@@ -381,7 +406,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data = json.loads(self.rfile.read(length))
-            if parsed.path == "/api/browser-sample":
+            if parsed.path == "/api/frame":
+                from .safety import remote
+                from .watch_frames import FrameLease
+                from .watch_library import VIDEO
+                rel = safe_relative(data["path"])
+                if (self.root != data["root"] or not remote(self.root)
+                        or Path(rel).suffix.lower() not in VIDEO or type(data["size"]) is not int
+                        or data["size"] <= 0):
+                    self.reply(400, {})
+                    return
+                frame = FrameLease(self.root, rel, data["size"], data.get("id"))
+                self.server.frame = frame
+                self.reply(200, {"key": frame.key})
+            elif parsed.path == "/api/browser-sample":
                 rel = safe_relative(str(data["path"]))
                 if not rel:
                     raise FlowError(_t("Выберите видео"))
@@ -525,7 +563,16 @@ class Handler(BaseHTTPRequestHandler):
             self.server.active_streams.discard(reader)
             self.server.original_slots.release()
 
-    def media(self, rel, *, prefill=1024**2, prepared_key=''):
+    def disconnected(self):
+        import select
+        import socket
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            return bool(ready) and not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except (OSError, ValueError):
+            return True
+
+    def media(self, rel, *, prefill=1024**2, prepared_key='', frame=None):
         if not rel:
             raise FlowError(_t("Выберите файл"))
         path = join(self.root, rel)
@@ -543,6 +590,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise FlowError(_t('Подготовленная копия больше недоступна. Повторите открытие или подготовку.'))
         else:
             info = snapshot[1] if snapshot else media_info(path)
+        if frame and (not info or info.get("IsDir") or info.get("Size") != frame.size
+                      or info.get("CanDownload") is False or info.get("Unavailable")
+                      or (frame.file_id and info.get("ID") != frame.file_id)):
+            self.reply(404, {})
+            return
         if not info or info.get("IsDir"):
             problem = {
                 "code": "not_found",
@@ -593,6 +645,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         prepared = getattr(self.server, 'prepared', None)
         local = prepared.ready(path, info) if prepared else None
+        if frame:
+            # No playback counters, player pin, error cache or parallel
+            # readahead. A preview is a best-effort bounded range read.
+            from .watch_frames import frame_blocks
+            blocks = frame_blocks(self, frame, path, info, access, local, start, count)
+            try:
+                for block in blocks:
+                    if not self.streaming_started:
+                        headers()
+                    self.wfile.write(block)
+                if not self.streaming_started:
+                    self.reply(404, {})
+            finally:
+                blocks.close()
+                self.close_connection = True
+            return
         playback = getattr(self.server, 'playback', None)
         if playback:
             playback.source(path, 'local' if local else 'cloud', size)
@@ -642,23 +710,14 @@ class Handler(BaseHTTPRequestHandler):
                     "30s",
                 ]
 
-            def disconnected():
-                import select
-                import socket
-                try:
-                    ready, _, _ = select.select([self.connection], [], [], 0)
-                    return bool(ready) and not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
-                except (OSError, ValueError):
-                    return True
-
             if source:
                 # Read ahead with bounded parallel ranges; mpv also prepares
                 # a reserve measured in playback time.
                 reader = ParallelCloudStream(range_command, count, prefill=1024**2,
-                    chunk=4 * 1024**2, workers=8, lookahead=32, cancelled=disconnected,
+                    chunk=4 * 1024**2, workers=8, lookahead=32, cancelled=self.disconnected,
                     fetch=lambda offset, length, stop: source.read(start + offset, length, stop))
             else:
-                reader = ParallelCloudStream(range_command, count, prefill=prefill, cancelled=disconnected)
+                reader = ParallelCloudStream(range_command, count, prefill=prefill, cancelled=self.disconnected)
             active = getattr(self.server, "active_streams", set())
             active.add(reader)
             stream = iter(reader)
@@ -750,6 +809,8 @@ class WatchServer(ThreadingHTTPServer):
         self.prepared = WatchCache()
         from .playback_stats import PlaybackStats
         self.playback = PlaybackStats()
+        self.frame = None
+        self.frame_slots = threading.BoundedSemaphore(2)
         self.info_slot = threading.BoundedSemaphore(1)
         from .folder_totals import FolderTotals
         self.folder_totals = FolderTotals()

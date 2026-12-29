@@ -39,6 +39,8 @@
 |---|---|---|
 | Значок, сводка, цвет и размеры окна | `menubar.py` → `Snapshot` → `Dashboard`, `MenuPanel` в `MenuBar.swift` | `test_menubar.py`, `MenuSmoke.swift` |
 | Форма, навигация и команды | `ui.py` → `menu_ui.py` → `WorkspacePage`, `FormBody` в `MenuWorkspace.swift` | `test_menu_workspace.py` |
+| Завершение и удаление | `ui.py`, `menu_ui.py`, `menubar.py` → `TransferEffects.swift` | `test_menu_row_events.py`, `MenuSmoke.swift` |
+| Кадр под указателем | `MovieFrames` → `menu_ui.py` → `watch_frames.py`, `watch.py` | `test_watch_frames.py`, `test_watch_shared.py`, `MenuSmoke.swift` |
 | Период и увеличение истории | `history.py` → `Details` → `HistoryNavigation` → `SpeedGraph` | `test_detail_history.py`, `MenuSmoke.swift` |
 | Сведения о пирах | `torrent.py` → `worker.py` → `torrent_stats.py` → `meta.torrent_stats` | `test_torrent_stats.py`, `test_torrent.py` |
 

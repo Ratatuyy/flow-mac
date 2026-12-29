@@ -1343,6 +1343,7 @@ async def test_watch_play_button_uses_selected_second_without_overwriting_resume
             view = await open_clip(pilot)
             item = find(view, "watch-item")["media"][0]
             assert item["duration"] == 120 and item["fraction"] == 20 / 120
+            assert find(view, "watch-item")["facts"]["frameSource"] == "drive"
             for bad in (-1, 120, True, "10"):
                 assert not app.apply(request(view, player, value=bad))
             await act(app, pilot, player, value=at)
@@ -1351,6 +1352,7 @@ async def test_watch_play_button_uses_selected_second_without_overwriting_resume
                     await pilot.pause(.03)
             status = find(app.view(), "playback-status")
             assert status["buffered"] == .4 and status["progress"] == .15
+            assert float(status["facts"]["duration"]) == 120
             assert status["facts"]["stalls"] == "2" and status["facts"]["received"].startswith("500")
             assert len(status["samples"]) == 2
             assert status["automatic"] and status["period"] == 0
@@ -1508,6 +1510,7 @@ async def test_return_to_local_viewing_from_another_root_or_tab_and_pause_when_h
         await pilot.pause(.25)
         view = app.view()
         assert find(view, "playback-status")["facts"]["dropped"] == "4"
+        assert find(view, "watch-item")["facts"]["frameSource"] == "local"
         assert find(view, "playback-status")["facts"]["status"] == "Пауза"
         assert find(view, "playback-status")["paused"]
         assert not {f["key"] for f in view["fields"]} & {"play-web", "download-video", "show-in-finder"}

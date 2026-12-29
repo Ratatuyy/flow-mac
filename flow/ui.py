@@ -1518,6 +1518,8 @@ class FlowApp(App):
                 cursor = table.cursor_row
                 selected_id = (table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
                                if table.row_count else None)
+                if selector == "#jobs" and self.companion:
+                    self.track_queue_changes(getattr(table, "menu_progress", {}), by_id)
                 if selector == "#jobs" and self.companion and rows:
                     # Follow a just-finished item once. A manually selected
                     # paused or already completed row stays selected.
@@ -1818,6 +1820,9 @@ class FlowApp(App):
         if Database().control(jid, action) is False:
             self.refresh_queue()
             return
+        if action == "remove" and self.companion:
+            # The worker may still be writing. Wait for its terminal state.
+            self.removing_jobs.add(jid)
         if action in ("resume", "queue", "remove"):
             self.start_worker()
         self.refresh_queue()
@@ -1914,11 +1919,7 @@ class FlowApp(App):
                 self.push_screen(Details(self.selected_job(action == "history-details"),
                                          from_history=self.companion and action == "history-details"))
             elif action == "forget":
-                j = self.selected_job(True)
-                self.push_screen(
-                    Confirm(_t("Удалить только запись из истории? Файлы останутся.")),
-                    lambda yes: self.forget(j["id"]) if yes else None,
-                )
+                self.confirm_forget(self.selected_job(True)["id"])
             elif action == "save-settings":
                 self.save_settings()
             elif action == "doctor":
@@ -3069,8 +3070,16 @@ class FlowApp(App):
             start_if_enabled()
         self.notify(_t("Настройки сохранены"))
 
+    def confirm_forget(self, jid):
+        self.push_screen(
+            Confirm(_t("Удалить только запись из истории? Файлы останутся.")),
+            lambda yes: self.forget(jid) if yes else None,
+        )
+
     def forget(self, jid):
-        Database().control(jid, "forget")
+        accepted = Database().control(jid, "forget")
+        if self.companion and accepted is not False:
+            self.note_row_event("history-table", "removedIDs", jid)
         self.refresh_queue()
 
     @work(thread=True)

@@ -82,6 +82,36 @@ def watching(library, tmp_path):
         server.server_close()
 
 
+def test_frame_key_bound_to_video_budget_and_live_access(watching, library):
+    server, client = watching
+    data = {"root": library.root, "path": library.entry["Path"],
+            "id": library.entry["ID"], "size": library.entry["Size"]}
+    params = {"share": library.share}
+
+    def issue():
+        return client.post("/api/frame", params=params, json=data).json()["key"]
+
+    def read(key):
+        return client.get("/frame-media", params={"key": key, "path": "ignored.mp4"},
+                          headers={"Range": "bytes=4-11"})
+
+    assert client.post("/api/frame", params={**params, "token": "bad"}, json=data).status_code == 403
+    assert client.post("/api/frame", json=data).status_code == 400
+    old = issue()
+    current = issue()
+    assert read(old).status_code == 403
+    assert read(current).content == library.payload[4:12]
+    assert server.frame.remaining == 12 * 1024**2 - 8
+    server.frame.remaining = 0
+    assert read(current).status_code == 403
+    current = issue()
+    library.movie["capabilities"]["canDownload"] = False
+    assert not read(current).is_success
+    assert library.ranges == [(4, 11)]
+    server.frame.deadline = 0
+    assert read(current).status_code == 403
+
+
 def test_share_scopes_api_player_browser_and_history(watching, library, monkeypatch):
     server, client = watching
     shared = {"share": library.share}

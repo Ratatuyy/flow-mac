@@ -34,6 +34,7 @@ from .history import history_window, trend_rate
 from .history_view import HistoryGraph, clock
 from .menubar import menu_theme, time_text
 from .playback_view import PlaybackGraph
+from .watch_frames import FrameRequests, frame_source
 from .watch_library import download_root, media_kind
 from .queue_view import QueueTotals
 from .safety import FlowError, redacted, remote
@@ -232,6 +233,7 @@ def playback_field(screen, graph):
                  reserve=video_clock(reserve) if reserve is not None else "—")
     if duration and at is not None and screen.browser.show_progress:
         facts["time"] = video_clock(at) + " / " + video_clock(duration)
+        facts["duration"] = str(duration)
         result["progress"] = min(1, max(0, at/duration))
         if reserve is not None:
             result["buffered"] = min(1, max(result["progress"], (at + reserve) / duration))
@@ -430,6 +432,8 @@ class Workspace(FlowApp):
         self.expiry = 0
         self.visible_panel = True
         self.queue_plot = None
+        self.removing_jobs = set()
+        self.row_events = {}
         self.plot_key = None
         self.picker = None
         self.pick_event = threading.Event()
@@ -495,6 +499,24 @@ class Workspace(FlowApp):
         self.dropped_local = set() if all(torrent) else set(paths)
         draft.load_text(value)
         return True
+
+    def note_row_event(self, table, key, jid):
+        # Several revisions may be sent before the native side accepts a
+        # post-dialog page. Keep the ID briefly, never the underlying record.
+        self.row_events[table, key, jid] = time.monotonic() + 1
+
+    def track_queue_changes(self, previous, jobs):
+        # display_group may keep a completed sibling or drop the entire batch.
+        # Use the worker's actual state, never progress or the row position.
+        completed = ("done", "seeding")
+        for jid, row in previous.items():
+            state = jobs.get(jid, {}).get("state")
+            if state in completed and row["state"] not in completed:
+                self.note_row_event("jobs", "finishedIDs", jid)
+            elif state == "cancelled" and jid in self.removing_jobs:
+                self.note_row_event("jobs", "removedIDs", jid)
+            if state in (None, "done", "cancelled"):
+                self.removing_jobs.discard(jid)
 
     def selected_chart(self, jid, state):
         # None follows the active phase, 0 is an explicit all-time choice,
@@ -605,6 +627,12 @@ class Workspace(FlowApp):
             active = widget.index if isinstance(widget, ListView) else widget.cursor_row
             opts = [k for k, _ in content]
             data = dict(kind="table", rows=[cells for _, cells in content], index=active)
+            if name == "history-table":
+                data["rowIDs"] = opts
+            if name in ("jobs", "history-table"):
+                for table, key, jid in self.row_events:
+                    if table == name:
+                        data.setdefault(key, []).append(jid)
             if name == "jobs":
                 data["transfers"] = [widget.menu_progress[jid] for jid in opts]
                 selected = opts[active] if 0 <= active < len(opts) else None
@@ -695,6 +723,8 @@ class Workspace(FlowApp):
                 data["media"] = [media_info(browser, entry) for entry in browser.shown]
         if name in {"watch-item", "watch-download-path"}:
             data["media"] = [media_info(self.screen.browser, self.screen.entry)]
+            if name == "watch-item" and (source := frame_source(self.screen)):
+                data["facts"] = dict(frameSource=source)
             if name == "watch-item" and self.screen.other_root:
                 data["media"][0].update(position="", fraction=None)
         if name == "watch-status":
@@ -783,6 +813,10 @@ class Workspace(FlowApp):
 
     def view(self):
         tab = self.query_one("#tabs", TabbedContent).active or "new"
+        now = time.monotonic()
+        visible_table = {"queue": "jobs", "history": "history-table"}.get(tab)
+        self.row_events = {event: until for event, until in self.row_events.items()
+                           if until > now and event[0] == visible_table}
         modal = len(self.screen_stack) > 1
         root = self.screen if modal else self.query_one("#" + tab)
         self.actions = {}
@@ -851,6 +885,7 @@ class Workspace(FlowApp):
                     self.prewarmed = False
                     self.storage_refresh()
                 self.refresh_queue()
+                self.row_events.clear()  # Do not replay transitions from a hidden panel.
                 self.query_one("#watch-browser").refresh_positions(include_picker=True)
                 if getattr(self.screen, "monitoring", False):
                     session = getattr(self.screen, "session", None)
@@ -1020,6 +1055,16 @@ class Workspace(FlowApp):
                     return False
                 widget.value = value
         elif op == "press" and isinstance(widget, Button) and request.get("revision") == current["revision"]:
+            if widget.id == "forget" and current["page"] == "history" and not current["modal"]:
+                # Capture the selected row before another click can change it.
+                table = self.query_one("#history-table", DataTable)
+                if not table.row_count:
+                    return False
+                jid = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+                if request.get("job", jid) != jid:
+                    return False
+                self.confirm_forget(jid)
+                return True
             if widget.id in ("play-iina", "play-web") and value not in (None, ""):
                 if current["modal"] != "WatchActions" or self.screen.monitoring or self.screen.browser.opening:
                     return False
@@ -1071,6 +1116,7 @@ class Workspace(FlowApp):
 
 
 async def serve(app, stream, send):
+    frames = FrameRequests(app, send)
     serial = 0
     last = None
     last_playing = None
@@ -1086,14 +1132,19 @@ async def serve(app, stream, send):
                 if not raw:
                     break
                 request = json.loads(raw)
-                serial = request["seq"]
-                if not app.apply(request):
-                    app.notify("Please try again." if i18n.LANGUAGE == "en" else "Экран изменился. Повторите действие.",
-                               severity="warning")
-                # Allow the controller to handle the event (including a modal
-                # or a tab change) before acknowledging a native edit.
-                interactive_until = time.monotonic() + .5
-                await asyncio.sleep(.012 if request.get("op") in ("press", "choose", "check", "drop") else 0)
+                if request.get("op") == "watch-frame":
+                    await frames.submit(request)
+                else:
+                    serial = request["seq"]
+                    if not app.apply(request):
+                        app.notify("Please try again." if i18n.LANGUAGE == "en" else "Экран изменился. Повторите действие.",
+                                   severity="warning")
+                    # Allow the controller to handle the event (including a modal
+                    # or a tab change) before acknowledging a native edit.
+                    interactive_until = time.monotonic() + .5
+                    await asyncio.sleep(.012 if request.get("op") in ("press", "choose", "check", "drop") else 0)
+            if frames.task and not frames.visible():
+                await frames.stop()
             # This independent message cannot acknowledge a form edit or
             # change the current tab. It also works with the panel closed.
             playing = getattr(app, "playing", None)
@@ -1109,6 +1160,7 @@ async def serve(app, stream, send):
                     send(view)
                     last = view
     finally:
+        await frames.stop()
         app.pick_event.set()
         app.exit()
 

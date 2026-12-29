@@ -78,6 +78,7 @@ struct Snapshot: Decodable {
     var releaseUnknown: Bool? = nil
     var en = false
     var items: [Item] = []
+    var finishedIDs: [String]? = nil
     var count = 0
     var problem = false
     var theme: MenuTheme? = nil
@@ -191,6 +192,9 @@ struct Preferences: Codable {
         return row.fraction
     }
     func receive(_ value: Snapshot) {
+        if hub.route.isEmpty, !settings, hub.panel?.presented == true {
+            hub.effects.summary(data, value)
+        }
         if let previous = current, let selected,
            value.items.first(where: { $0.id == selected })?.state != previous.state {
             self.selected = nil
@@ -1226,17 +1230,25 @@ private struct Dashboard: View {
             if model.data.problem || model.failure {
                 Text(model.tr("Проверьте состояние очереди в Flow.", "Check the queue in Flow.")).foregroundStyle(.orange)
             }
+            TransferFeedback(effects: hub.effects) { _, finished in
+                if let finished, !model.data.problem {
+                    FinishNotice(title: finished.title, tint: tint, en: model.data.en).id(finished.id)
+                        .onAppear { model.requestFit.send() }
+                        .onDisappear { model.requestFit.send() }
+                } else if model.current == nil && !model.data.problem {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(model.tr("Очередь пуста", "The queue is empty")).font(.system(size: 14, weight: .medium))
+                        Text(model.tr("Здесь появятся скорость и прогресс загрузки.", "Speed and progress will appear here."))
+                            .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.vertical, 5)
+                        .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.14).delay(0.11)))
+                }
+            }
             if let job = model.current {
                 FileTitle(text: job.title, onResize: { model.requestFit.send() }).font(.system(size: 14)).id(job.id)
                 ForEach(model.prefs.sections, id: \.self) { key in
                     if !model.prefs.hidden.contains(key) { section(key, job) }
                 }
-            } else if !model.data.problem {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(model.tr("Очередь пуста", "The queue is empty")).font(.system(size: 14, weight: .medium))
-                    Text(model.tr("Здесь появятся скорость и прогресс загрузки.", "Speed and progress will appear here."))
-                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }.padding(.vertical, 5)
             }
             Divider()
             HStack(spacing: 7) {

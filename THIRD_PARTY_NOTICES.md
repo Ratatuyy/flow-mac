@@ -19,6 +19,12 @@ See the [PyInstaller license and bootloader exception](https://pyinstaller.org/e
 
 ## Dictator
 
+The menu's removal animation adapts the motion model and Metal shader from
+[SettingsDust.swift](https://github.com/TelegramMessenger/Dictator/blob/main/Sources/AgentHarnessApp/Settings/SettingsDust.swift).
+The completion mark takes inspiration from the rings and burst in
+[DictatorHeroMotion.swift](https://github.com/TelegramMessenger/Dictator/blob/main/Sources/AgentHarnessApp/Loom/DictatorHeroMotion.swift).
+Both are covered by the same MIT notice below.
+
 The Flow progress indicator and Flow Skip particle effects adapt
 [SettingsGrains.swift](https://github.com/TelegramMessenger/Dictator/blob/f780baafd3a8a3a650ea7763d68de0058f640b03/Sources/AgentHarnessApp/Settings/SettingsGrains.swift)
 and [DictatorGrainProgressView.swift](https://github.com/TelegramMessenger/Dictator/blob/f780baafd3a8a3a650ea7763d68de0058f640b03/Sources/AgentHarnessApp/Loom/DictatorGrainProgressView.swift).

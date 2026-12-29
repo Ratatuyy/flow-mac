@@ -211,6 +211,7 @@ def compile_menu():
                         "-target", platform.machine() + "-apple-macosx13.0",
                         str(Path(__file__).with_name("MenuBar.swift")),
                         str(Path(__file__).with_name("MenuWorkspace.swift")),
+                        str(Path(__file__).with_name("TransferEffects.swift")),
                         str(Path(__file__).with_name("GrainProgress.swift")), "-o", str(out)],
                        check=True, timeout=360, capture_output=True)
         out.chmod(0o700)
@@ -319,7 +320,7 @@ def menu_theme(name):
                 dark=palette.dark, followsSystem=name == "flow-dark")
 
 
-def snapshot(db, now=None):
+def snapshot(db, now=None, *, previous=None):
     now = time.time() if now is None else now
     with db.connect() as conn:
         # Read only pending jobs. Completed downloads never reappear in the status item.
@@ -327,11 +328,25 @@ def snapshot(db, now=None):
         pending = ordered([db.decode(row) for row in rows])
         pending.sort(key=lambda j: 0 if j["state"] in ACTIVE else 2 if j["state"] == "paused" else 1)
         items = [item(db, conn, job, now) for job in pending[:LIMIT]]
+        # A row can leave the short list just because priorities changed.
+        # Check only missing IDs from the last good snapshot, never scan history.
+        finished = []
+        if previous and not previous["problem"]:
+            visible = {row["id"] for row in items}
+            missing = [row["id"] for row in previous["items"] if row["id"] not in visible]
+            if missing:
+                marks = ",".join("?" for _ in missing)
+                complete = {row["id"] for row in conn.execute(
+                    f"SELECT id FROM jobs WHERE id IN ({marks}) AND state IN ('done','seeding')", missing)}
+                finished = [jid for jid in missing if jid in complete]
     from .components import installation_status
     from .updates import cached_tag, recently_verified
-    return dict(en=i18n.LANGUAGE == "en", count=len(pending), items=items, problem=False,
-                packages=installation_status(db, now), release=cached_tag(db), releaseUnknown=not recently_verified(db, now),
-                theme=menu_theme(db.setting("config", {}).get("theme")))
+    result = dict(en=i18n.LANGUAGE == "en", count=len(pending), items=items, problem=False,
+                  packages=installation_status(db, now), release=cached_tag(db), releaseUnknown=not recently_verified(db, now),
+                  theme=menu_theme(db.setting("config", {}).get("theme")))
+    if finished:
+        result["finishedIDs"] = finished
+    return result
 
 
 def open_terminal(queue):
@@ -402,7 +417,7 @@ def serve(db, helper):
             # Import-time labels and new requests must use the same language.
             return True
         try:
-            payload = snapshot(db)
+            payload = snapshot(db, previous=last)
         except (ValueError, OSError, sqlite3.Error, KeyError, TypeError):
             payload = dict(en=i18n.LANGUAGE == "en", count=0, items=[], problem=True)
         payload["problem"] |= problem

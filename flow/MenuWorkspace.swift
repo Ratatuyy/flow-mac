@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -66,6 +67,7 @@ struct Field: Decodable, Equatable, Identifiable {
     let progress, buffered: Double?
     let summary: QueueSummary?
     let transfers: [TransferReading]?
+    let rowIDs, removedIDs, finishedIDs: [String]?
     let average: String?
     let period: Int?
     let automatic: Bool?
@@ -186,22 +188,46 @@ struct Playing: Decodable, Equatable {
 enum WorkspaceEvent: Decodable {
     case page(WorkspacePage)
     case playback(Playing?)
+    case thumbnail(String, CGImage?)
 
-    private enum Keys: CodingKey { case playing }
+    private enum Keys: CodingKey { case playing, thumbnail, jpeg }
     init(from decoder: Decoder) throws {
         let record = try decoder.container(keyedBy: Keys.self)
-        if record.contains(.playing) {
+        if record.contains(.thumbnail) {
+            // Decode here on the pipe reader, never during a SwiftUI redraw.
+            // A damaged thumbnail must not terminate the controller session.
+            let id = (try? record.decode(String.self, forKey: .thumbnail)) ?? ""
+            let jpeg = try? record.decode(String.self, forKey: .jpeg)
+            self = .thumbnail(id, jpeg.flatMap(Self.decodeFrame))
+        } else if record.contains(.playing) {
             self = .playback(try record.decodeIfPresent(Playing.self, forKey: .playing))
         } else {
             self = .page(try WorkspacePage(from: decoder))
         }
+    }
+
+    private static func decodeFrame(_ jpeg: String) -> CGImage? {
+        guard !jpeg.isEmpty, jpeg.utf8.count <= 256 * 1024, let bytes = Data(base64Encoded: jpeg),
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 288,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
     }
 }
 
 // A lazy local session. The session can disappear without taking down the
 // compact monitor, the worker, playback, or the terminal.
 @MainActor final class Workspace: ObservableObject {
-    @Published var page: WorkspacePage?
+    let effects = TransferEffects()
+    @Published var page: WorkspacePage? {
+        didSet {
+            if let page, !route.isEmpty, page.page == route, panel?.presented == true {
+                effects.update(page)
+            } else if page == nil { effects.reset() }
+        }
+    }
     @Published var playing: Playing? {
         didSet { progressChanged() }
     }
@@ -217,7 +243,9 @@ enum WorkspaceEvent: Decodable {
         send("return-viewing", value: id)
     }
     @Published var failed = false
-    @Published var route = ""
+    @Published var route = "" {
+        didSet { if oldValue != route { effects.reset() } }
+    }
     @Published private(set) var openingSection: String?
     @Published private var drafts: [String: (Int, String)] = [:]
     @Published private var checks: [String: (Int, Bool)] = [:]
@@ -235,6 +263,26 @@ enum WorkspaceEvent: Decodable {
     private var exitDrag: Task<Void, Never>?
     var progressChanged: () -> Void = {}
     private let writes = DispatchQueue(label: "flow.menu.actions")
+    #if FLOW_SMOKE
+    var frameFixture: ((String, String, Double?) -> Void)?
+    #endif
+    // Frame requests are transient, independent of form edits and their acknowledgements.
+    lazy var movieFrames = MovieFrames { [weak self] id, screen, seconds in
+        guard let self else { return }
+        #if FLOW_SMOKE
+        if let frameFixture = self.frameFixture {
+            frameFixture(id, screen, seconds)
+            return
+        }
+        #endif
+        guard let input = self.input else { return }
+        let request: [String: Any] = ["op": "watch-frame", "id": id, "screen": screen,
+                                      "value": seconds.map { $0 as Any } ?? NSNull()]
+        guard var line = try? JSONSerialization.data(withJSONObject: request) else { return }
+        line.append(10)
+        let bytes = line
+        self.writes.async { try? input.write(contentsOf: bytes) }
+    }
 
     func prepare() {
         if child == nil { start(preparing: true) }
@@ -263,6 +311,10 @@ enum WorkspaceEvent: Decodable {
     }
 
     func visible(_ yes: Bool) {
+        if !yes {
+            effects.reset()
+            movieFrames.clear()
+        }
         if child != nil { send("visible", value: yes) }
     }
 
@@ -297,6 +349,7 @@ enum WorkspaceEvent: Decodable {
     }
 
     func stop() {
+        movieFrames.clear()
         if let input { writes.async { try? input.close() } }
         input = nil
         child = nil
@@ -359,6 +412,7 @@ enum WorkspaceEvent: Decodable {
                         guard let self, self.child === process else { return }
                         switch event {
                         case .playback(let movie): self.playing = movie
+                        case .thumbnail(let id, let image): self.movieFrames.receive(id, image)
                         case .page(let view): self.receive(view)
                         }
                     }
@@ -378,6 +432,10 @@ enum WorkspaceEvent: Decodable {
         // A stale response cannot clear an optimistic edit. Its replacement
         // has not arrived yet, so doing so would briefly restore old text.
         guard view.seq >= seq else { return }
+        if page?.modal == "WatchActions" &&
+            (page?.screen != view.screen || view.field("watch-item")?.facts?["frameSource"] == nil) {
+            movieFrames.clear()
+        }
         if previewPalette != nil { previewPalette = nil }
         if !drafts.isEmpty { drafts = drafts.filter { $0.value.0 > view.seq } }
         if !checks.isEmpty { checks = checks.filter { $0.value.0 > view.seq } }
@@ -470,6 +528,7 @@ enum WorkspaceEvent: Decodable {
         let selectingJob = op == "choose" && jobs?.id == id
         if selectingJob || op == "press" {
             event["job"] = jobs?.jobID(at: selectingJob ? value as? Int : nil)
+                ?? origin?.field("history-table").flatMap { $0.cardID(at: $0.index ?? -1) }
         }
         guard var line = try? JSONSerialization.data(withJSONObject: event) else { seq -= 1; return }
         if op == "edit", let text = value as? String { drafts[id] = (seq, text) }
@@ -1446,6 +1505,7 @@ private struct FormBody: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var showTotals = false
     @State private var startTime: Double?
+    @State private var frameCutout: CGRect?
     // Keep links local to this sheet. Send only the submitted value, never
     // individual edits or a stale snapshot from the shared editor cache.
     @State private var watchLink = ""
@@ -1633,7 +1693,7 @@ private struct FormBody: View {
                 }
                 .indicatorMargins(top: topInset, bottom: 16)
                 .mask {
-                    VStack(spacing: 0) {
+                    let edges = VStack(spacing: 0) {
                         LinearGradient(stops: [
                             .init(color: .clear, location: 0),
                             .init(color: .black.opacity(0.09), location: 0.56),
@@ -1643,6 +1703,20 @@ private struct FormBody: View {
                         Color.black
                         LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 16)
                     }
+                    // Clear the full row behind the moving preview, so bits of a title,
+                    // time or action never stick out from under the thumbnail.
+                    if movieSheet {
+                        edges.overlay(alignment: .topLeading) {
+                            if let cutout = frameCutout {
+                                Rectangle().frame(height: cutout.height)
+                                    .offset(y: cutout.minY)
+                                    .blendMode(.destinationOut)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .compositingGroup()
+                        .animation(reduced ? nil : .easeOut(duration: 0.12), value: frameCutout != nil)
+                    } else { edges }
                 }
                 .padding(.trailing, -14)
                 .onChange(of: page.field("playback-status") != nil) { _ in
@@ -1678,6 +1752,18 @@ private struct FormBody: View {
                     }
                 }.onDisappear { scrollTarget.stop() }
             }.frame(maxHeight: pinList ? documentHeight : nil)
+                .overlayPreferenceValue(MovieFrameAnchor.self) { target in
+                    ZStack {
+                        if let target, let source = page.field("watch-item")?.facts?["frameSource"] {
+                            MovieFrameBubble(frames: hub.movieFrames, screen: page.screen,
+                                             local: source == "local", point: target,
+                                             playing: page.field("playback-status") != nil,
+                                             cutout: $frameCutout)
+                                .id(page.screen)
+                                .transition(reduced ? .identity : .opacity)
+                        }
+                    }.animation(reduced ? nil : .easeOut(duration: 0.12), value: target != nil)
+                }
             AnyView(bottomBar).fixedSize(horizontal: false, vertical: true).measured(for: page, part: ".foot")
         }
         .frame(height: pinList ? availableHeight : nil, alignment: .top)
@@ -2321,46 +2407,118 @@ private struct FormBody: View {
                 Image(systemName: filtered ? "magnifyingglass" : "folder").font(.system(size: 22))
                 Text(filtered ? tr("Ничего не найдено", "No matches") : tr("Папка пуста", "Empty folder"))
             }.foregroundStyle(secondaryInk).frame(maxWidth: .infinity).padding(.vertical, 28)
-        } else if items.isEmpty && ["jobs", "history-table"].contains(field.key) {
-            VStack(spacing: 12) {
-                Image(systemName: field.key == "jobs" ? "tray" : "clock").font(.system(size: 30)).foregroundStyle(secondaryInk)
-                Text(field.key == "jobs" ? tr("Очередь пуста", "Queue is empty") : tr("История пуста", "No history yet"))
-                Button(tr("Добавить загрузку", "Add download")) { hub.show("new") }
-                    .buttonStyle(.plain).foregroundStyle(tint)
-            }.frame(maxWidth: .infinity).padding(.vertical, 74)
+        } else if field.key == "jobs" || field.key == "history-table" {
+            TransferFeedback(effects: hub.effects) { dust, finish in
+                let removed = dust?.removed?.key == field.key ? dust : nil
+                let completed = field.key == "jobs" ? finish : nil
+                if items.isEmpty {
+                    if let removed {
+                        removedRow(removed).frame(maxWidth: .infinity, minHeight: 210, alignment: .top)
+                    } else if let completed {
+                        FinishNotice(title: completed.title, tint: tint, en: model.data.en)
+                            .frame(minHeight: 210).id(completed.id)
+                    } else {
+                        VStack(spacing: 12) {
+                            Image(systemName: field.key == "jobs" ? "tray" : "clock").font(.system(size: 30)).foregroundStyle(secondaryInk)
+                            Text(field.key == "jobs" ? tr("Очередь пуста", "Queue is empty") : tr("История пуста", "No history yet"))
+                            Button(tr("Добавить загрузку", "Add download")) { hub.show("new") }
+                                .buttonStyle(.plain).foregroundStyle(tint)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 74)
+                    }
+                } else {
+                    tableStack(measured: page.fitsContent && items.count <= 5) {
+                        if let completed, field.transfers?.contains(where: { $0.id == completed.job }) != true {
+                            FinishNotice(title: completed.title, tint: tint, en: model.data.en).id(completed.id)
+                        }
+                        ForEach(items.indices.map { CardIndex(id: field.cardID(at: $0) ?? "#\($0)", position: $0) }) { card in
+                            let i = card.position
+                            if let removed, removed.removed?.index == i { removedRow(removed) }
+                            if field.key == "jobs", items[i].count >= 7 {
+                                let reading = field.transfers.flatMap { $0.indices.contains(i) ? $0[i] : nil }
+                                transferRow(field, items[i], reading, index: i, active: field.index == i,
+                                            finished: completed?.job == card.id)
+                            } else {
+                                selectableRow(field, items[i], i, active: removed == nil && field.index == i)
+                            }
+                        }
+                        if let removed, (removed.removed?.index ?? -1) >= items.count { removedRow(removed) }
+                    }
+                }
+            }
         } else {
             tableStack(measured: page.fitsContent && items.count <= 5) {
                 ForEach(items.indices, id: \.self) { i in
                     if let rows = field.media, i > 0, rows.indices.contains(i), rows[i - 1].folder, !rows[i].folder {
                         Divider().padding(.horizontal, 5).accessibilityHidden(true)
                     }
-                    let key = field.id + "." + String(i)
-                    let active = ["jobs", "history-table"].contains(field.key) && field.index == i
-                    if field.key == "jobs", items[i].count >= 7 {
-                        let reading = field.transfers.flatMap { $0.indices.contains(i) ? $0[i] : nil }
-                        transferRow(field, items[i], reading, index: i, active: active)
-                            .id(reading?.id ?? key)
-                    } else {
-                        Button { hub.send("choose", id: field.id, value: i, from: page) } label: {
-                            Group {
-                                if let rows = field.media, rows.indices.contains(i) {
-                                    libraryItem(rows[i]).padding(.horizontal, 10).padding(.vertical, 6)
-                                } else {
-                                    record(field.key, items[i]).padding(8)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(Press())
-                        .modifier(RowHighlight(active: active, folder: field.media.flatMap {
-                            $0.indices.contains(i) ? $0[i].folder : false
-                        } ?? false))
-                        .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
-                    }
+                    selectableRow(field, items[i], i, active: false)
                 }
             }
         }
     }
 
-    func transferRow(_ field: Field, _ row: [String], _ reading: TransferReading?, index: Int, active: Bool) -> some View {
+    private struct CardIndex: Identifiable {
+        let id: String
+        let position: Int
+    }
+
+    private func selectableRow(_ field: Field, _ row: [String], _ i: Int, active: Bool) -> some View {
+        Button { hub.send("choose", id: field.id, value: i, from: page) } label: {
+            Group {
+                if let rows = field.media, rows.indices.contains(i) {
+                    libraryItem(rows[i]).padding(.horizontal, 10).padding(.vertical, 6)
+                } else {
+                    record(field.key, row).padding(8)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(Press())
+        .modifier(RowHighlight(active: active, folder: field.media.flatMap {
+            $0.indices.contains(i) ? $0[i].folder : false
+        } ?? false))
+        .animation(reduced ? nil : .easeOut(duration: 0.14), value: active)
+    }
+
+    @ViewBuilder private func removedRow(_ event: TransferEffect) -> some View {
+        if let card = event.removed {
+            DissolvingRow {
+                if card.key == "jobs", card.row.count >= 7 {
+                    VStack(alignment: .leading, spacing: 7) {
+                        if card.index > 0 { Divider().padding(.vertical, 3) }
+                        HStack(spacing: 6) {
+                            if card.active, page.field("jobs")?.rows?.isEmpty == false {
+                                Capsule().fill(tint).frame(width: 3, height: 14)
+                            }
+                            Text(event.title).lineLimit(1)
+                        }
+                        RetiringProgress(fraction: card.fraction ?? 0, tint: tint, height: model.prefs.barHeight)
+                        HStack(spacing: 6) {
+                            Text(card.row[3]).foregroundStyle(secondaryInk)
+                            Spacer(minLength: 0)
+                            if ![tr("Скачивается", "Downloading"), tr("Скачивание", "Downloading")].contains(card.row[1]) {
+                                Text(card.row[1]).foregroundStyle(.secondary)
+                            }
+                            Text(card.row[2]).layoutPriority(1)
+                        }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
+                        if card.active {
+                            HStack(spacing: 6) {
+                                chartLabel(expanded: false)
+                                Spacer(minLength: 0)
+                                Text(card.row[4])
+                                Image(systemName: "clock").foregroundStyle(secondaryInk).padding(.leading, 4)
+                                Text(card.row[5])
+                            }.font(.system(size: 11.5)).monospacedDigit().lineLimit(1)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(ink)
+                } else {
+                    record(card.key, card.row).padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(ink)
+                        .background(Color.primary.opacity(0.105), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+            }.id(event.id).transition(.identity)
+        }
+    }
+
+    func transferRow(_ field: Field, _ row: [String], _ reading: TransferReading?, index: Int, active: Bool, finished: Bool) -> some View {
         let number = row[2].replacingOccurrences(of: ",", with: ".").filter { $0.isNumber || $0 == "." }
         let fraction = reading.flatMap { model.progress($0) } ?? (Double(number) ?? 0) / 100
         let percentage = (row[2].hasPrefix("≈") ? "≈ " : "") + Item.percent(fraction, en: model.data.en)
@@ -2375,6 +2533,10 @@ private struct FormBody: View {
                 }
                 FileTitle(text: row[0], select: active ? nil : select)
                     .id("title." + (reading?.id ?? row[0])).foregroundStyle(active ? ink : secondaryInk)
+                if finished {
+                    CompletionMark(tint: tint).frame(width: 16, height: 16)
+                        .accessibilityLabel(tr("Загрузка завершена", "Download complete"))
+                }
             }
             Button(action: select) {
                 VStack(spacing: 7) {
@@ -2409,6 +2571,15 @@ private struct FormBody: View {
         .animation(unfold, value: row[1])
     }
 
+    private func chartLabel(expanded: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "chart.xyaxis.line")
+            Text(tr("График", "Chart"))
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
+                .rotationEffect(.degrees(expanded ? 180 : 0))
+        }.foregroundStyle(secondaryInk).frame(minHeight: 21).contentShape(Rectangle())
+    }
+
     func queuePlot(_ field: Field, _ row: [String]) -> some View {
         let expanded = field.period != nil
         let caption = tr("График скорости", "Speed chart")
@@ -2417,12 +2588,7 @@ private struct FormBody: View {
                 Button {
                     hub.send("queue-plot", id: field.id, value: expanded ? -1 : -2, from: page)
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chart.xyaxis.line")
-                        Text(tr("График", "Chart"))
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
-                            .rotationEffect(.degrees(expanded ? 180 : 0))
-                    }.foregroundStyle(secondaryInk).frame(minHeight: 21).contentShape(Rectangle())
+                    chartLabel(expanded: expanded)
                 }.buttonStyle(Press()).accessibilityLabel(caption)
                     .accessibilityValue(expanded ? tr("Открыт", "Expanded") : tr("Свёрнут", "Collapsed"))
                 Spacer(minLength: 0)
@@ -2716,6 +2882,185 @@ private struct TimelineFill: View, Animatable {
     }
 }
 
+// One outstanding decode. Local scrubbing samples the latest position at most
+// ten times a second. A remote seek requires a deliberate pause of the pointer.
+@MainActor final class MovieFrames: ObservableObject {
+    @Published private(set) var image: CGImage?
+    private let send: (String, String, Double?) -> Void
+    private var screen = ""
+    private var target: Double?
+    private var request: (id: String, time: Double)?
+    private var timer: Task<Void, Never>?
+    private var local = false
+    private var recent: [(time: Double, image: CGImage)] = []
+    private var lastStart = -Double.infinity
+
+    init(send: @escaping (String, String, Double?) -> Void) { self.send = send }
+
+    func aim(at seconds: Double, screen: String, local: Bool) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        if screen != self.screen || local != self.local {
+            clear()
+            self.screen = screen
+            self.local = local
+        }
+        guard target != seconds else { return }
+        target = seconds
+        if !local {
+            cancel()
+            image = nil
+        } else if let hit = recent.last(where: { $0.time == seconds }) {
+            cancel()
+            image = hit.image
+            return
+        }
+        schedule()
+    }
+
+    private func schedule() {
+        guard timer == nil, request == nil else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - lastStart
+        let delay = local ? max(image == nil ? 0.045 : 0, 0.10 - elapsed) : 0.30
+        timer = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) } catch { return }
+            guard let self, let time = self.target, !Task.isCancelled else { return }
+            self.timer = nil
+            let id = UUID().uuidString
+            self.request = (id, time)
+            self.lastStart = ProcessInfo.processInfo.systemUptime
+            self.send(id, self.screen, time)
+        }
+    }
+
+    func receive(_ id: String, _ result: CGImage?) {
+        guard let pending = request, pending.id == id else { return }
+        request = nil
+        if local, let result {
+            if recent.count >= 16 { recent.removeFirst() }
+            recent.append((pending.time, result))
+        }
+        image = result
+        if target != pending.time { schedule() }
+    }
+
+    private func cancel() {
+        timer?.cancel()
+        timer = nil
+        if let request { send(request.id, screen, nil) }
+        request = nil
+    }
+
+    func leave(_ screen: String) {
+        guard self.screen == screen else { return }
+        cancel()
+        target = nil
+        if image != nil { image = nil }
+    }
+
+    func clear() {
+        leave(screen)
+        screen = ""
+        recent.removeAll()
+    }
+}
+
+// Resolve the bar's position outside the scrolling/masked document. The preview
+// contributes no height to the sheet and cannot intercept the pointer or a click.
+private struct MovieFrameAnchor: PreferenceKey {
+    struct Point {
+        let bar: Anchor<CGRect>
+        let seconds, duration: Double
+    }
+    static var defaultValue: Point? { nil }
+    static func reduce(value: inout Point?, nextValue: () -> Point?) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct MovieFrameBubble: View {
+    @ObservedObject var frames: MovieFrames
+    let screen: String
+    let local: Bool
+    let point: MovieFrameAnchor.Point
+    let playing: Bool
+    @Binding var cutout: CGRect?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        GeometryReader { box in
+            let bar = box[point.bar]
+            let above = bar.midY >= 61
+            let space = (above ? bar.midY : box.size.height - bar.midY) - 12
+            let height = min(playing && above ? 88 : 68, space)
+            let width = min(bar.width, (height * 16 / 9).rounded())
+            let cursor = bar.minX + bar.width * point.seconds / point.duration
+            let x = min(bar.maxX - width / 2, max(bar.minX + width / 2, cursor))
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            if height >= 44, bar.midY >= 0, bar.midY <= box.size.height {
+                // Leave the complete movie heading above the preview if there is
+                // space for it. Never expose just the top of a line of text.
+                let headroom = bar.midY - height - 22
+                let top = above ? (playing && headroom >= 54 ? headroom : 0) : bar.midY + 7
+                let bottom = above ? bar.midY - 7 : bar.midY + height + 22
+                let hiddenRows = CGRect(x: 0, y: top, width: box.size.width, height: bottom - top)
+                ZStack(alignment: .bottom) {
+                    if let image = frames.image {
+                        Image(decorative: image, scale: 2)
+                            .resizable().scaledToFit().frame(width: width, height: height)
+                            .background(Color.black)
+                            .overlay {
+                                LinearGradient(colors: [.clear, .black.opacity(0.78)],
+                                               startPoint: .center, endPoint: .bottom)
+                            }
+                            .clipShape(shape)
+                            .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.75))
+                            .shadow(color: .black.opacity(0.27), radius: 5, y: 2)
+                            .transition(reduced ? .identity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                    }
+                    Text(MovieTimeline.clock(point.seconds))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .transaction { $0.animation = nil }
+                        .foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(.black.opacity(frames.image == nil ? 0.76 : 0), in: Capsule())
+                        .padding(.bottom, frames.image == nil ? 0 : 2)
+                        .opacity(playing || frames.image != nil ? 1 : 0)
+                }
+                .frame(width: width, height: height, alignment: frames.image == nil && !above ? .top : .bottom)
+                .animation(reduced ? nil : .easeOut(duration: 0.13), value: frames.image != nil)
+                .position(x: x, y: bar.midY + (above ? -1 : 1) * (height / 2 + 11))
+                .animation(reduced ? nil : .easeOut(duration: 0.065), value: x)
+                .onChange(of: frames.image != nil ? hiddenRows : nil) { cutout = $0 }
+                .onAppear { if frames.image != nil { cutout = hiddenRows } }
+                .onDisappear { cutout = nil }
+            }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+        .onAppear { frames.aim(at: point.seconds, screen: screen, local: local) }
+        .onChange(of: point.seconds) { frames.aim(at: $0, screen: screen, local: local) }
+        .onDisappear { frames.leave(screen) }
+    }
+}
+
+private struct PlaybackFramePointer: View {
+    let duration: Double
+    @State private var hover: Double?
+
+    var body: some View {
+        GeometryReader { bar in
+            Color.clear.contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let p): hover = MovieTimeline.seconds(p.x, width: bar.size.width, duration: duration)
+                    case .ended: hover = nil
+                    }
+                }
+                .anchorPreference(key: MovieFrameAnchor.self, value: .bounds) { anchor in
+                    hover.map { .init(bar: anchor, seconds: $0, duration: duration) }
+                }
+        }.frame(height: 18)
+    }
+}
+
 // Like the history brush, accept a first click while another app is key.
 // Let SwiftUI continue to own hover and let the scroll view receive the wheel.
 private struct TimelinePointer: NSViewRepresentable {
@@ -2737,7 +3082,13 @@ private struct TimelinePointer: NSViewRepresentable {
             seek?(convert(event.locationInWindow, from: nil).x, bounds.width, finished)
         }
     }
-    func makeNSView(context: Context) -> Surface { Surface() }
+    func makeNSView(context: Context) -> Surface {
+        let view = Surface()
+        #if FLOW_SMOKE
+        view.identifier = NSUserInterfaceItemIdentifier("movie-frame-preview")
+        #endif
+        return view
+    }
     func updateNSView(_ view: Surface, context: Context) { view.seek = seek }
 }
 
@@ -2789,6 +3140,9 @@ struct MovieTimeline: View {
                             selection = point
                             hover = finished ? nil : point
                         }
+                    }
+                    .anchorPreference(key: MovieFrameAnchor.self, value: .bounds) { anchor in
+                        hover.map { .init(bar: anchor, seconds: $0, duration: duration) }
                     }
                     .animation(reduced ? nil : .easeOut(duration: 0.14), value: hover != nil)
                     .animation(reduced ? nil : .easeOut(duration: 0.065), value: at)
@@ -3036,6 +3390,13 @@ private extension FormBody {
                                         .frame(width: area.size.width * min(1, max(fraction, buffered)))
                                         .animation(reduced ? nil : .easeOut(duration: 0.23), value: buffered)
                                 }
+                            }
+                        }
+                        .overlay {
+                            if let item = page.field("watch-item"), item.facts?["frameSource"] != nil,
+                               let duration = info["duration"].flatMap(Double.init) ?? item.media?.first?.duration,
+                               duration > 0 {
+                                PlaybackFramePointer(duration: duration)
                             }
                         }
                 }
