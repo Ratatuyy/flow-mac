@@ -1595,9 +1595,11 @@ async def test_watch_play_button_uses_selected_second_without_overwriting_resume
 
 
 @pytest.mark.parametrize("local", [True, False])
-async def test_watch_resume_updates_immediately_behind_picker_and_hidden_panel(app, monkeypatch, tmp_path, local):
+@pytest.mark.parametrize("during_mount", [False, True])
+async def test_watch_resume_updates_immediately_behind_picker_and_hidden_panel(
+        app, monkeypatch, tmp_path, local, during_mount):
     from flow.watch import watch_positions
-    from flow.watch_view import Viewing
+    from flow.watch_view import Viewing, WatchActions
 
     root = str(tmp_path) if local else "test-drive:Films"
     rel = "Season/Clip.mp4"
@@ -1627,7 +1629,17 @@ async def test_watch_resume_updates_immediately_behind_picker_and_hidden_panel(a
         browser.receive_viewing(session, dict(player=dict(fresh=False, position=60, duration=240)))
         row = find(app.view(), "watch-files")["media"][0]
         assert not row["position"] and row["fraction"] is None and row["duration"] == 120
-        await act(app, pilot, "watch-files", "choose", 0)
+        if during_mount:
+            # push_screen immediately joins the stack, before the first
+            # await gives the new screen a chance to mount its controls.
+            assert browser.return_to_viewing(session.key)
+            assert not app.screen.is_mounted
+        else:
+            assert app.apply(request(app.view(), "watch-files", "choose", 0))
+            async with asyncio.timeout(5):
+                while not isinstance(app.screen, WatchActions) or not app.screen.is_mounted:
+                    await pilot.pause(.02)
+        picker = app.screen
         assert app.screen.monitoring
         assert app.apply(dict(op="visible", value=False))
         watch_positions(root, rel, 60)
@@ -1638,6 +1650,10 @@ async def test_watch_resume_updates_immediately_behind_picker_and_hidden_panel(a
         watch_positions(root, rel, 90)
         browser.receive_viewing(session, dict(player=dict(state="inactive")))
         assert app.apply(dict(op="visible", value=True))
+        async with asyncio.timeout(5):
+            while not picker.is_mounted:
+                await pilot.pause(.02)
+        assert app.screen is picker and picker.session is None
         item = find(app.view(), "watch-item")["media"][0]
         assert not app.screen.monitoring and item["fraction"] == .75 and item["position"] == "1:30"
         view = await act(app, pilot, "watch-dismiss")

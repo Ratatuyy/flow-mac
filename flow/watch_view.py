@@ -170,10 +170,27 @@ class WatchActions(ModalScreen):
             for widget in self.query('.buttons'):
                 widget.display = False
         self.show_monitor(self.monitoring)
+        # A player can close between push_screen and Mount, or during the
+        # synchronous playback sample in show_monitor. The callback cannot
+        # touch widgets until they exist. Reconcile before the first frame.
+        self.reconcile_viewing()
         if self.session is None and self.browser.local and self.playable and not self.entry.get('Info'):
             self.call_after_refresh(self.read_local_info, self.browser.generation)
         if self.playable and not getattr(self.app, 'companion', False):
             self.set_interval(1, self.refresh_playback)
+
+    def on_screen_resume(self):
+        if self.is_mounted:
+            self.reconcile_viewing()
+
+    def reconcile_viewing(self):
+        if self.session is None or self.browser.viewing is self.session or self.app.screen is not self:
+            return
+        if self.other_root or self.entry.get('youtube'):
+            self.dismiss()
+        else:
+            self.session = None
+            self.show_monitor(False)
 
     @work(thread=True)
     def read_local_info(self, generation):
@@ -521,11 +538,7 @@ class WatchBrowser(Vertical):
             # closing its window. Refresh before the time chooser reappears.
             self.refresh_positions(include_picker=True)
             if here:
-                if screen.other_root:
-                    screen.dismiss()
-                else:
-                    screen.session = None
-                    screen.show_monitor(False)
+                screen.reconcile_viewing()
         else:
             if data and data.get('player', {}).get('fresh'):
                 self.update_playing_row(session, data['player'])

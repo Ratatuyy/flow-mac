@@ -9,11 +9,13 @@
 
 - В **Настройках → Кэш** показаны миниатюры, фрагменты браузера, копии Google Диска и защищённые данные. Выберите категории и подтвердите очистку. Для офлайн-копий Flow проверяет доступность и контрольную сумму оригинала.
 - В шапке Flow появилась текстовая кнопка **YouTube**. Ещё до вставки ссылки можно выбрать буфер, пропуск интеграций и условия скачивания. При повторной попытке выбор сохраняется.
+- Если закрыть IINA в момент открытия окна просмотра, Flow теперь убирает индикатор и показывает последнюю сохранённую позицию.
 
 **English**
 
 - **Settings → Cache** shows thumbnails, browser segments, Google Drive copies and protected data. Select categories and confirm removal. Flow verifies the original file and download access before removing an offline copy.
 - The **YouTube** button in the header now uses a text label. Choose buffering, sponsor handling and download options before pasting a link. Retrying keeps your choices.
+- Closing IINA as the playback panel opens no longer leaves an inactive player on screen.
 
 ## 1.35.0 — 2026-12-29
 

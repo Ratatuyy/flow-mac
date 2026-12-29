@@ -474,7 +474,7 @@ class YouTubeView(VerticalScroll):
             session.finished()
             self.set_timer(120, lambda: self.expire(session))
             if here:
-                screen.dismiss()
+                screen.reconcile_viewing()
             if self.media and not self.picked_time and self.media.video_id == video:
                 self.positions[video] = history.resume(video, self.media.duration)
                 self.update_title()

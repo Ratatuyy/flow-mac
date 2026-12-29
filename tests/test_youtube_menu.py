@@ -314,6 +314,23 @@ async def test_youtube_stale_storyboard_and_inactive_tab(app):
             await frames.stop()
 
 
+async def test_youtube_closes_monitor_if_playback_ends_before_mount(app):
+    async with app.run_test(size=(140, 46)) as pilot:
+        page = app.query_one("#youtube-view")
+        previous = app.screen
+        media = sample()
+        data = dict(player=dict(fresh=True, state="playing", position=21, duration=120))
+        session = SimpleNamespace(media=media, entry=youtube_view.entry(media, media.select()),
+                                  close=lambda: None, snapshot=lambda: data, finished=lambda: None)
+        page.started(session, False, "")
+        assert page.return_to_viewing(page.viewing.key)
+        assert app.screen is not previous and not app.screen.is_mounted
+        data = dict(player=dict(state="inactive"))
+        page.sample_viewing()
+        await until(pilot, lambda: app.screen is previous)
+        assert page.viewing is None and app.playing is None
+
+
 async def test_return_to_latest_viewer_and_monitor_frames_use_playing_video(app, monkeypatch):
     captured = []
     async with app.run_test(size=(140, 46)) as pilot:
