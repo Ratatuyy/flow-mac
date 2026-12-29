@@ -24,7 +24,7 @@ def mode_for(item, options):
     return "original"
 
 
-DEFAULTS = {"skip_mode": "original", **{"skip_"+k: k == "sponsor" for k in CATEGORIES}}
+DEFAULTS = {"skip_mode": "smart", **{"skip_"+k: k == "sponsor" for k in CATEGORIES}}
 POINT = "poi_highlight"
 CREDIT = "SponsorBlock • https://sponsor.ajay.app • CC BY-NC-SA 4.0 • https://creativecommons.org/licenses/by-nc-sa/4.0/"
 PREFIX = "FlowSkip1:"

@@ -11,7 +11,7 @@ from flow.menu_ui import Workspace
 from flow.torrent import Transmission, TransmissionUnavailable, poll_download
 from flow.torrent_stats import sections, snapshot, tracker_report
 from flow.worker import Executor
-from test_menu_workspace import act, find, tab
+from test_menu_workspace import act, find, tab, wait_for_fields
 
 
 def poll():
@@ -229,6 +229,9 @@ async def test_live_torrent_menu_tracks_worker_progress_without_polling_peers(tm
     job = db.get(jid)
     assert job["meta"]["retained"]
     assert job["meta"]["torrent_stats"]["at"] == job["progress_at"]
+    # There is no worker refreshing this single synthetic poll. Keep it fresh
+    # while the UI mounts, regardless of runner speed. Expiry is tested above.
+    monkeypatch.setattr("flow.torrent_stats.time", SimpleNamespace(time=lambda: job["progress_at"] + 1))
     app = Workspace()
     async with app.run_test(size=(140, 45)) as pilot:
         await tab(app, pilot, "queue")
@@ -236,10 +239,12 @@ async def test_live_torrent_menu_tracks_worker_progress_without_polling_peers(tm
         summary = dict(find(view, "torrent-summary-rows")["rows"])
         assert summary == {"Подключено пиров": "3", "Из них сидов": "1", "Отдают нам": "2",
                            "Скачивают у нас": "1", "Скорость скачивания": "1,5 МБ/с", "Скорость отдачи": "250 Б/с"}
-        view = await act(app, pilot, "torrent-sources", "check", True)
+        await act(app, pilot, "torrent-sources", "check", True)
+        view = await wait_for_fields(app, pilot, lambda fields: "torrent-sources-rows" in fields)
         assert find(view, "torrent-sources-rows")["rows"][:2] == [
             ["1. Сид · TCP", "1 МБ/с"], ["2. Пир · 42% · µTP", "500 КБ/с"]]
-        view = await act(app, pilot, "torrent-recipients", "check", True)
+        await act(app, pilot, "torrent-recipients", "check", True)
+        view = await wait_for_fields(app, pilot, lambda fields: "torrent-recipients-rows" in fields)
         assert find(view, "torrent-recipients-rows")["rows"] == [
             ["1. Пир · 42% · µTP", "250 Б/с"], ["Лимит отдачи", "1 КБ/с"], ["Отдано через торрент", "800 Б"]]
         assert "private-client" not in str(view) and "192.0.2.1" not in str(job)

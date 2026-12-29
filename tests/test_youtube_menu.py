@@ -70,7 +70,13 @@ async def test_empty_youtube_form_keeps_choices_through_paste_and_play(app, monk
         items = fields(app.view())
         assert {"yt-buffer", "yt-skip", "yt-parallel", "yt-download", "yt-account"} <= items.keys()
         assert items["yt-buffer"]["index"] == 2
+        assert items["yt-skip"]["index"] == 1
+        assert page.download_plan().mode == "smart"
         assert db.setting("youtube_skip") is None  # Displaying a default is not a user choice.
+        assert app.apply(event(app.view(), "yt-skip", "choose", 0))
+        await until(pilot, lambda: db.setting("youtube_skip") == "original")
+        page.activate()
+        assert page.value("skip") == page.download_plan().mode == "original"
         for key in ("yt-download", "yt-account", "yt-parallel"):
             assert app.apply(event(app.view(), key, "check", True))
         await until(pilot, lambda: not fields(app.view()).get("yt-when", {}).get("disabled", True))

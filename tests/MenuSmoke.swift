@@ -720,6 +720,33 @@ private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage 
     let forgotten = table(["key":"history-table","rows":[],"removedIDs":["h"]])
     precondition(TransferEffect.changes(from: history, to: forgotten).dust?.title == "Item")
     precondition(TransferEffect.changes(from: previous, to: forgotten).dust == nil)
+
+    // Completion IDs can span several polls. The arrival of a new job must
+    // retire the old notice immediately, even before its timeout expires.
+    let effects = TransferEffects()
+    let job = Item(id: "1", title: "One", stage: "", state: "verifying", amount: "", rate: "", eta: "",
+                   action: "", fraction: 1, graph: [], peak: "")
+    let live = Snapshot(items: [job], count: 1)
+    let finished = Snapshot(finishedIDs: ["1"])
+    effects.summary(live, finished)
+    let summaryID = effects.finish?.id
+    effects.summary(finished, finished)
+    precondition(summaryID != nil && effects.finish?.id == summaryID)
+    effects.summary(finished, live)
+    precondition(effects.finish == nil)
+
+    func queue(_ field: Field) -> WorkspacePage {
+        WorkspacePage(seq: 1, page: "queue", modal: "", screen: "queue", revision: "", choices: "",
+                      notice: "", warning: false, problem: nil, loading: nil, theme: nil, fields: [field], picker: nil)
+    }
+    let complete = queue(table(["rows": [], "finishedIDs": ["1"]]))
+    effects.update(queue(previous))
+    effects.update(complete)
+    let queueID = effects.finish?.id
+    effects.update(complete)
+    precondition(queueID != nil && effects.finish?.id == queueID)
+    effects.update(queue(previous))
+    precondition(effects.finish == nil)
 }
 
 @MainActor func smoke(_ app: Delegate) {

@@ -170,13 +170,13 @@ class Preferences(Vertical):
                                 yield Button(chrome_action(), id="youtube-login", classes="text-action")
                                 yield Button(_t("Сменить аккаунт YouTube…"), id="youtube-account", classes="text-action")
                                 yield Button(_t("Разрешить доступ к профилю Chrome…"), id="youtube-folder", classes="text-action")
-                                yield Static(_t("Если macOS блокирует профиль, выберите только папку «Flow YouTube-…». Чтобы ничего не менять, нажмите «Отменить»."), id="youtube-folder-note", classes="muted")
+                                yield Static(_t("Если macOS блокирует профиль, выберите только папку «Flow YouTube-…». Полный доступ к диску для Chrome не нужен."), id="youtube-folder-note", classes="muted")
                                 yield Static("", id="youtube-session-note")
                                 yield Static(CHROME_HINT, classes="muted", id="youtube-chrome-note")
                             if key == "youtube_safari":
                                 yield Static(_t("Войдите на YouTube в обычном окне Safari. Для роликов YouTube загрузчик прочитает общее хранилище cookies Safari, включая другие сайты. Файл выбирать не нужно. YouTube может ограничить аккаунт."), classes="muted", id="youtube-safari-note")
                                 yield SafariAccess()
-                                yield Static(_t("Flow запросит сведения об открытом ролике с сохранёнными настройками. Проверка не скачивает видео и не использует основной профиль Chrome или личные файлы cookies."), classes="muted", id="youtube-check-note")
+                                yield Static(_t("Flow проверит доступ к открытому ролику без скачивания. Основной профиль Chrome и личные файлы cookies не используются."), classes="muted", id="youtube-check-note")
                                 yield Button(_t("Проверить доступ к YouTube"), id="youtube-check", classes="text-action")
                                 yield Static("", id="youtube-check-result")
                         if section == "folders":
@@ -427,6 +427,9 @@ class Preferences(Vertical):
     @on(Button.Pressed, "#youtube-folder")
     def request_chrome_folder(self, event):
         event.stop()
+        self.allow_chrome_folder()
+
+    def allow_chrome_folder(self):
         if self.chrome_folder_busy or self.youtube_busy or self.youtube_unsaved() or not self.show_chrome_folder():
             return
         self.chrome_folder_busy = True
@@ -471,7 +474,7 @@ class Preferences(Vertical):
         if not message:
             self.reset_youtube_check()
             self.query_one("#setting-youtube_chrome_flow", Switch).value = True
-            if not destination.get("change_account") and not destination.get("video_id"):
+            if not self.original["youtube_chrome_flow"] and not destination:
                 self.query_one("#setting-youtube_chrome_first", Switch).value = True
             if destination.get("change_account"):
                 message = _t("В открывшемся окне Chrome нажмите на аватар YouTube, выйдите и войдите только в нужный аккаунт. Закройте окно.")
@@ -536,6 +539,8 @@ class Preferences(Vertical):
     def _youtube_checked(self, revision, result):
         self.youtube_busy = False
         if self.is_mounted:
+            if result == _t("Ролик доступен, но вход в аккаунт не подтверждён.") and self.original["youtube_chrome_flow"]:
+                result += " " + _t("Войдите в YouTube в отдельном окне Chrome, закройте его и повторите проверку.")
             self.show_youtube_check(result if revision == self.youtube_revision else "")
 
     @on(Switch.Changed)

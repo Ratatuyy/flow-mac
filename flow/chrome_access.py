@@ -6,24 +6,31 @@ bookmark, never copied into the database or passed in argv or environment.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 import os
 from pathlib import Path
+import secrets
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from .config import HOME, config
 from .i18n import translate as _t
 from .safety import FlowError
 
 _GRANT = HOME / "youtube-chrome-access.bookmark"
+_CHECKS = HOME / "youtube-access-checks"
 _LIMIT = 65536
 
 
 def blocked_message():
     return _t("macOS не разрешила Flow читать профиль Chrome.")
+
+
+class QueueUnavailable(FlowError):
+    """Background diagnostics timed out, with no evidence of a permission problem."""
 
 
 def _bound():
@@ -69,6 +76,13 @@ def _load():
 def _readable(folder):
     if not os.access(folder, os.R_OK | os.X_OK):
         return False
+    # macOS may allow stat/access but deny directory enumeration to launchd.
+    # Open and close the directory without collecting any names.
+    try:
+        with os.scandir(folder):
+            pass
+    except OSError:
+        return False
     return all(not p.is_file() or os.access(p, os.R_OK)
                for p in (folder / "Cookies", folder / "Network" / "Cookies"))
 
@@ -92,6 +106,83 @@ def read_access(folder):
             raise FlowError(blocked_message())
         # Keep unrelated downloader errors outside the permission handler.
         yield
+
+
+def verify_background(*, timeout=6):
+    """Ask the active queue to check its own permission, only on explicit diagnostics.
+
+    Only empty markers cross the process boundary. No caller-supplied paths,
+    credentials or video links. Each caller waits for its own one-shot reply.
+    """
+    from . import services
+    if (sys.platform != "darwin" or not services.owns_services()
+            or not services.running("worker") or not offered()):
+        return
+    pending = _CHECKS / (secrets.token_hex(12) + ".pending")
+    allowed, denied = pending.with_suffix(".ok"), pending.with_suffix(".blocked")
+    for attempt in range(2):
+        _CHECKS.mkdir(mode=0o700, exist_ok=True)
+        if _CHECKS.is_symlink():
+            raise OSError("invalid check directory")
+        try:
+            pending.touch(mode=0o600, exist_ok=False)
+            break
+        except FileNotFoundError:
+            if attempt:
+                raise  # Last concurrent check just removed the empty directory.
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if allowed.exists():
+                return
+            if denied.exists():
+                raise FlowError(blocked_message())
+            time.sleep(.08)
+        raise QueueUnavailable(_t("Очередь не ответила на проверку. Повторите попытку через несколько секунд."))
+    finally:
+        for marker in (pending, allowed, denied):
+            with suppress(OSError):
+                marker.unlink()
+        with suppress(OSError):
+            _CHECKS.rmdir()
+
+
+def check_pending():
+    try:
+        return _CHECKS.is_dir() and not _CHECKS.is_symlink()
+    except OSError:
+        return False
+
+
+def answer_checks():
+    """Worker only. Probe the currently configured folder without opening a UI."""
+    if not check_pending():
+        return
+    with suppress(OSError):
+        for pending in _CHECKS.iterdir():
+            if (len(pending.stem) != 24 or pending.suffix not in {".pending", ".ok", ".blocked"}
+                    or any(c not in "0123456789abcdef" for c in pending.stem)):
+                continue
+            with suppress(OSError):
+                entry = pending.lstat()
+                if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid():
+                    continue
+                if not 0 <= time.time() - entry.st_mtime <= 12:
+                    pending.unlink()
+                    continue
+                if pending.suffix != ".pending":
+                    continue
+                allowed = False
+                try:
+                    folder = _bound()
+                    if folder:
+                        with read_access(folder):
+                            allowed = _readable(folder)
+                except (OSError, RuntimeError, FlowError):
+                    pass
+                pending.replace(pending.with_suffix(".ok" if allowed else ".blocked"))
+        with suppress(OSError):
+            _CHECKS.rmdir()
 
 
 def request():

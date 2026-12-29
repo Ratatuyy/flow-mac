@@ -413,9 +413,9 @@ struct FinishNotice: View {
             .opacity(visible ? 1 : 0)
             .task {
                 if !reduced {
-                    do { try await Task.sleep(nanoseconds: 146_000_000) } catch { return }
+                    do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
                 }
-                withAnimation(reduced ? nil : .easeOut(duration: 0.13)) { visible = true }
+                withAnimation(reduced ? nil : .easeOut(duration: 0.20)) { visible = true }
             }
     }
 }
@@ -466,14 +466,18 @@ extension Field {
     }
 
     func summary(_ before: Snapshot, _ after: Snapshot) {
-        guard !before.problem, !after.problem, let ids = after.finishedIDs,
+        if before.problem || after.problem || (before.items.isEmpty && !after.items.isEmpty) {
+            if finish != nil { finish = nil }
+            return
+        }
+        guard let ids = after.finishedIDs,
               let item = before.items.first(where: { ids.contains($0.id) }) else { return }
         celebrate(TransferEffect(job: item.id, title: item.title))
     }
 
     private func celebrate(_ event: TransferEffect) {
         finish = event
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.65) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.20) { [weak self] in
             if self?.finish?.id == event.id { self?.finish = nil }
         }
     }
@@ -488,6 +492,7 @@ extension Field {
         if !reduced { CardDustRenderer.warm() }
         defer { prior = field }
         guard let prior, prior.key == field.key else { reset(); return }
+        if finish != nil, prior.rows?.isEmpty == true, field.rows?.isEmpty == false { finish = nil }
         guard field.removedIDs != nil || field.finishedIDs != nil else { return }
         let change = TransferEffect.changes(from: prior, to: field)
         if let complete = change.finish { celebrate(complete) }
@@ -500,13 +505,23 @@ extension Field {
     }
 }
 
+extension AnyTransition {
+    static var queueEmpty: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.20).delay(0.14)), removal: .opacity)
+    }
+}
+
 struct TransferFeedback<Content: View>: View {
     @ObservedObject var effects: TransferEffects
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewBuilder var content: (TransferEffect?, TransferEffect?) -> Content
     var body: some View {
-        content(effects.dust, effects.finish)
+        // Overlap outgoing and incoming views. A vertical stack would briefly
+        // reserve space for both the previous download and its replacement.
+        ZStack(alignment: .topLeading) {
+            content(effects.dust, effects.finish)
+        }
             .animation(reduced || effects.dust != nil ? nil : .easeInOut(duration: 0.26), value: effects.dust?.id)
-            .animation(reduced ? nil : .easeInOut(duration: 0.19), value: effects.finish?.id)
+            .animation(reduced ? nil : .easeInOut(duration: 0.26), value: effects.finish?.id)
     }
 }

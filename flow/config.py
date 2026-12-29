@@ -5,6 +5,7 @@ import shutil
 import threading
 from pathlib import Path
 from .skip import DEFAULTS as SKIP_DEFAULTS
+from .skip import MODES, selected
 from .i18n import translate as _t
 
 GIB = 1024**3
@@ -80,6 +81,9 @@ def config() -> dict:
     result = {**DEFAULTS, "strip_folders": []}
     saved = Database().setting("config", {})
     result.update(saved)
+    # A legacy profile with all categories disabled cannot use Smart Skip.
+    if "skip_mode" not in saved and not selected(result):
+        result["skip_mode"] = "original"
     if saved and "header_volume" not in saved:
         result["header_volume"] = "/Volumes/Storage"  # Previous installations tracked this share.
     return result
@@ -128,7 +132,6 @@ def set_strip_folder(folder: str, enabled: bool) -> list[str]:
 
 
 def validate_config(c: dict) -> None:
-    from .skip import MODES, selected
     if c.get("skip_mode", "original") not in MODES or (c.get("skip_mode", "original") != "original" and not selected(c)):
         raise ValueError(_t("Выберите хотя бы одну категорию Flow Skip."))
     for key in ("youtube_safari", "youtube_chrome_flow", "youtube_chrome_first", "torrent_port_mapping", "strip_auto"):

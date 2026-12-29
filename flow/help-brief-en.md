@@ -5,7 +5,9 @@
 3. Select **Start download**. Track speed, time and errors in **Queue**.
 4. Select **Pause** to hold a job. **Queue** lets it start in turn.
 5. Open **Watch** to play a video from Google Drive or your Mac.
-6. Click **YouTube** at the top or open the **YouTube** tab in Terminal. Paste one video link, choose quality, audio and buffering, then click **Watch in IINA**. Set the folder and file quality under **Download options**.
+6. Click **YouTube** at the top or open the **YouTube** tab in Terminal. Paste one video link, choose quality, audio and buffering, then click **Watch in IINA**. Set the folder and file quality under **Download options**. Confirm the Flow Skip installation in IINA to skip sponsor segments.
+
+If YouTube requires sign-in, open **Quick setup → Sign in to YouTube…**. Use the separate Chrome window, close it, select the profile and click **Save and check sign-in**.
 
 Want the original? Leave compression off. For a smaller copy, choose a viewing version before starting.
 

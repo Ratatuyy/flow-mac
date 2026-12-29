@@ -932,7 +932,7 @@ class Workspace(FlowApp):
         # Re-check the visible error, including non-selected queue cards. Never
         # accept a URL from the menu or from a downloader error message.
         operation, _, video = request["id"].partition(":")
-        if operation not in {"youtube-login", "youtube-challenge"} or not video:
+        if operation not in {"youtube-login", "youtube-challenge", "youtube-folder"} or not video:
             return None
         view = self.view()
         if (view["modal"] or request.get("screen") != view["screen"]
@@ -946,7 +946,13 @@ class Workspace(FlowApp):
             else:
                 continue
             for problem in problems:
-                if not problem or not problem.get("chromeAction") or problem.get("youtubeID") != video:
+                if not problem or problem.get("youtubeID") != video:
+                    continue
+                if operation == "youtube-folder":
+                    if problem.get("recovery") == "chrome-folder":
+                        return {"folder": True}
+                    continue
+                if not problem.get("chromeAction"):
                     continue
                 if operation == "youtube-login":
                     return {}
@@ -1052,7 +1058,10 @@ class Workspace(FlowApp):
             elif youtube is not None:
                 prefs = self.query_one(Preferences)
                 prefs.go("tools")
-                prefs.open_youtube(**youtube)
+                if youtube.get("folder"):
+                    prefs.allow_chrome_folder()
+                else:
+                    prefs.open_youtube(**youtube)
             elif page == "settings" and request.get("id") in GROUPS:
                 self.query_one(Preferences).go(request["id"])
             self.banner = ""

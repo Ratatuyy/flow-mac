@@ -1741,9 +1741,14 @@ class FlowApp(App):
         if self.companion:
             return
         action = (problem or {}).get("chromeAction")
+        if problem and problem.get("recovery") == "chrome-folder" and problem.get("youtubeID"):
+            action = "folder"
         for button in self.query("#" + area + "-youtube-login"):
             button.set_class(not action, "hidden")
-            if action:
+            button.youtube_action = action
+            if action == "folder":
+                button.label = _t("Разрешить доступ к профилю Chrome…")
+            elif action:
                 button.label = _t("Скачать Chrome ↗") if action == "install" else _t("Войти в YouTube через Chrome…")
 
     def set_analysis_problem(self, problem):
@@ -1807,7 +1812,7 @@ class FlowApp(App):
                 text += _t("\nПауза сохраняется. «В очередь» — ждать автоматически; «Продолжить» — запуск сейчас.")
             if job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"):
                 text += _t("\nПосле паузы эта отправка может начаться заново; потребуется подтверждение. Локальная копия сохранена.")
-            if problem and problem.get("chromeAction"):
+            if problem and (problem.get("chromeAction") or problem.get("recovery") == "chrome-folder"):
                 text += "\n" + problem["title"] + "\n" + problem["steps"]
             elif job["error"]:
                 text += "\n" + job["error"]
@@ -1881,11 +1886,17 @@ class FlowApp(App):
                 if self.query_one("#source-kind", Select).value == "link" and single_youtube(source):
                     self.query_one("#tabs", TabbedContent).active = "youtube"
                     self.query_one(YouTubeView).paste(source)
-            elif action in {"analysis-youtube-login", "job-youtube-login"}:
+            elif action in {"analysis-youtube-login", "job-youtube-login", "yt-youtube-login"}:
+                target = getattr(event.button, "youtube_action", None)
+                if not target:
+                    return
                 self.query_one("#tabs", TabbedContent).active = "settings"
                 prefs = self.query_one(Preferences)
                 prefs.go("tools")
-                prefs.open_youtube()
+                if target == "folder":
+                    prefs.allow_chrome_folder()
+                else:
+                    prefs.open_youtube()
             elif action == "prefs-language":
                 message = ("Switch to English? Flow will reopen. Unsaved edits will be lost."
                            if OTHER_LANGUAGE == "en" else "Перейти на русский? Flow откроется заново. Несохранённые изменения пропадут.")

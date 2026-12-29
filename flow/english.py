@@ -1,12 +1,14 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Очередь не ответила на проверку. Повторите попытку через несколько секунд.': 'The queue did not respond to the check. Try again in a few seconds.',
     'Загрузка прервалась. Повторите попытку.': 'The download was interrupted. Try again.',
     'Сначала выберите профиль Chrome для Flow.': 'First select the Chrome profile for Flow.',
     'Сразу использовать вход Chrome': 'Use Chrome sign-in first',
     'Можно смотреть без входа. После входа в YouTube через Chrome браузер можно закрыть.': 'You can watch without signing in. After signing in to YouTube through Chrome, you can quit the browser.',
     'Разрешить доступ к профилю Chrome…': 'Allow Chrome profile access…',
-    'Если macOS блокирует профиль, выберите только папку «Flow YouTube-…». Чтобы ничего не менять, нажмите «Отменить».': 'If macOS blocks access, select only the “Flow YouTube-…” folder. Click Cancel to leave things unchanged.',
+    'Если macOS блокирует профиль, выберите только папку «Flow YouTube-…». Полный доступ к диску для Chrome не нужен.': 'If macOS blocks access, select only the “Flow YouTube-…” folder. Chrome does not need Full Disk Access.',
+    'Flow проверит доступ к открытому ролику без скачивания. Основной профиль Chrome и личные файлы cookies не используются.': 'Flow will check access to a public video without downloading it. It will skip your main Chrome profile and personal cookie files.',
     'Не удалось открыть доступ к профилю Chrome.': 'Could not grant access to the Chrome profile.',
     'macOS не разрешила Flow читать профиль Chrome.': 'macOS did not allow Flow to read the Chrome profile.',
     'Связка ключей macOS недоступна для Chrome.': 'The macOS keychain is unavailable for Chrome.',
@@ -267,7 +269,6 @@ EN = {
     'Нажмите «Сохранить» в Flow.': 'Click Save in Flow.',
     'Затем нажмите «Проверить доступ к YouTube».': 'Then click “Check YouTube access”.',
     'Проверить Chrome и войти…': 'Check for Chrome and sign in…',
-    'Flow запросит сведения об открытом ролике с сохранёнными настройками. Проверка не скачивает видео и не использует основной профиль Chrome или личные файлы cookies.': 'Flow requests details of a public video with your saved settings. The check does not download the video or use your regular Chrome profile or personal cookie files.',
     'Проверить доступ к YouTube': 'Check YouTube access',
     'Перед проверкой сохраните или отмените изменение способа входа.': 'Save or undo the change to your sign-in method before checking access.',
     'Проверяем доступ к YouTube…': 'Checking YouTube access…',
@@ -1626,4 +1627,13 @@ EN = {
     'Пиров в ответе · макс.': 'Peers returned per reply · max',
     'Малый лимит отдачи может замедлять скачивание.': 'A low upload limit can slow downloads.',
     'Данные передаёт один пир. Проверьте входящий порт в настройках торрентов.': 'Only one peer is sending data. Check the incoming port in Torrent settings.',
+    'Многие видео с YouTube доступны без входа. Для остальных подключите Chrome.': 'Many YouTube videos work without signing in. Connect Chrome for videos that require it.',
+    'Как подключить YouTube через Chrome?': 'How do I connect YouTube with Chrome?',
+    '1. Установите Chrome, если нужно, и нажмите «Войти в YouTube…».\n2. Войдите в Google в отдельном окне Chrome и закройте его. Синхронизация не нужна.\n3. Отметьте профиль и сохраните его с проверкой или на шаге «Готово».': '1. Install Chrome if needed and click “Sign in to YouTube…”.\n2. Sign in to Google in the separate Chrome window and close it. Sync is optional.\n3. Select the profile and save it with a sign-in check or when you click Done.',
+    'При подключении Flow включит вход для каждой ссылки на ролик YouTube через отдельный профиль. Проверка запросит сведения о ролике без скачивания. YouTube может ограничить аккаунт. Сменить его можно в настройках.': 'Connecting Chrome enables sign-in through a separate profile for each YouTube video link. The check requests video details without downloading the video. YouTube may restrict the account. You can switch accounts in Settings.',
+    'Сохранить и проверить вход': 'Save and check sign-in',
+    'Для проверки установите yt-dlp на этом шаге и нажмите «Проверить снова».': 'Install yt-dlp in this step and click “Check again” to enable the sign-in check.',
+    'Не удалось сохранить профиль. Проверьте настройки YouTube.': 'Could not save the profile. Check your YouTube settings.',
+    'Войдите в YouTube в отдельном окне Chrome, закройте его и повторите проверку.': 'Sign in to YouTube in the separate Chrome window, close it and check again.',
+    'Войдите в YouTube и закройте окно Chrome. Держать браузер открытым не нужно.': 'Sign in to YouTube and close the Chrome window. You can keep Chrome closed afterwards.',
 }

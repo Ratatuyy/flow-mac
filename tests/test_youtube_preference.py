@@ -65,6 +65,7 @@ async def test_login_priority_is_visible_reversible_and_requires_save(monkeypatc
         assert not fields()[key]["on"]
         prefs.open_youtube()
         await pilot.pause()
+        assert not fields()[key]["on"] and not prefs.youtube_unsaved()
         prefs.query_one("#setting-youtube_safari").value = True
         await pilot.pause()
         assert key not in fields() and not prefs.query_one("#" + key).value

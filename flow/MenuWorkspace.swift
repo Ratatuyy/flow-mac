@@ -1191,12 +1191,16 @@ private struct FormSize: PreferenceKey {
 }
 
 private extension View {
-    @ViewBuilder func measured(for page: WorkspacePage, part: String) -> some View {
-        if page.fitsContent {
-            background(GeometryReader { geo in
-                Color.clear.preference(key: FormSize.self, value: [page.screen + part: ceil(geo.size.height)])
-            })
-        } else { self }
+    func measured(for page: WorkspacePage, part: String) -> some View {
+        // Keep the document mounted when the last job leaves the measured
+        // queue and the empty page switches to its fixed height.
+        background {
+            if page.fitsContent {
+                GeometryReader { geo in
+                    Color.clear.preference(key: FormSize.self, value: [page.screen + part: ceil(geo.size.height)])
+                }
+            }
+        }
     }
 }
 
@@ -1467,7 +1471,11 @@ private struct ProblemNote: View {
                     } else { NSWorkspace.shared.open(url) }
                 }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
             }
-            if info["browser"] == "Chrome", info["chromeAction"] == nil {
+            if info["recovery"] == "chrome-folder", let id = info["youtubeID"] {
+                Button(en ? "Allow Chrome profile access…" : "Разрешить доступ к профилю Chrome…") {
+                    hub.show("settings", section: "youtube-folder:" + id)
+                }.buttonStyle(Press()).foregroundStyle(tint)
+            } else if info["browser"] == "Chrome", info["chromeAction"] == nil {
                 Button(en ? "Open Chrome sign-in settings…" : "Открыть настройки входа Chrome…", action: diagnostics)
                     .buttonStyle(Press()).foregroundStyle(tint)
             } else if info["recovery"] != "privacy", info["chromeAction"] == nil || info["browser"] == "Safari",
@@ -2251,7 +2259,9 @@ private struct FormBody: View {
                 HStack(spacing: 8) { action(f, main: true).fixedSize(); action(check, main: true).fixedSize() }
                 VStack(alignment: .leading, spacing: 8) { action(f, main: true); action(check, main: true) }
             }
-        } else if ["setup-login", "setup-recheck", "setup-brew", "setup-youtube-login", "youtube-login", "prefs-access-privacy"].contains(f.key) {
+        } else if ["setup-login", "setup-recheck", "setup-brew", "setup-youtube-login",
+                   "setup-youtube-check", "setup-youtube-folder", "youtube-login", "youtube-check",
+                   "youtube-folder", "prefs-access-privacy"].contains(f.key) {
             action(f, main: true)
         } else if f.key == "setup-step" {
             setupStep(f)
@@ -2571,14 +2581,16 @@ private struct FormBody: View {
                         removedRow(removed).frame(maxWidth: .infinity, minHeight: 210, alignment: .top)
                     } else if let completed {
                         FinishNotice(title: completed.title, tint: tint, en: model.data.en)
-                            .frame(minHeight: 210).id(completed.id)
+                            .frame(minHeight: 190).id(completed.id).transition(reduced ? .identity : .opacity)
                     } else {
                         VStack(spacing: 12) {
                             Image(systemName: field.key == "jobs" ? "tray" : "clock").font(.system(size: 30)).foregroundStyle(secondaryInk)
                             Text(field.key == "jobs" ? tr("Очередь пуста", "Queue is empty") : tr("История пуста", "No history yet"))
                             Button(tr("Добавить загрузку", "Add download")) { hub.show("new") }
                                 .buttonStyle(.plain).foregroundStyle(tint)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 74)
+                        }.frame(maxWidth: .infinity, minHeight: field.key == "jobs" ? 190 : nil)
+                            .padding(.vertical, field.key == "jobs" ? 0 : 74)
+                            .transition(reduced ? .identity : (field.key == "jobs" ? .queueEmpty : .opacity))
                     }
                 } else {
                     tableStack(measured: page.fitsContent && items.count <= 5) {
@@ -2597,7 +2609,7 @@ private struct FormBody: View {
                             }
                         }
                         if let removed, (removed.removed?.index ?? -1) >= items.count { removedRow(removed) }
-                    }
+                    }.transition(reduced ? .identity : .opacity)
                 }
             }
         } else {

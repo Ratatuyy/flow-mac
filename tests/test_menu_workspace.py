@@ -1816,8 +1816,10 @@ async def test_skip_menu_preview_and_exclusions(app, tmp_path, monkeypatch):
         await pilot.pause()
         assert not any(f["key"] == "skip-options" for f in app.view()["fields"])
         view = await act(app, pilot, "sources", "edit", source)
-        assert find(view, "skip-options")["facts"]["mode"] == "Оригинал"
+        assert find(view, "skip-options")["facts"]["mode"] == "Умный пропуск"
         await act(app, pilot, "skip-options", "check", True)
+        view = await act(app, pilot, "skip-mode", "choose", 0)
+        assert find(view, "skip-options")["facts"]["mode"] == "Оригинал"
         await act(app, pilot, "skip-mode", "choose", 1)
         view = await act(app, pilot, "skip-categories", "check", True)
         assert find(view, "skip-sponsor")["on"] and not find(view, "skip-selfpromo")["on"]

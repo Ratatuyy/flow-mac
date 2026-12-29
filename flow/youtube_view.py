@@ -76,6 +76,8 @@ class YouTubeView(VerticalScroll):
                      classes="muted", id="yt-intro")
         yield Static(_t("Получаем качество, звук и субтитры…"), id="yt-poster")
         yield Static("", id="yt-note", markup=False)
+        if not getattr(self.app, "companion", False):
+            yield Button("", id="yt-youtube-login", classes="text-action hidden")
         yield Button(_t("Повторить"), id="yt-inspect")
         yield Static("", id="yt-video", markup=False)
         for key, label, pairs in (
@@ -147,6 +149,8 @@ class YouTubeView(VerticalScroll):
         label = self.query_one("#yt-note", Static)
         label.update(Text(message))
         label.display = bool(message)
+        if hasattr(self.app, "show_youtube_action"):
+            self.app.show_youtube_action("yt", problem)
 
     def value(self, key):
         return self.query_one("#yt-" + key).value
@@ -159,7 +163,7 @@ class YouTubeView(VerticalScroll):
         ready = self.media is not None
         for widget in self.children:
             key = widget.id.removeprefix("yt-").removeprefix("label-") if widget.id else ""
-            if key == "note":
+            if key in ("note", "youtube-login"):
                 continue
             if key == "intro":
                 widget.display = not self.draft
@@ -323,6 +327,8 @@ class YouTubeView(VerticalScroll):
 
     @on(Button.Pressed)
     def pressed(self, event):
+        if event.button.id == "yt-youtube-login":
+            return  # Handled with the Add and Queue recovery actions in FlowApp.
         event.stop()
         key = event.button.id
         if key == "yt-inspect":

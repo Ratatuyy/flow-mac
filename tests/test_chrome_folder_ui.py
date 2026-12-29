@@ -103,3 +103,57 @@ async def test_chrome_folder_rechecks_binding_and_reports_only_safe_result(app, 
             assert "private path" not in str(fields(app))
             assert not button.disabled and not fields(app)["youtube-check"]["disabled"]
         assert len(attempts) == 2
+
+
+async def test_only_current_folder_error_can_offer_the_picker_in_queue(app, tmp_path, monkeypatch):
+    from flow.db import Database
+
+    save_config({"youtube_chrome_flow": True})
+    db = Database()
+    job = db.add("video", "https://youtu.be/example_123", "Test", str(tmp_path), {})
+    db.update(job, state="error", error=chrome_access.blocked_message())
+    calls = []
+    monkeypatch.setattr(chrome_access, "request", lambda: calls.append(True) or "Cancelled")
+    async with app.run_test(size=(140, 45)) as pilot:
+        assert app.apply(dict(op="tab", value="queue"))
+        await pilot.pause()
+        app.refresh_queue()
+        view = app.view()
+        req = dict(op="tab", value="settings", id="youtube-folder:example_123",
+                   revision=view["revision"], screen=view["screen"])
+        assert not app.apply(req | {"id": "youtube-folder:untrusted01"})
+        assert not app.apply(req | {"id": "youtube-login:example_123"})
+        assert not app.apply(req | {"revision": "old"})
+        assert not calls and app.apply(req)
+        async with asyncio.timeout(6):
+            while fields(app).get("youtube-session-note", {}).get("text") != "Cancelled":
+                await pilot.pause(.04)
+        assert calls == [True] and db.get(job)["state"] == "error"
+
+
+async def test_terminal_youtube_folder_action_does_not_open_signin(app, monkeypatch):
+    from flow.source_issues import explain
+    from flow.ui import FlowApp
+    from flow.youtube_view import YouTubeView
+
+    save_config({"youtube_chrome_flow": True})
+    terminal = FlowApp()
+    calls = []
+    monkeypatch.setattr(chrome_access, "request", lambda: calls.append(True) or "Cancelled")
+    async with terminal.run_test(size=(140, 45)) as pilot:
+        terminal.query_one("#tabs").active = "youtube"
+        await pilot.pause()
+        view = terminal.query_one(YouTubeView)
+        problem = explain(chrome_access.blocked_message(), "https://youtu.be/example_123")
+        view.set_note(problem["title"], problem)
+        action = view.query_one("#yt-youtube-login")
+        view.refresh_controls()
+        assert action.display and "Разрешить" in str(action.label)
+        view.set_note()
+        assert not action.display and not calls
+        view.set_note(problem["title"], problem)
+        action.press()
+        async with asyncio.timeout(6):
+            while not calls:
+                await pilot.pause(.04)
+        assert terminal.query_one("#tabs").active == "settings" and calls == [True]

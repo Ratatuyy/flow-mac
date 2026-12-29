@@ -1235,29 +1235,36 @@ private struct Dashboard: View {
         }
     }
 
+    private func completion(_ event: TransferEffect) -> some View {
+        FinishNotice(title: event.title, tint: tint, en: model.data.en).id(event.id)
+            .onAppear { model.requestFit.send() }
+            .onDisappear { model.requestFit.send() }
+            .transition(pageTransition)
+    }
+
     var monitor: some View {
         VStack(alignment: .leading, spacing: 12) {
             if model.data.problem || model.failure {
                 Text(model.tr("Проверьте состояние очереди в Flow.", "Check the queue in Flow.")).foregroundStyle(.orange)
             }
             TransferFeedback(effects: hub.effects) { _, finished in
-                if let finished, !model.data.problem {
-                    FinishNotice(title: finished.title, tint: tint, en: model.data.en).id(finished.id)
-                        .onAppear { model.requestFit.send() }
-                        .onDisappear { model.requestFit.send() }
-                } else if model.current == nil && !model.data.problem {
+                if let job = model.current {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let finished, !model.data.problem { completion(finished) }
+                        FileTitle(text: job.title, onResize: { model.requestFit.send() }).font(.system(size: 14)).id(job.id)
+                        ForEach(model.prefs.sections, id: \.self) { key in
+                            if !model.prefs.hidden.contains(key) { section(key, job) }
+                        }
+                    }.transition(pageTransition)
+                } else if let finished, !model.data.problem {
+                    completion(finished)
+                } else if !model.data.problem {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(model.tr("Очередь пуста", "The queue is empty")).font(.system(size: 14, weight: .medium))
                         Text(model.tr("Здесь появятся скорость и прогресс загрузки.", "Speed and progress will appear here."))
                             .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(.vertical, 5)
-                        .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.14).delay(0.11)))
-                }
-            }
-            if let job = model.current {
-                FileTitle(text: job.title, onResize: { model.requestFit.send() }).font(.system(size: 14)).id(job.id)
-                ForEach(model.prefs.sections, id: \.self) { key in
-                    if !model.prefs.hidden.contains(key) { section(key, job) }
+                        .transition(reduced ? .identity : .queueEmpty)
                 }
             }
             Divider()

@@ -5,8 +5,11 @@
 
 ## Unreleased
 
-## 1.36.1 — 2026-12-29
+## 1.37.0 — 2026-12-29
 
+- По умолчанию Flow отмечает рекламные интеграции YouTube для умного пропуска в IINA. Видео сохраняется целиком. Сохранённые настройки и задания остаются прежними.
+- В быстрой настройке можно установить Chrome по ссылке, войти в отдельном окне и проверить подключение. При проверке Flow учитывает и разрешения работающей фоновой очереди. Если macOS закрыла доступ, выбрать папку можно прямо из сообщения об ошибке.
+- После последней загрузки карточка плавно исчезает, галочка остаётся на экране дольше. Значок и текст пустой очереди подняты выше.
 - Если фоновая служба не видит папку Chrome, Flow отдельно объясняет проблему с разрешением. В «Диагностике» можно выбрать только папку профиля Flow.
 - Для просмотра и загрузки отдельных роликов YouTube можно сразу использовать подключённый профиль Chrome. После входа закройте Chrome. Для уже подключённых профилей включите «Сразу использовать вход Chrome» в «Настройки → Диагностика».
 - Исправлена ложная просьба войти заново при сбое загрузки. При обрыве соединения до начала просмотра Flow может один раз повторить запрос сведений о видео.
@@ -14,6 +17,9 @@
 
 **English**
 
+- New installations default to Smart Skip for YouTube sponsor segments in IINA. Flow keeps the entire video, saved preferences and existing jobs.
+- Quick Setup offers Chrome installation, sign-in and an access check that includes the running background queue. A permission error offers a direct way to select the dedicated folder.
+- After the last download the card fades out, the checkmark stays longer and the empty queue appears a little higher.
 - Flow distinguishes blocked folder access from expired sign-in. Diagnostics lets you select just the dedicated Chrome profile folder.
 - Flow can use the dedicated Chrome profile on the first request for individual YouTube videos. Existing users can enable **Use Chrome sign-in first** in **Settings → Diagnostics**. Chrome can stay closed after sign-in.
 - Fixed misleading sign-in errors during downloads. An interrupted video lookup before playback can retry once.

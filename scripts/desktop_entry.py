@@ -18,14 +18,21 @@ async def check_setup():
     app = Workspace()
     app.storage_refresh = lambda: None
     async with app.run_test(size=(140, 45)) as pilot:
-        await pilot.pause(0.5)
+        async with asyncio.timeout(8):
+            while (app.view()["modal"] != "QuickSetup"
+                   or not any(f["key"] == "setup-youtube-note" for f in app.view()["fields"])):
+                await pilot.pause(.05)
         page = app.view()
         assert page["modal"] == "QuickSetup", page["modal"]
         assert any(f["key"] == "setup-youtube-note" for f in page["fields"])
         app.screen.action_skip()
-        await pilot.pause(0.3)
+        async with asyncio.timeout(8):
+            while app.view()["modal"]:
+                await pilot.pause(.05)
         assert app.apply({"op": "tab", "value": "queue"})
-        await pilot.pause(0.25)
+        async with asyncio.timeout(8):
+            while app.view()["page"] != "queue" or app.view()["modal"]:
+                await pilot.pause(.05)
         assert app.view()["page"] == "queue" and not app.view()["modal"]
     print("Offline setup and queue OK")
 

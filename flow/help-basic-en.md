@@ -18,7 +18,11 @@ Connect your USB drive, SSD or network share and select a folder on it in Finder
 
 ## How do I watch YouTube without saving a file?
 YouTube → Paste a single video link → Choose quality and audio → Watch in IINA
-In the macOS menu, click YouTube at the top, then pick a starting point on the timeline below the link. Smart Skip requires Flow Skip 1.13.0. Flow remembers your position on this Mac. Paste the link again to resume.
+In the macOS menu, click YouTube at the top, then pick a starting point on the timeline below the link. Smart Skip targets sponsor segments only by default. It requires Flow Skip 1.13.0 in IINA. Flow remembers your position on this Mac. Paste the link again to resume.
+
+## How do I sign in to YouTube with Chrome?
+Quick setup → Apps → Sign in to YouTube…
+Sign in to YouTube in the separate Chrome window and close it. Select the profile and click “Save and check sign-in”. If macOS blocks access, click “Allow Chrome profile access…” in Quick setup or in the error message. Select only the “Flow YouTube-…” folder. To switch accounts, open Settings → Diagnostics.
 
 ## How do I play a video in IINA or a browser?
 Watch → Select a video → IINA or browser

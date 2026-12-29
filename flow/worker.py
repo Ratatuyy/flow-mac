@@ -855,6 +855,7 @@ def worker():
 
 
 def _worker():
+    from . import chrome_access
     from .torrent_supervisor import poll_daemon_request, worker_owns_daemon
 
     STOP.clear()
@@ -900,8 +901,9 @@ def _worker():
             if split_family(j["options"]) and j["state"] in ("done", "seeding"):
                 finish_cleanup(db, j)
         with (QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool,
-              StripWorker(STOP) as strips):
+              StripWorker(STOP) as strips, concurrent.futures.ThreadPoolExecutor(max_workers=1) as diagnostics):
             futures = {}
+            checking = None
             while not STOP.is_set():
                 futures = {f: job for f, job in futures.items() if not f.done()}
                 if not lease.ready(bool(futures) or strips.running):
@@ -914,6 +916,9 @@ def _worker():
                 from .removal import drain
                 drain(db, {j["id"] for j in futures.values()})
                 cfg = config()
+                if (cfg.get("youtube_chrome_flow") and (checking is None or checking.done())
+                        and chrome_access.check_pending()):
+                    checking = diagnostics.submit(chrome_access.answer_checks)
                 limit = max(1, min(4, int(cfg["parallelism"])))
                 if len(futures) < limit:
                     automatic_serial = any(not job.get("run_requested") and

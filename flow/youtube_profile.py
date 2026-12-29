@@ -102,8 +102,9 @@ def open_signin(*, change_account=False, video_id="", second=0):
         raise FlowError(_t("Не удалось открыть отдельный профиль Chrome для Flow.")) from None
 
 
-def check_access():
+def check_access(*, expected=None):
     """Explicit diagnostic only. A successful public lookup does not prove a login."""
+    from .chrome_access import QueueUnavailable, verify_background
     from .process import PUBLIC_YOUTUBE, cookie_options, yt_dlp_env
     from .source_issues import explain
 
@@ -114,7 +115,9 @@ def check_access():
         raise FlowError(_t("Установите yt-dlp в быстрой настройке Flow.")) from None
 
     try:
-        with cookie_options(source=source) as args:
+        with cookie_options(source=source, expected=expected) as args:
+            if any(arg.startswith("chrome:") for arg in args):
+                verify_background()
             # Do not call video_request here: that would allow a successful
             # guest request to mask a broken browser or a denied permission.
             command = [binary, "--ignore-config", "--no-cache-dir", "--no-playlist",
@@ -127,9 +130,13 @@ def check_access():
             if result.returncode:
                 errors = [s for s in result.stderr.splitlines() if s.startswith(b"ERROR:")]
                 raise FlowError(errors[-1].decode(errors="replace") if errors else "")
+    except QueueUnavailable:
+        raise
     except (OSError, subprocess.SubprocessError):
         raise FlowError(_t("Не удалось проверить доступ к YouTube. Попробуйте позже.")) from None
     except FlowError as error:
+        if str(error) == _t("Способ входа в YouTube изменился. Повторите попытку."):
+            raise
         info = explain(error, source)
         if info["action"]:
             raise FlowError(info["title"] + ". " + info["steps"]) from None

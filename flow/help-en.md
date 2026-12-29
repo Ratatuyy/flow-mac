@@ -1,4 +1,4 @@
-# Flow 1.36.1 · User guide
+# Flow 1.37.0 · User guide
 
 ## Get started
 
@@ -22,7 +22,7 @@ For playlists, check the selected destination first. Review existing matches and
 
 1. Click **YouTube** at the top of the window or open the **YouTube** tab in Terminal. Before pasting a link, you can choose the buffer, sponsor handling and download options. Paste an HTTPS link to one published video. If the link is already in **Add**, choose **Watch in IINA…**.
 2. Flow loads video details automatically. In the macOS menu, the cover and timeline appear below the link. Hover over the timeline to preview a frame when YouTube provides thumbnails. Click to choose a starting point. A timestamp in the link overrides the saved position.
-3. Choose an available quality, audio track and subtitles. For automatic skips, choose **Smart Skip** under **Integrations** in the menu bar or **Sponsor segments** in Terminal and confirm the Flow Skip 1.13.0 update in IINA.
+3. Choose an available quality, audio track and subtitles. For automatic skips, check **Smart Skip** under **Integrations** in the menu bar or **Sponsor segments** in Terminal and confirm the installation or update of Flow Skip 1.13.0 in IINA.
 4. Click **Watch in IINA**. Keep Flow running during playback. You need IINA, yt-dlp and Deno. Live streams and DRM-protected videos are unsupported. If a direct stream is unavailable, try a regular download.
 
 **Buffer.** Flow preloads the beginning of the selected tracks into memory before you click **Watch in IINA**. The default target is 90 seconds. Choose 15 seconds for a metered connection or 5 or 15 minutes for an unstable connection. Actual buffering depends on network speed, video quality and memory limits. Flow clears its own buffer two minutes after playback ends. Starting another video can release the previous buffer sooner.
@@ -45,7 +45,7 @@ Google Drive copies are optional. Flow checks that each original is still availa
 
 In Add, paste a video URL and expand Integrations. Original keeps your normal download. Smart Skip embeds chapters in MP4 or MKV without re-encoding. Remove segments cuts a separate copy and re-encodes video and audio. Prefer Smart Skip for HDR. Audio-only downloads are unaffected.
 
-Sponsor segments are selected by default. Expand the category list to add others. In the size preview, choose a video and open Sponsor segments to inspect the timeline or exclude specific sections. If SponsorBlock is unavailable or has no matching markers, Flow keeps the whole video.
+New installations use **Smart Skip** for sponsor segments only. Updates keep your previous choice. Change the default for new downloads in **Settings → Flow Skip**. Expand the category list to add others. In the size preview, choose a video and open Sponsor segments to inspect the timeline or exclude specific sections. If SponsorBlock is unavailable or has no matching markers, Flow keeps the whole video.
 
 Confirm plugin installation in IINA. To retry, open Settings → Flow Skip. When starting from the beginning, Flow Skip can skip an ad marked from the first frame. Click the confirmation, its × or press ⌥Z to replay it. Watch and seeking into the segment apply to this pass only. Rewinding before it enables skipping again. IINA plugin settings include timing, appearance, categories and the shortcut. Refresh SponsorBlock marks updates the current session only.
 
@@ -149,16 +149,15 @@ Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Ru
 
 ## If YouTube asks you to sign in
 
-Turn on **Use Chrome sign-in first** in **Settings → Diagnostics** to use the dedicated profile straight away for watching and downloading individual YouTube videos over HTTPS. You can quit Chrome after signing in. If macOS blocks background access, save your Chrome selection and click **Allow Chrome profile access…** in Diagnostics. Select only the suggested “Flow YouTube-…” folder, then click **Check YouTube access**. Cancelling leaves permissions unchanged. macOS may require you to select the folder again after an update. If YouTube expires your session or requests verification, reopen the profile.
+**Signing in is optional.** You can quit Chrome after setup. To connect a profile later, open **Settings → Diagnostics**, save your choice and check access. With **Use Chrome sign-in first** enabled, Flow uses the dedicated profile straight away for playing and downloading individual YouTube videos over HTTPS. Otherwise Flow tries to open the video without signing in and can retry with the selected browser if YouTube requests sign-in. Existing preferences are preserved. Background size estimates always run signed out. Flow keeps the same account once the transfer starts.
 
-Sign-in is optional. With this option off, Flow tries signed out first and can retry using the chosen browser when YouTube requests sign-in. Background size estimates always run signed out. Flow keeps the same account once the transfer starts.
+1. Open **? → Quick setup → Apps** and click **Sign in to YouTube…**. If Chrome is missing, click **Download Chrome ↗**, [install Chrome](https://www.google.com/chrome/) and click the button in Flow again.
+2. Sign in to YouTube in the separate window and close it. You can leave Chrome sync off.
+3. Select **Use this Chrome profile**. Under **How do I connect YouTube with Chrome?**, click **Save and check sign-in**. This check requires yt-dlp. Flow requests details of a test video without downloading it. Access to a public video alone does not confirm sign-in or access to other videos.
 
-**Dedicated Chrome profile**
+**If macOS blocks profile access**, click **Allow Chrome profile access…** in Quick setup or in the error message when checking a link, watching or downloading a video. Select only the suggested “Flow YouTube-…” folder. Cancelling leaves permissions unchanged. macOS may ask you to select the folder again after an update.
 
-1. Click **Sign in to YouTube…** in Quick setup or **Settings → Diagnostics**. If YouTube requires sign-in during a download, you can start directly from the error message. If Chrome is missing, **Download Chrome ↗** opens the [official website](https://www.google.com/chrome/). Install it, return to Flow and click again.
-2. Sign in to the YouTube website in the separate window, leave Chrome sync off and close the window. Click **Save** in Diagnostics. In Quick setup, select **Use this Chrome profile** and click **Done** at the end.
-3. In **Settings → Diagnostics**, click **Check YouTube access**. Flow requests details of a public test video using your saved sign-in method without downloading the video or using your cookies file. Access to a public video alone does not confirm sign-in or access to other videos.
-4. Retry **Size and details** or click **Resume** in the queue. If YouTube asks for verification, complete it in the same profile.
+After granting access, click **Check YouTube access** in Quick setup or **Settings → Diagnostics**. Retry the action or click **Resume** in the queue. If YouTube asks for sign-in or verification, reopen the separate profile from the error message or under **Settings → Diagnostics → Sign in to YouTube…**.
 
 **Switching accounts.** Changing accounts in your regular Chrome profile has no effect on Flow. If you use Chrome with Flow, open **Settings → Diagnostics → Switch YouTube account…**. In the window that opens, sign out of YouTube and sign in with only the account you want to use. Close the window and click **Check YouTube access** in Flow.
 

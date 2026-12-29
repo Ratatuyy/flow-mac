@@ -13,6 +13,42 @@ MARKS = [{"segment": [1, 2], "actionType": "skip", "category": "sponsor"},
          {"segment": [4, 4], "actionType": "poi", "category": "poi_highlight"}]
 
 
+def test_smart_skip_defaults_preserve_saved_choices_and_legacy_jobs(tmp_path):
+    from flow.config import config, save_config
+    from flow.db import Database
+    from flow.worker import Executor
+
+    db = Database()
+    source = "https://youtu.be/" + VIDEO
+    item = dict(webpage_url=source)
+    old_job = db.add("video", source, "Clip", str(tmp_path), {}, item)
+    db.set_setting("config", {})
+    cfg = config()
+    assert skip.mode_for(item, cfg) == "smart" and skip.selected(cfg) == ["sponsor"]
+    assert skip.mode_for(item, dict(cfg, audio_only=True)) == "original"
+    assert skip.mode_for(dict(webpage_url="https://example.org/clip.mp4"), cfg) == "original"
+    assert Executor(db.get(old_job)).options["skip_mode"] == "original"
+    for mode in ("original", "cut"):
+        save_config({"skip_mode": mode, "skip_intro": True})
+        assert config()["skip_mode"] == mode and config()["skip_intro"]
+    db.set_setting("config", {"skip_sponsor": False})
+    assert config()["skip_mode"] == "original"
+
+
+@pytest.mark.parametrize(("args", "expected"), [([], "smart"), (["--skip-mode", "original"], "original")])
+def test_enqueue_youtube_skip_defaults(monkeypatch, tmp_path, args, expected):
+    from flow import cli
+    from flow.db import Database
+
+    source = "https://youtu.be/" + VIDEO
+    item = dict(webpage_url=source, id=VIDEO, title="Clip")
+    monkeypatch.setattr("flow.catalog.analyze", lambda _: dict(kind="video", items=[item]))
+    monkeypatch.setattr("flow.catalog.compare_or_wait", lambda *a, **kw: [dict(item=item, state="new")])
+    cli.enqueue([source], cli.parser().parse_args(["--dest", str(tmp_path), *args]))
+    opts = Database().jobs()[0]["options"]
+    assert opts["skip_mode"] == expected and skip.selected(opts) == ["sponsor"]
+
+
 def test_sponsor_validation():
     raw = MARKS + [None, {}, {"segment": []}, dict(MARKS[0], videoDuration=13)]
     raw += [dict(MARKS[0], segment=v) for v in [[-1, 2], [0, 10], [0, 0], [2, 1], [float("nan"), 3], ["1", 2]]]
