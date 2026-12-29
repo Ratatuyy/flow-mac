@@ -179,8 +179,10 @@ def media_info(browser, entry, *, inline=False):
     info = entry.get("Info") or {}
     duration = info.get("duration") if kind != "file" else None
     at = browser.positions.get(entry["rel"], 0) if browser.show_progress else 0
-    caption = [video_clock(duration) if duration and not inline else "", quantity(pretty_bytes(entry["Size"]))
-               if (entry.get("Size") or 0) > 0 else "", picture(info), name.suffix[1:].upper()]
+    size = quantity(pretty_bytes(entry["Size"])) if (entry.get("Size") or 0) > 0 else ""
+    if not size and entry.get("youtube") and entry.get("estimate"):
+        size = "≈ " + quantity(pretty_bytes(entry["estimate"]))
+    caption = [video_clock(duration) if duration and not inline else "", size, picture(info), name.suffix[1:].upper()]
     if kind == "file":
         return dict(name=name.name, kind=kind, folder=False, caption="  ·  ".join(filter(None, caption)))
     return dict(name=media_title(entry), kind=kind, folder=False, caption="  ·  ".join(filter(None, caption)),
@@ -594,14 +596,20 @@ class Workspace(FlowApp):
             if matched or not proposal or proposal == current:
                 return
         opts = None
+        if name == "yt-poster":
+            yield base | dict(kind="text", text=words(widget.content),
+                              facts=dict(cover=self.query_one("#youtube-view").cover))
+            return
         if name == "yt-video":
             view = self.query_one("#youtube-view")
             media = youtube_media(view)
             if not media:
                 return
             self.actions[uid] = widget, None
+            if not view.entry["Size"]:
+                view.entry["Size"] = view.warmup.total_size()
             yield base | dict(kind="text", media=[media_info(view, view.entry, inline=True)],
-                              facts=dict(videoID=media.video_id, frameSource="youtube",
+                              facts=dict(videoID=media.video_id, frameSource="youtube", cover=view.cover,
                                          frameScreen=youtube_frame_screen(self, self.screen, media)))
             return
         if name == "watch-playback":

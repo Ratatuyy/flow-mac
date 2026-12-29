@@ -207,7 +207,7 @@ enum WorkspaceEvent: Decodable {
         }
     }
 
-    private static func decodeFrame(_ jpeg: String) -> CGImage? {
+    fileprivate static func decodeFrame(_ jpeg: String) -> CGImage? {
         guard !jpeg.isEmpty, jpeg.utf8.count <= 256 * 1024, let bytes = Data(base64Encoded: jpeg),
               let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -293,16 +293,25 @@ enum WorkspaceEvent: Decodable {
 
     func checked(_ field: Field) -> Bool { checks[field.id]?.1 ?? field.on ?? false }
 
+    var hasParent: Bool { !previousSections.isEmpty }
+
+    // The shortcut and the controller's “Watch this link” action both open
+    // the same detail page. Returning from settings must not push it again.
+    func selectRoute(_ tab: String) {
+        guard tab != route else { return }
+        if ["settings", "help", "youtube"].contains(tab) {
+            if !route.isEmpty { previousSections.append(route) }
+        } else { previousSections.removeAll() }
+        route = tab
+    }
+
     func show(_ tab: String, section: String = "") {
         let first = route.isEmpty
-        if ["settings", "help"].contains(tab) {
-            if !first && route != tab { previousSections.append(route) }
-        } else { previousSections.removeAll() }
         if first, let page, page.modal.isEmpty, page.page != tab { self.page = nil }
         if tab == "settings", !section.isEmpty {
             openingSection = section.hasPrefix("youtube-") ? "tools" : section == "release" ? "updates" : section
         }
-        if route != tab { route = tab }
+        selectRoute(tab)
         if child == nil { start() }
         if first { visible(true) }
         if page?.modal.isEmpty != false || (tab == "settings" && page?.modal == "WatchActions") {
@@ -441,7 +450,7 @@ enum WorkspaceEvent: Decodable {
         if previewPalette != nil { previewPalette = nil }
         if !drafts.isEmpty { drafts = drafts.filter { $0.value.0 > view.seq } }
         if !checks.isEmpty { checks = checks.filter { $0.value.0 > view.seq } }
-        if !route.isEmpty && route != view.page { route = view.page }
+        if !route.isEmpty { selectRoute(view.page) }
         page = view
         if openingSection != nil { openingSection = nil }
         if view.page == "queue" { progressChanged() }
@@ -803,15 +812,6 @@ private struct SourceFileRow: View {
     }
 }
 
-private struct MenuTab: Identifiable {
-    let id, icon, name: String
-    init(_ id: String, _ icon: String, _ name: String) {
-        self.id = id
-        self.icon = icon
-        self.name = name
-    }
-}
-
 // A wheel event over the floating selector belongs to the list underneath.
 @MainActor final class ScrollTarget: ObservableObject {
     weak var view: NSScrollView?
@@ -1008,6 +1008,11 @@ private struct SegmentTracking: NSViewRepresentable {
 
 enum WorkspaceControls {
     static let height: CGFloat = 35
+    static func tabs(_ tr: (String, String) -> String) -> [(id: String, name: String)] {
+        [("new", tr("Добавить", "Add")), ("queue", tr("Очередь", "Queue")),
+         ("library", tr("Смотреть", "Watch")), ("history", tr("История", "History"))]
+    }
+    static func hasTabs(_ page: String) -> Bool { page != "settings" && page != "youtube" }
     static let periods = [60, 600, 3600, 0]
     static let fill = Color.primary.opacity(0.105)
     static func periods(for span: Double?) -> [Int] {
@@ -1256,22 +1261,14 @@ struct WorkspaceView: View {
     @StateObject private var scrollTarget = ScrollTarget()
     var transition: Animation? { reduced ? nil : .easeInOut(duration: 0.17) }
     func tr(_ ru: String, _ en: String) -> String { model.tr(ru, en) }
-    private var tabs: [MenuTab] {
-        [MenuTab("new", "plus", tr("Добавить", "Add")),
-         MenuTab("queue", "arrow.down.circle", tr("Очередь", "Queue")),
-         MenuTab("library", "play.rectangle", tr("Смотреть", "Watch")),
-         MenuTab("youtube", "play.rectangle.fill", "YouTube"),
-         MenuTab("history", "clock", tr("История", "History")),
-         MenuTab("settings", "gearshape", tr("Настройки", "Settings")),
-         MenuTab("help", "questionmark.circle", tr("Помощь", "Help"))]
-    }
     private var modal: Bool { hub.page?.modal.isEmpty == false }
     private var preferences: Bool { !modal && hub.route == "settings" }
     private var loadingHeight: CGFloat {
         if hub.route == "queue" {
             return model.data.count == 0 ? WorkspacePage.emptyQueueHeight : min(558, 393 + CGFloat(model.data.count) * 77)
         }
-        if preferences || model.data.count > 0, let panel = hub.panel, panel.presented { return panel.frame.height - 30 }
+        if preferences || hub.route == "youtube" || model.data.count > 0,
+           let panel = hub.panel, panel.presented { return panel.frame.height - 30 }
         // Without a first snapshot the idle queue would grow to full height
         // and immediately shrink again when the controller responds.
         return 558
@@ -1291,12 +1288,16 @@ struct WorkspaceView: View {
         case "WatchDownload": return tr("Скачать", "Download")
         case "FilePreview": return tr("Сведения", "File information")
         case "AudioPicker": return tr("Звук", "Audio")
-        case "": return tabs.first { $0.id == hub.route }?.name ?? "Flow"
+        case "" where hub.route == "youtube": return "YouTube"
+        case "" where hub.route == "help": return tr("Помощь", "Help")
         default: return "Flow"
         }
     }
     private var workspace: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let pages = WorkspaceControls.tabs(tr)
+        let selected = pages.firstIndex { $0.id == hub.route }
+        let hasTabs = !modal && WorkspaceControls.hasTabs(hub.route)
+        return VStack(alignment: .leading, spacing: 0) {
             if preferences {
                 SettingsHeader(model: model, hub: hub).padding(.bottom, 9)
             } else {
@@ -1304,10 +1305,14 @@ struct WorkspaceView: View {
                     Button { hub.goBack() } label: {
                         Image(systemName: "chevron.backward").foregroundStyle(Color(nsColor: .labelColor))
                             .frame(width: 26, height: 26).contentShape(Circle())
-                    }.buttonStyle(Press()).glass().help(modal ? tr("Назад", "Back") : tr("К сводке", "Back to summary"))
-                    Text(!modal && ["queue", "new", "library", "youtube", "history"].contains(hub.route) ? "Flow" : title)
-                        .font(.system(size: 15, weight: .medium)).lineLimit(1).layoutPriority(1)
-                    Spacer(minLength: 0)
+                    }.buttonStyle(Press()).glass()
+                        .help(modal || hub.hasParent ? tr("Назад", "Back") : tr("К сводке", "Back to summary"))
+                    let main = !modal && selected != nil
+                    if main { YouTubeShortcut(model: model, hub: hub) }
+                    if !main || hub.playing == nil {
+                        Text(title).font(.system(size: 15, weight: .medium)).lineLimit(1).layoutPriority(1)
+                    }
+                    if modal || hub.playing == nil { Spacer(minLength: 0) }
                     if !modal {
                         HeaderActions(model: model, hub: hub, tint: tint)
                     }
@@ -1320,7 +1325,8 @@ struct WorkspaceView: View {
                     Button(tr("Повторить", "Retry")) { hub.show(hub.route) }
                     Button(tr("Открыть терминал", "Open Terminal")) { model.send(hub.route == "queue" ? "queue" : "add") }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let page = hub.page, page.page == hub.route || (!preferences && page.page != "settings") {
+            } else if let page = hub.page, page.page == hub.route ||
+                        (hasTabs && WorkspaceControls.hasTabs(page.page)) {
                 ZStack(alignment: .top) {
                     FormBody(hub: hub, model: model, page: page, tint: tint, scrollTarget: scrollTarget,
                              documentHeight: sizes[page.screen + ".doc"], availableHeight: heightLimit - 37)
@@ -1328,9 +1334,8 @@ struct WorkspaceView: View {
                         .id(page.screen).allowsHitTesting(page.page == hub.route).transition(.opacity)
                         .opacity(page.page == hub.route ? 1 : 0.55)
                         .animation(transition, value: hub.route)
-                    if !modal && !preferences {
-                        let pages = tabs.filter { !["settings", "help"].contains($0.id) }
-                        FlowSegments(labels: pages.map(\.name), selected: pages.firstIndex { $0.id == hub.route },
+                    if hasTabs {
+                        FlowSegments(labels: pages.map(\.name), selected: selected,
                                      target: scrollTarget, liftsOnDrag: false) { index in
                             if pages[index].id != hub.route { hub.show(pages[index].id) }
                         }
@@ -1516,9 +1521,9 @@ private struct FormBody: View {
     let scrollTarget: ScrollTarget
     let documentHeight: CGFloat?
     let availableHeight: CGFloat
-    var underTabs: Bool { page.modal.isEmpty && page.page != "settings" }
+    var underTabs: Bool { page.modal.isEmpty && WorkspaceControls.hasTabs(page.page) }
     var topInset: CGFloat {
-        if underTabs { return WorkspaceControls.height + (["library", "youtube"].contains(page.page) ? 9 : 16) }
+        if underTabs { return WorkspaceControls.height + (page.page == "library" ? 9 : 16) }
         // The header already contributes 9–11 points above a sheet.
         return page.modal == "QuickSetup" || page.modal.isEmpty ? 6 : 10
     }
@@ -1595,9 +1600,7 @@ private struct FormBody: View {
             if field.key.hasPrefix("palette-") { return field.key == "palette-flow-dark" }
             if page.modal == "DestinationPicker", field.id == page.fields.first?.id { return false }
             switch field.key {
-            case "yt-inspect": return page.field("yt-source") == nil
             case "yt-folder": return page.field("yt-destination") == nil
-            case "yt-history-clear": return page.field("yt-history") == nil
             case "prefs-picker", "prefs-state": return false
             case "version-plan", "watch-home", "detail-stats", "detail-chart-note", "detail-current-speed",
                     "setup-language": return false
@@ -2290,7 +2293,11 @@ private struct FormBody: View {
         }
         return HStack(spacing: 7) {
             HStack(spacing: 7) {
-                Image(systemName: "link").foregroundStyle(secondaryInk)
+                if page.loading == "youtube" {
+                    ProgressView().controlSize(.small).frame(width: 16)
+                } else {
+                    Image(systemName: "link").foregroundStyle(secondaryInk).frame(width: 16)
+                }
                 TextField("", text: text, prompt: Text(prompt))
                     .textFieldStyle(.plain).lineLimit(1).disableAutocorrection(true)
                     .accessibilityLabel(prompt).onSubmit(submit)
@@ -2307,18 +2314,6 @@ private struct FormBody: View {
                 }.buttonStyle(Press()).help(tool).accessibilityLabel(tool)
             }.padding(.horizontal, 12).frame(height: WorkspaceControls.height)
                 .background(WorkspaceControls.fill, in: Capsule()).disabled(field.disabled)
-            if page.loading == "youtube" {
-                ProgressView().controlSize(.small).frame(width: WorkspaceControls.height)
-            } else if let inspect {
-                Button(action: submit) {
-                    Image(systemName: page.field("yt-video") == nil ? "arrow.right.circle.fill" : "arrow.clockwise.circle.fill")
-                        .font(.system(size: 27)).foregroundStyle(tint)
-                        .frame(width: WorkspaceControls.height, height: WorkspaceControls.height)
-                        .contentShape(Circle())
-                }.buttonStyle(Press()).disabled(empty || inspect.disabled)
-                    .opacity(empty || inspect.disabled ? 0.42 : 1)
-                    .help(inspect.label).accessibilityLabel(inspect.label)
-            }
         }.font(.system(size: 12.5))
     }
 
@@ -2327,23 +2322,37 @@ private struct FormBody: View {
                        "yt-audio": (tr("Звук", "Audio"), "waveform"),
                        "yt-subtitle": (tr("Субтитры", "Subtitles"), "captions.bubble"),
                        "yt-skip": (tr("Интеграции", "Integrations"), "forward.end"),
-                       "yt-buffer": (tr("Буфер", "Buffer"), "memorychip")]
+                       "yt-buffer": (tr("Буфер", "Buffer"), "memorychip"),
+                       "yt-when": (tr("Автостарт", "Auto-start"), "timer"),
+                       "yt-file-quality": (tr("Качество файла", "File quality"), "film"),
+                       "yt-file-skip": (tr("Интеграции", "Sponsor segments"), "forward.end")]
         if field.key == "yt-source" {
             youtubeInput(field)
         } else if field.key == "yt-note", let info = field.facts, info["steps"] != nil {
             ProblemNote(info: info, en: model.data.en, tint: tint, hub: hub)
                 .id(info["title"])
-        } else if field.key == "yt-note" || field.key == "yt-help" {
+        } else if field.key == "yt-poster" {
+            HStack(spacing: 11) {
+                YouTubeCover(encoded: field.facts?["cover"] ?? "")
+                Text(verbatim: field.label).font(.system(size: 12)).foregroundStyle(secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if ["yt-note", "yt-help", "yt-file-note"].contains(field.key) {
             Text(verbatim: field.label).font(.system(size: 12))
                 .foregroundStyle(field.key == "yt-note" ? tint : secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
         } else if field.key == "yt-video", let entry = field.media?.first {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: entry.name).font(.system(size: 15, weight: .medium))
-                    .lineLimit(2).truncationMode(.middle).help(entry.name)
-                if !entry.caption.isEmpty {
-                    Text(verbatim: entry.caption).font(.system(size: 12))
-                        .foregroundStyle(secondaryInk).lineLimit(2)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 11) {
+                    YouTubeCover(encoded: field.facts?["cover"] ?? "")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: entry.name).font(.system(size: 13.5, weight: .medium))
+                            .lineLimit(2).truncationMode(.tail).help(entry.name)
+                        if !entry.caption.isEmpty {
+                            Text(verbatim: entry.caption).font(.system(size: 11.5))
+                                .foregroundStyle(secondaryInk).lineLimit(1)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let duration = entry.duration, duration.isFinite, duration > 0 {
                     MovieTimeline(duration: duration, progress: entry.fraction ?? 0,
@@ -2363,25 +2372,6 @@ private struct FormBody: View {
                 AnyView(control(field)).disabled(field.disabled).opacity(field.disabled ? 0.52 : 1)
                     .accessibilityLabel(name).help(field.selectedTitle)
             }.frame(minHeight: 28)
-        } else if field.key == "yt-history" {
-            Menu {
-                let options = field.options ?? []
-                ForEach(options.indices, id: \.self) { index in
-                    Button { hub.send("choose", id: field.id, value: index, from: page) } label: {
-                        Text(verbatim: options[index])
-                    }
-                }
-                if let clear = page.field("yt-history-clear") {
-                    Divider()
-                    Button(role: .destructive) {
-                        hub.send("press", id: clear.id, from: page)
-                    } label: { Label(clear.label, systemImage: "trash") }
-                    .disabled(clear.disabled)
-                }
-            } label: {
-                Label(tr("Недавно смотрели", "Recently watched"), systemImage: "clock.arrow.circlepath")
-                    .font(.system(size: 12)).foregroundStyle(tint).frame(minHeight: 24)
-            }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).disabled(field.disabled)
         } else if field.key == "yt-destination" {
             HStack(spacing: 7) {
                 Image(systemName: "folder").foregroundStyle(tint).frame(width: 20)
@@ -3332,6 +3322,33 @@ private struct MovieFrameAnchor: PreferenceKey {
     }
 }
 
+private struct YouTubeCover: View {
+    let encoded: String
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var image: CGImage?
+    var body: some View {
+        ZStack {
+            WorkspaceControls.fill
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .resizable().scaledToFill().frame(width: 96, height: 54)
+                    .transition(.opacity)
+            } else {
+                Image(systemName: "play.rectangle").font(.system(size: 19)).opacity(0.55)
+            }
+        }.frame(width: 96, height: 54)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .accessibilityHidden(true)
+            .task(id: encoded) {
+                let cover = await Task.detached(priority: .userInitiated) { [encoded] in
+                    WorkspaceEvent.decodeFrame(encoded)
+                }.value
+                guard !Task.isCancelled else { return }
+                withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { image = cover }
+            }
+    }
+}
+
 private struct MovieFrameBubble: View {
     @ObservedObject var frames: MovieFrames
     let screen: String
@@ -4177,6 +4194,21 @@ private struct ViewingPill: View {
                                                 .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
             }
         }.frame(height: 16)
+    }
+}
+
+struct YouTubeShortcut: View {
+    @ObservedObject var model: Model
+    @ObservedObject var hub: Workspace
+
+    var body: some View {
+        Button { hub.show("youtube") } label: {
+            Image(systemName: "play.rectangle.fill").font(.system(size: 16))
+                .foregroundStyle(Color(nsColor: .labelColor))
+                .frame(width: 25, height: 26).contentShape(Rectangle())
+        }.buttonStyle(Press())
+            .help(model.tr("Смотреть YouTube в IINA", "Watch YouTube in IINA"))
+            .accessibilityLabel("YouTube")
     }
 }
 

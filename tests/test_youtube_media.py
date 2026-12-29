@@ -66,6 +66,7 @@ def test_single_extraction_and_av_selections(monkeypatch):
     selected = media.select(720, "format:251", "en")
     assert selected["video"]["format_id"] == "136"
     assert selected["audio"]["format_id"] == "251" and not selected["audio"]["size"]
+    assert selected["audio"]["estimate"] == 999
     assert selected["video"]["headers"] == {"User-Agent": "Browser"}
     assert selected["sub"]["url"] == SUB
     assert "SECRET" not in str(vars(media)) and "SECRET" not in str(selected)

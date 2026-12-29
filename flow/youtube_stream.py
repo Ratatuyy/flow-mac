@@ -31,6 +31,10 @@ def _failure():
     return FlowError(_t("Облачный поток прерван. Повторите открытие видео."))
 
 
+def _cache_limit(cache_mb):
+    return max(0, min(int(cache_mb), 512)) * 1024**2
+
+
 def _url(name, value):
     # Check every hop before constructing the request. No userinfo, custom
     # ports, proxies, other origins, or caller-controlled request targets.
@@ -85,7 +89,7 @@ def _requested(header, size):
 
 
 class Stream:
-    def __init__(self, tracks, refresh, *, cache_mb=64):
+    def __init__(self, tracks, refresh, *, cache_mb=64, standby=False):
         self._tracks = _validate(tracks)
         self._refresh = refresh
         self._refresh_lock = threading.Lock()
@@ -96,12 +100,18 @@ class Stream:
         self._slots = threading.BoundedSemaphore(8)
         self._cache = OrderedDict()
         self._cached = self._epoch = 0
-        self._limit = max(0, min(int(cache_mb), 512)) * 1024**2
+        self._limit = _cache_limit(cache_mb)
         self._stats = PlaybackStats()
         self._stats.source("stream", "youtube", None)
         # Use the low-level pool so httpx never logs a signed URL at INFO,
         # persists cookies, or follows a redirect on behalf of this stream.
         self._pool = httpx.HTTPTransport(trust_env=False, limits=httpx.Limits(max_connections=10))
+        self.urls = {}
+        self._server = None
+        if not standby:
+            self._listen()
+
+    def _listen(self):
         self._server = _Server(("127.0.0.1", 0), _Handler)
         self._server.stream = self
         self._host = "127.0.0.1:" + str(self._server.server_port)
@@ -111,6 +121,39 @@ class Stream:
         self._thread = threading.Thread(target=self._server.serve_forever, args=(.1,),
                                         name="Flow YouTube", daemon=True)
         self._thread.start()
+
+    def prime(self):
+        """Claim two pages of each A/V input. No local server until playback."""
+        with self._lock:
+            if self._server or self._closed.is_set():
+                return
+            for name in ("video", "audio"):
+                if name in self._tracks:
+                    self._page(name, 0, 2 * _PAGE, prime=True)
+
+    def activate(self, tracks, refresh, *, cache_mb):
+        """Adopt a pending or completed warm-up, including its open connections."""
+        current = _validate(tracks)
+        with self._lock:
+            if self._server or self._closed.is_set():
+                raise _failure()
+            for name in ("video", "audio"):
+                previous, selected = self._tracks.get(name), current.get(name)
+                if previous and selected and not selected["size"]:
+                    selected["size"] = previous["size"]
+                if previous != selected:
+                    raise _failure()
+            self._tracks = current
+            self._refresh = refresh
+            self._limit = _cache_limit(cache_mb)
+            if self._cached > self._limit:
+                self.clear_cache()
+            # The time spent choosing quality isn't part of the speed graph.
+            self._stats = PlaybackStats()
+            self._stats.source("stream", "youtube", None)
+            self._stats.received("stream", self._cached)
+            self._listen()
+        return self
 
     def snapshot(self):
         result = self._stats.snapshot("stream")
@@ -137,8 +180,10 @@ class Stream:
             for waiting in self._pending.values():
                 waiting.set_exception(_failure())
             self._pending.clear()
-        self._server.shutdown()
-        self._server.server_close()
+        if self._server:
+            if self._thread.is_alive():
+                self._server.shutdown()
+            self._server.server_close()
         self._pool.close()
 
     def _track(self, name):
@@ -172,16 +217,16 @@ class Stream:
                 self._tracks = fresh
 
     @contextmanager
-    def _request(self, name, track, start, stop):
+    def _request(self, name, track, start, stop, *, prime=False):
         url = track["url"]
         headers = track["headers"].copy()
         if name != "sub":
             headers["range"] = f"bytes={start}-{stop - 1}"
-        for _ in range(3):
+        timeout = httpx.Timeout(2) if prime else httpx.Timeout(12, connect=6, pool=4)
+        for _ in range(1 if prime else 3):
             if self._closed.is_set():
                 raise _failure()
-            req = httpx.Request("GET", url, headers=headers, extensions={
-                "timeout": httpx.Timeout(12, connect=6, pool=4).as_dict()})
+            req = httpx.Request("GET", url, headers=headers, extensions={"timeout": timeout.as_dict()})
             with closing(self._pool.handle_request(req)) as response:
                 if response.status_code not in (301, 302, 303, 307, 308):
                     yield response
@@ -196,14 +241,16 @@ class Stream:
                 raise _failure()
             target["size"] = total
 
-    def _fetch(self, name, start, stop):
+    def _fetch(self, name, start, stop, *, prime=False):
         """Retry only bytes that were not published. Never splice another format."""
         renewed = False
         for attempt in range(5):
             track = self._track(name)
             try:
-                with self._request(name, track, start, stop) as response:
+                with self._request(name, track, start, stop, prime=prime) as response:
                     status = response.status_code
+                    if prime and status not in (200, 206):
+                        raise _failure()  # No retry or sign-in for speculative reads.
                     if status in (401, 403, 410) and not renewed:
                         renewed = True
                     elif status == 408 or 500 <= status <= 599:
@@ -239,7 +286,8 @@ class Stream:
                         for data in response.iter_bytes(_PAGE):
                             if self._closed.is_set():
                                 raise _failure()
-                            self._stats.received("stream", len(data))
+                            if not prime:
+                                self._stats.received("stream", len(data))
                             if len(data) != min(_PAGE, stop - start):
                                 raise httpx.ReadError("Truncated page")
                             start += len(data)
@@ -251,22 +299,24 @@ class Stream:
                         raise _failure()
                 self._renew(name, track)
             except httpx.TransportError:
-                if attempt == 4 or self._closed.wait(.25 * 2**attempt):
+                if prime or attempt == 4 or self._closed.wait(.25 * 2**attempt):
                     break
         raise _failure()
 
-    def _fill(self, name, claims, stop, epoch):
+    def _fill(self, name, claims, stop, epoch, prime=False):
         # Read independently of the local socket. A paused IINA process must
         # not stall another reader saving the same movie.
         done = 0
         try:
             start = claims[0][1]
-            with closing(self._fetch(name, start, stop)) as incoming:
+            with closing(self._fetch(name, start, stop, prime=prime)) as incoming:
                 for index, data in enumerate(incoming):
                     key = claims[index]
                     with self._lock:
                         if self._closed.is_set():
                             return
+                        if prime:
+                            self._stats.received("stream", len(data))
                         if epoch == self._epoch and len(data) <= self._limit:
                             while self._cached + len(data) > self._limit:
                                 self._cached -= len(self._cache.popitem(last=False)[1])
@@ -282,10 +332,15 @@ class Stream:
                 for key in claims[done:]:
                     waiting = self._pending.pop(key, None)
                     if waiting:
-                        waiting.set_exception(_failure())
+                        if prime:
+                            # A playback reader may have joined a speculative
+                            # request. Give it the normal retry policy on miss.
+                            waiting.set_result(None)
+                        else:
+                            waiting.set_exception(_failure())
             self._slots.release()
 
-    def _page(self, name, offset, stop):
+    def _page(self, name, offset, stop, *, prime=False):
         with self._lock:
             key = (name, offset)
             if self._closed.is_set():
@@ -313,9 +368,11 @@ class Stream:
                     claims.append(candidate)
                     self._pending[candidate] = Future()
                 waiting = self._pending[key]
-                threading.Thread(target=self._fill, args=(name, claims, finish, self._epoch),
+                threading.Thread(target=self._fill, args=(name, claims, finish, self._epoch, prime),
                                  name="Flow media range", daemon=True).start()
-        return waiting.result()
+        if not prime:
+            data = waiting.result()
+            return self._page(name, offset, stop) if data is None else data
 
     def _pages(self, name, offset, stop):
         while offset < stop:

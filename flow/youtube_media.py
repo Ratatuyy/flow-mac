@@ -61,6 +61,8 @@ def _asset(fmt, identifier, fallback_headers):
                 headers[key] = value
     size = fmt.get("filesize")
     return dict(format_id=identifier, ext=fmt["ext"], url=fmt["url"], headers=headers,
+                estimate=int(_positive(fmt.get("filesize_approx"))),
+                width=int(_positive(fmt.get("width"))), height=int(_positive(fmt.get("height"))),
                 size=size if type(size) is int and 0 < size <= 2**53 else 0)
 
 
@@ -144,14 +146,14 @@ class Media:
         """Select the best format at this exact resolution. Never substitute another language."""
         if (height and height not in self.heights) or (audio and audio not in self._sounds) or (
                 subtitle and subtitle not in self._captions):
-            raise FlowError(_t("Выбранная дорожка или качество недоступны. Обновите сведения о ролике."))
+            raise FlowError(_t("Выбранная дорожка или качество недоступны. Очистите поле и вставьте ссылку ещё раз."))
         # yt-dlp orders each rendition from least to most preferred.
         for resolution, separate, picture in self._pictures:
             if (not height or resolution == height) and (not audio or separate):
                 streams = {"video": picture}
                 break
         else:
-            raise FlowError(_t("Выбранная дорожка или качество недоступны. Обновите сведения о ролике."))
+            raise FlowError(_t("Выбранная дорожка или качество недоступны. Очистите поле и вставьте ссылку ещё раз."))
         if self._sounds and separate:
             default = self.audio[0][0] if self.audio else next(reversed(self._sounds))
             streams["audio"] = self._sounds[audio or default]

@@ -1,6 +1,7 @@
 """YouTube links have their own draft, independent of Add and the file browser."""
 from __future__ import annotations
 
+import base64
 import re
 import subprocess
 import threading
@@ -10,9 +11,9 @@ from urllib.parse import parse_qs, urlsplit
 from rich.text import Text
 from textual import on, work
 from textual.containers import VerticalScroll
-from textual.widgets import Button, Checkbox, Input, Select, Static
+from textual.widgets import Button, Checkbox, Collapsible, Input, Select, Static
 
-from . import youtube_history as history
+from . import skip, youtube_cover, youtube_history as history
 from .config import config
 from .db import Database
 from .i18n import translate as _t
@@ -20,7 +21,8 @@ from .process import youtube_browser
 from .safety import FlowError
 from .watch_view import Viewing, WatchActions
 from .youtube_media import canonical, resolve
-from .youtube_session import BUFFERS, Session, enqueue, entry
+from .youtube_session import BUFFERS, DownloadPlan, PlaybackDelay, Session, enqueue, entry
+from .youtube_warmup import Warmup
 
 
 def single(source):
@@ -61,14 +63,16 @@ class YouTubeView(VerticalScroll):
         self.draft = ""
         self.folder = ""
         self.picked_time = False
-        self.previous = None
+        self.warmup = Warmup()
+        self.cover = ""
+        self.pending = None
+        self.retry = False
 
     def compose(self):
         yield Input(placeholder=_t("Ссылка на видео YouTube"), id="yt-source", max_length=8192)
-        yield Button(_t("Получить сведения"), id="yt-inspect")
-        yield Select([], prompt=_t("Недавно смотрели"), id="yt-history")
-        yield Button(_t("Очистить историю YouTube в Flow"), id="yt-history-clear")
+        yield Static(_t("Получаем качество, звук и субтитры…"), id="yt-poster")
         yield Static("", id="yt-note", markup=False)
+        yield Button(_t("Повторить"), id="yt-inspect")
         yield Static("", id="yt-video", markup=False)
         for key, label, pairs in (
             ("quality", _t("Качество"), [(_t("Лучшее"), 0)]),
@@ -82,29 +86,36 @@ class YouTubeView(VerticalScroll):
                 yield Static(label, id="yt-label-" + key, classes="muted")
             yield Select(pairs, value=pairs[0][1], allow_blank=False, id="yt-" + key)
         yield Checkbox(_t("Скачивать во время просмотра"), id="yt-parallel")
-        yield Static("", id="yt-destination", markup=False)
-        yield Button(_t("Папка…"), id="yt-folder")
-        yield Checkbox(_t("Отметить досмотренное в текущем аккаунте YouTube"), id="yt-sync")
-        yield Static("", classes="muted", id="yt-help")
-        yield Button(_t("Открыть на YouTube с этого места"), id="yt-open-site")
+        with Collapsible(title=_t("Параметры скачивания"), id="yt-download"):
+            yield Static("", id="yt-destination", markup=False)
+            yield Button(_t("Папка…"), id="yt-folder")
+            for key, label, pairs in (
+                ("when", _t("Автостарт"), [(_t("Сразу"), 0), (_t("Через 30 с"), 30), (_t("Через 2 мин"), 120)]),
+                ("file-quality", _t("Качество файла"), [(_t("Как в плеере"), -1)]),
+                ("file-skip", _t("Интеграции"), [(_t("Как в плеере"), "player"),
+                                                 *[(label, mode) for mode, label in skip.MODES.items()]]),
+            ):
+                if not getattr(self.app, "companion", False):
+                    yield Static(label, classes="muted")
+                yield Select(pairs, value=pairs[0][1], allow_blank=False, id="yt-" + key)
+            yield Static("", classes="muted", id="yt-file-note")
+        with Collapsible(title=_t("Аккаунт и прогресс"), id="yt-account"):
+            yield Checkbox(_t("Отметить досмотренное в текущем аккаунте YouTube"), id="yt-sync")
+            yield Static(_t("Позиция сохраняется в Flow. В YouTube можно отправить только отметку о полном просмотре."),
+                         classes="muted", id="yt-help")
+            yield Button(_t("Открыть на YouTube с этого места"), id="yt-open-site")
+            yield Button(_t("Очистить историю YouTube в Flow"), id="yt-history-clear")
         yield Button(_t("Смотреть в IINA"), variant="primary", id="yt-play")
         yield Button(_t("Скачать"), id="yt-save")
 
     def on_mount(self):
+        self.set_note()
         self.refresh_controls()
         self.set_interval(1, self.sample_viewing)
 
     def activate(self):
         self.show_progress = config()["watch_show_progress"]
-        self.recent()
         self.refresh_controls()
-
-    def recent(self):
-        rows = history.recent()
-        pairs = [(Text(row["title"] + " · " + clock(row["at"])), row["id"]) for row in rows]
-        select = self.query_one("#yt-history", Select)
-        select.set_options(pairs)
-        select.display = self.query_one("#yt-history-clear").display = bool(pairs)
 
     def set_note(self, message="", problem=None):
         self.problem = problem
@@ -123,25 +134,35 @@ class YouTubeView(VerticalScroll):
         ready = self.media is not None
         for widget in self.children:
             key = widget.id.removeprefix("yt-").removeprefix("label-") if widget.id else ""
-            if key in ("history", "history-clear", "note"):
-                if self.previous is None:
-                    widget.display = False
-            elif key in ("source", "inspect"):
-                widget.disabled = self.opening or (key == "inspect" and self.resolving)
+            if key == "note":
+                continue
+            if key == "poster":
+                widget.display = self.resolving
+            elif key == "inspect":
+                widget.display = self.retry
+            elif key == "source":
+                widget.disabled = self.opening
             else:
                 widget.display = ready and not (
                     (key == "audio" and not self.media.audio)
-                    or (key == "subtitle" and not self.media.subtitles)
-                    or (key == "sync" and not youtube_browser(history.link(self.media.video_id))))
+                    or (key == "subtitle" and not self.media.subtitles))
                 widget.disabled = self.opening or (key == "save" and self.saving)
-        self.previous = ready
         if not ready:
             return
-        self.query_one("#yt-destination", Static).update(Text(self.folder or config()["destination"]))
-        self.query_one("#yt-help", Static).update(
-            _t("Буфер в памяти ограничен по размеру и очищается через 2 минуты после просмотра. "
-               "Точное место сохраняется в Flow. YouTube может принять только отметку о полном просмотре.")
-        )
+        self.query_one("#yt-sync").display = bool(youtube_browser(history.link(self.media.video_id)))
+        from .ui import destination_label
+        self.query_one("#yt-destination", Static).update(Text(destination_label(self.folder or config()["destination"])))
+        self.download_hint()
+
+    @on(Checkbox.Changed, "#yt-parallel")
+    def download_hint(self):
+        auto = self.value("parallel")
+        self.query_one("#yt-when").disabled = not auto
+        self.query_one("#yt-file-note", Static).update(
+            _t("Отсчёт идёт только во время просмотра. «Скачать» начнёт сразу.") if auto else
+            _t("Для автостарта включите «Скачивать во время просмотра»."))
+        if not auto and self.media and self.active and self.active.media is self.media:
+            self.pending = None
 
     def paste(self, source):
         field = self.query_one("#yt-source", Input)
@@ -156,14 +177,21 @@ class YouTubeView(VerticalScroll):
             return
         self.reset(event.value.strip())
         if single(self.draft):
-            self.set_timer(.4, lambda: self.inspect(event.value) if event.value == self.value("source") else None)
+            request = self.request
+            self.set_timer(.14, lambda: self.inspect(event.value) if request is self.request else None)
+        elif self.draft:
+            self.set_note(_t("Вставьте HTTPS-ссылку на один ролик YouTube."))
 
     def reset(self, draft):
         self.request.set()
+        self.warmup.cancel()
+        self.cover = ""
+        self.retry = False
         self.request = threading.Event()
         self.draft, self.media, self.entry = draft, None, None
         self.resolving = self.picked_time = False
         self.query_one("#yt-sync", Checkbox).value = False
+        self.query_one("#yt-parallel", Checkbox).value = False
         self.set_note()
         self.refresh_controls()
 
@@ -183,8 +211,18 @@ class YouTubeView(VerticalScroll):
             return
         self.resolving = True
         self.refresh_controls()
-        self.set_note(_t("Получаем качество, звук и субтитры…"))
+        if getattr(self.app, "companion", False):
+            self.read_cover(url.rsplit("=", 1)[1], self.request)
         self.read_media(url, self.request)
+
+    @work(thread=True, group="youtube-cover", exclusive=True)
+    def read_cover(self, video, request):
+        if not request.is_set() and (jpeg := youtube_cover.fetch(video)) and not request.is_set():
+            self.call_later(self.cover_ready, request, base64.b64encode(jpeg).decode("ascii"))
+
+    def cover_ready(self, request, encoded):
+        if self.is_mounted and self.request is request and not request.is_set():
+            self.cover = encoded
 
     @work(thread=True)
     def read_media(self, url, request):
@@ -199,9 +237,10 @@ class YouTubeView(VerticalScroll):
                 self.app.call_from_thread(self.ready, request, media)
 
     def ready(self, request, media, message="", problem=None):
-        if not self.is_mounted or request is not self.request:
+        if not self.is_mounted or request is not self.request or request.is_set():
             return
         self.resolving = False
+        self.retry = media is None
         self.set_note(message, problem)
         self.media = media
         if media:
@@ -211,6 +250,8 @@ class YouTubeView(VerticalScroll):
             self.picked_time = at is not None
             for key, options in (
                 ("quality", [(_t("Лучшее"), 0), *[(str(h) + "p", h) for h in media.heights]]),
+                ("file-quality", [(_t("Как в плеере"), -1), (_t("Лучшее"), 0),
+                                  *[(str(h) + "p", h) for h in media.heights]]),
                 ("audio", [(_t("Автоматически"), ""), *[(Text(label), key) for key, label in media.audio]]),
                 ("subtitle", [(_t("Без субтитров"), ""), *[(Text(label), key) for key, label in media.subtitles]]),
             ):
@@ -221,6 +262,7 @@ class YouTubeView(VerticalScroll):
             self.query_one("#yt-buffer", Select).value = mode if isinstance(mode, str) and mode in BUFFERS else "auto"
             smart = Database().setting("youtube_skip", config().get("skip_mode")) == "smart"
             self.query_one("#yt-skip", Select).value = "smart" if smart else "original"
+            self.warmup.prepare(media.select(*self.choice))
             self.update_title()
         self.refresh_controls()
 
@@ -241,14 +283,14 @@ class YouTubeView(VerticalScroll):
         event.stop()
         if event.value == Select.BLANK or event.value != event.select.value:
             return
-        if event.select.id == "yt-history":
-            event.select.value = Select.BLANK
-            self.paste(history.link(event.value))
-        elif self.media and event.select.id in ("yt-skip", "yt-buffer"):
+        if self.media and event.select.id in ("yt-skip", "yt-buffer"):
             Database().set_setting("youtube_" + event.select.id[3:], event.value)
         elif self.media and event.select.id in ("yt-quality", "yt-audio", "yt-subtitle"):
             try:
-                self.entry = entry(self.media, self.media.select(*self.choice))
+                tracks = self.media.select(*self.choice)
+                self.entry = entry(self.media, tracks)
+                if not self.opening and not (self.viewing and self.active.media is self.media):
+                    self.warmup.prepare(tracks)
             except FlowError as exc:
                 self.set_note(str(exc))
 
@@ -281,7 +323,6 @@ class YouTubeView(VerticalScroll):
             if self.media:
                 self.positions[self.media.video_id] = 0
                 self.update_title()
-            self.recent()
 
     def change_folder(self, path):
         if path:
@@ -308,6 +349,15 @@ class YouTubeView(VerticalScroll):
             message = _t("Запрос об отметке отправлен на YouTube.") if success else _t("YouTube не подтвердил отметку о просмотре.")
             self.app.call_from_thread(self.app.notify, message)
 
+    def download_plan(self):
+        height, sound, sub = self.choice
+        if self.value("file-quality") != -1:
+            height = self.value("file-quality")
+        mode = self.value("file-skip")
+        return DownloadPlan(self.folder or config()["destination"], (height, sound, sub),
+                            self.value("skip") if mode == "player" else mode,
+                            self.value("when") if self.value("parallel") else 0)
+
     def play(self):
         media = self.media
         if self.opening:
@@ -315,14 +365,22 @@ class YouTubeView(VerticalScroll):
         smart = self.value("skip") == "smart"
         parallel = self.value("parallel")
         mode = self.value("buffer")
-        if (self.viewing and self.active.media.video_id == media.video_id and not self.picked_time
-                and self.active.choice == self.choice and self.active.smart == smart and self.active.buffer == mode):
-            if parallel:
-                self.save_active()
-            self.return_to_viewing(self.viewing.key)
-            return
         try:
+            plan = self.download_plan()
+            if parallel:
+                media.select(*plan.choice)
+            if (self.viewing and self.active.media.video_id == media.video_id and not self.picked_time
+                    and self.active.choice == self.choice and self.active.smart == smart and self.active.buffer == mode):
+                self.active.download = plan
+                if parallel and (not self.pending or self.pending.plan != plan):
+                    self.pending = PlaybackDelay(plan)
+                elif not parallel:
+                    self.pending = None
+                self.return_to_viewing(self.viewing.key)
+                return
             session = Session(media, self.choice, mode, smart, self.marked)
+            session.warmup = self.warmup
+            session.download = plan
         except FlowError as exc:
             self.set_note(str(exc))
             return
@@ -361,10 +419,9 @@ class YouTubeView(VerticalScroll):
         self.query_one("#yt-sync", Checkbox).value = False
         self.picked_time = False
         self.viewing = Viewing(self.root, session.entry, False, False)
+        self.pending = PlaybackDelay(session.download) if parallel else None
         self.sample_viewing()
-        if parallel:
-            self.save_active()
-        if self.app.screen is self.screen and self.app.query_one("#tabs").active == "youtube":
+        if self.viewing and self.app.screen is self.screen and self.app.query_one("#tabs").active == "youtube":
             self.return_to_viewing(self.viewing.key)
 
     def return_to_viewing(self, key):
@@ -383,16 +440,19 @@ class YouTubeView(VerticalScroll):
         video = self.active.media.video_id
         if not viewing.update(data):
             self.viewing = None
+            self.pending = None
             session = self.active
             session.finished()
             self.set_timer(120, lambda: self.expire(session))
             if here:
                 screen.dismiss()
-            self.recent()
             if self.media and not self.picked_time and self.media.video_id == video:
                 self.positions[video] = history.resume(video, self.media.duration)
                 self.update_title()
         else:
+            if self.pending and not self.saving and self.pending.due(data["player"]):
+                plan, self.pending = self.pending.plan, None
+                self.save(self.active, plan)
             position = data["player"].get("position")
             if position is not None and not self.picked_time:
                 self.positions[video] = position
@@ -412,34 +472,41 @@ class YouTubeView(VerticalScroll):
 
     def on_unmount(self):
         self.request.set()
+        self.warmup.cancel()
         if self.active:
             self.active.close()
 
     def save_active(self):
         if self.active:
-            self.save(self.active)
+            plan = self.download_plan() if self.active.media is self.media else self.active.download
+            self.save(self.active, plan)
 
-    def save(self, session=None):
+    def save(self, session=None, plan=None):
         if self.saving:
             return
         try:
-            if not session and self.active and self.active.media.video_id == self.media.video_id and (
-                    self.active.choice == self.choice and self.active.smart == (self.value("skip") == "smart")):
-                session = self.active
+            plan = plan or self.download_plan()
             media = session.media if session else self.media
-            tracks = session.tracks if session else media.select(*self.choice)
-            smart = session.smart if session else self.value("skip") == "smart"
+            tracks = media.select(*plan.choice)
+            session = None
+            if self.active and self.active.media.video_id == media.video_id:
+                self.pending = None
+                if tracks == self.active.tracks:
+                    session = self.active
         except FlowError as exc:
             self.set_note(str(exc))
             return
         self.saving = True
         self.refresh_controls()
-        self.queue_video(session, media, tracks, smart, self.folder or config()["destination"])
+        self.queue_video(session, media, tracks, plan)
 
     @work(thread=True)
-    def queue_video(self, session, media, tracks, smart, folder):
+    def queue_video(self, session, media, tracks, plan):
         try:
-            _, created = session.save(folder) if session else enqueue(media, tracks, folder, smart)
+            if session:
+                _, created = session.save(plan.folder, mode=plan.mode)
+            else:
+                _, created = enqueue(media, tracks, plan.folder, plan.mode == "smart", mode=plan.mode)
             message = _t("Видео добавлено в очередь.") if created else _t("Видео уже в очереди.")
             error = False
         except Exception as exc:

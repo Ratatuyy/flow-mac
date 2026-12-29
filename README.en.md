@@ -99,11 +99,13 @@ For manual installation, use the commands below.
 
 ## Watch YouTube in IINA
 
-Paste an HTTPS link to one video in the **YouTube** tab. If the link is already in **Add**, choose **Watch in IINA…**. Select quality, audio, subtitles and buffering, then click **Watch in IINA**. For automatic skips, choose **Integrations → Smart Skip** and confirm the Flow Skip 1.13.0 update in IINA.
+Open **YouTube** and paste an HTTPS link to one video. In release 1.34.0 and in Terminal, use the **YouTube** tab. Builds from the current source have a button at the top of the window. If the link is already in **Add**, choose **Watch in IINA…**.
+
+Select quality, audio, subtitles and buffering, then click **Watch in IINA**. For automatic skips, choose **Integrations → Smart Skip** and confirm the Flow Skip 1.13.0 update in IINA.
 
 Enable **Download while watching** or click **Download** later. The queue reuses buffered data when possible. Flow releases its buffer two minutes after viewing ends. Live streams and DRM-protected videos are unsupported.
 
-**Your exact position stays on this Mac.** Use **Recently watched** to resume or open YouTube at that point. You can opt in for each playback to request a watched mark in your current account. Flow sends the request when you reach the end and have played at least 90% of the timeline. YouTube may decline the request. [More about playback and privacy](flow/help-en.md).
+**Your exact position stays on this Mac.** Paste the link again to resume or open YouTube at that point. You can opt in for each playback to request a watched mark in your current account. Flow sends the request when you reach the end and have played at least 90% of the timeline. YouTube may decline the request. [More about playback and privacy](flow/help-en.md).
 
 ## Flow Skip for YouTube
 

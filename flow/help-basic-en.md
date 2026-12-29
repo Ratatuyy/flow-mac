@@ -18,7 +18,7 @@ Connect your USB drive, SSD or network share and select a folder on it in Finder
 
 ## How do I watch YouTube without saving a file?
 YouTube → Paste a single video link → Choose quality and audio → Watch in IINA
-Choose subtitles and buffering. Smart Skip requires Flow Skip 1.13.0. Flow remembers your position on this Mac. To keep a copy, click Download.
+In the macOS menu, click YouTube at the top, then pick a starting point on the timeline below the link. Smart Skip requires Flow Skip 1.13.0. Flow remembers your position on this Mac. Paste the link again to resume.
 
 ## How do I play a video in IINA or a browser?
 Watch → Select a video → IINA or browser

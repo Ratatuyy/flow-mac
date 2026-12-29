@@ -173,6 +173,21 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
 // Exercise AppKit delivery without a controller, a global mouse event or a
 // real download. The selector must not swallow scroll or commit mid-drag.
 @MainActor private func verifySegments(_ panel: NSPanel) async {
+    let hub = Workspace()
+    let tabs = WorkspaceControls.tabs { ru, _ in ru }
+    precondition(tabs.map(\.id) == ["new", "queue", "library", "history"])
+    precondition(!WorkspaceControls.hasTabs("youtube"))
+    for origin in [""] + tabs.map(\.id) {
+        hub.selectRoute(origin)
+        hub.selectRoute("youtube")
+        precondition(hub.hasParent == !origin.isEmpty)
+        hub.selectRoute("settings")
+        hub.goBack()
+        precondition(hub.route == "youtube")
+        hub.goBack()
+        precondition(hub.route == origin && !hub.hasParent)
+        hub.back()
+    }
     let target = ScrollTarget()
     let list = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 130))
     list.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 600))
@@ -180,7 +195,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     target.view = list
     MenuScroll.configure(list)
     var routes = [Int]()
-    let names = ["Добавить", "Очередь", "Смотреть", "YouTube", "История"]
+    let names = tabs.map(\.name)
     let view = NSHostingView(rootView: FlowSegments(labels: names, selected: 0,
                                                    target: target, liftsOnDrag: false) { routes.append($0) })
     view.frame = NSRect(x: 8, y: 65, width: 300, height: WorkspaceControls.height)
@@ -209,7 +224,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     mouse(.leftMouseUp, 110)
     mouse(.leftMouseDown, 208)
     mouse(.leftMouseUp, 208)
-    precondition(routes == [4, 1, 3])
+    precondition(routes == [3, 1, 2])
 }
 
 @MainActor private func verifyTimeline(_ panel: NSPanel) async {
@@ -281,15 +296,41 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(surface(host) == nil && hub.effects.dust == nil)
 }
 
+// A synthetic cover and a distinct scrub frame. Neither requires a URL fetch.
+@MainActor private func coastline(_ offset: CGFloat) -> NSBitmapImageRep {
+    let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 320, pixelsHigh: 180, bitsPerSample: 8,
+                                 samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                 bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
+    func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor {
+        NSColor(deviceRed: r, green: g, blue: b, alpha: 1)
+    }
+    NSGradient(starting: color(1, 0.75, 0.49), ending: color(0.42, 0.54, 0.75))!
+        .draw(in: NSRect(x: 0, y: 69, width: 320, height: 111), angle: 90)
+    color(1, 0.93, 0.72).setFill()
+    NSBezierPath(ovalIn: NSRect(x: 210 - offset, y: 88, width: 36, height: 36)).fill()
+    NSGradient(starting: color(0.04, 0.32, 0.41), ending: color(0.53, 0.72, 0.74))!
+        .draw(in: NSRect(x: 0, y: 0, width: 320, height: 69), angle: 90)
+    for (layer, shade) in [color(0.4, 0.47, 0.55), color(0.12, 0.29, 0.35)].enumerated() {
+        let path = NSBezierPath()
+        let base = CGFloat(69 - layer * 18)
+        path.move(to: NSPoint(x: 0, y: base))
+        for x in stride(from: CGFloat(0), through: 320, by: 2) {
+            let t = x + offset * CGFloat(layer + 1)
+            let y = (50 + 12 * sin(t / 24) + 4 * sin(t / 7)) * max(0, 1 - t / (210 - CGFloat(layer) * 70))
+            path.line(to: NSPoint(x: x, y: base + y))
+        }
+        shade.setFill()
+        path.fill()
+    }
+    return image
+}
+
 @MainActor private func verifyMovieFrames(_ app: Delegate) async {
     let hub = app.model.hub
-    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 9, bitsPerSample: 8,
-                                  samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
-                                  bytesPerRow: 0, bitsPerPixel: 0)!
-    for y in 0..<9 {
-        let color = NSColor(deviceRed: 0.2, green: y < 6 ? 0.68 : 0.31, blue: 0.76, alpha: 1)
-        for x in 0..<16 { bitmap.setColor(color, atX: x, y: y) }
-    }
+    let bitmap = coastline(36)
     let jpeg = bitmap.representation(using: .jpeg, properties: [:])!.base64EncodedString()
     func frame(_ payload: String) -> CGImage? {
         let raw = #"{"thumbnail":"test","jpeg":"\#(payload)"}"#
@@ -464,31 +505,11 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     // The inline timeline shares the scrubber but should not queue concurrent
     // storyboard reads, retain the first video, or resize itself on arrival.
     requests.removeAll()
-    hub.route = "youtube"
-    let youtube = """
-    {"seq":7,"page":"youtube","modal":"","screen":"youtube-form","revision":"7",
-     "choices":"7","notice":"","warning":false,"fields":[
-       {"id":"url","key":"yt-source","kind":"input","depth":0,"disabled":false,"value":"https://youtu.be/example_123"},
-       {"id":"read","key":"yt-inspect","kind":"button","depth":0,"disabled":false,"text":"Получить сведения"},
-       {"id":"h","key":"yt-history","kind":"select","depth":0,"disabled":false,"options":["Прогулка по побережью · 0:24"]},
-       {"id":"yt","key":"yt-video","kind":"text","depth":0,"disabled":false,
-        "facts":{"frameSource":"youtube","videoID":"example_123","frameScreen":"scrub"},
-        "media":[{"name":"Прогулка по побережью","folder":false,"caption":"186 МБ  ·  MP4","kind":"video",
-                  "duration":120,"fraction":0.2}]},
-       {"id":"q","key":"yt-quality","kind":"select","depth":0,"disabled":false,"options":["2160p"],"index":0},
-       {"id":"a","key":"yt-audio","kind":"select","depth":0,"disabled":false,"options":["Русский"],"index":0},
-       {"id":"s","key":"yt-subtitle","kind":"select","depth":0,"disabled":false,"options":["Без субтитров"],"index":0},
-       {"id":"k","key":"yt-skip","kind":"select","depth":0,"disabled":false,"options":["Умный пропуск"],"index":0},
-       {"id":"b","key":"yt-buffer","kind":"select","depth":0,"disabled":false,"options":["Авто · 90 с"],"index":0},
-       {"id":"p","key":"yt-parallel","kind":"toggle","depth":0,"disabled":false,"text":"Скачивать во время просмотра"},
-       {"id":"d","key":"yt-destination","kind":"text","depth":0,"disabled":false,"text":"Загрузки"},
-       {"id":"f","key":"yt-folder","kind":"button","depth":0,"disabled":false,"text":"Папка…"},
-       {"id":"z","key":"yt-sync","kind":"toggle","depth":0,"disabled":false,"text":"Отметить досмотренное в текущем аккаунте YouTube"},
-       {"id":"site","key":"yt-open-site","kind":"button","depth":0,"disabled":false,"text":"Открыть на YouTube с этого места"},
-       {"id":"save","key":"yt-save","kind":"button","depth":0,"disabled":false,"text":"Скачать"},
-       {"id":"play","key":"yt-play","kind":"button","depth":0,"disabled":false,"text":"Смотреть в IINA"}]}
-    """
-    hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(youtube.utf8))
+    hub.selectRoute("youtube")
+    let cover = coastline(0).representation(using: .jpeg, properties: [:])!.base64EncodedString()
+    let initial = youtubePage(cover)
+    precondition(initial.field("yt-video")?.facts?["cover"] == cover && cover != jpeg)
+    hub.page = initial
     try? await Task.sleep(nanoseconds: 670_000_000)
     capture(app.host, "youtube")
     let youtubeBounds = panel.frame
@@ -508,7 +529,110 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     scrub(.leftMouseUp, 88.0 / 120)
     try? await Task.sleep(nanoseconds: 220_000_000)
     precondition(hub.movieFrames.image == nil)
-    hub.route = "library"
+    await verifyYouTubeFolds(app, cover: cover, initial: initial)
+    hub.goBack()
+    precondition(hub.route == "library")
+}
+
+private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage {
+    let download = """
+       ,{"id":"d","key":"yt-destination","kind":"text","depth":1,"disabled":false,"text":"Загрузки / YouTube"},
+       {"id":"f","key":"yt-folder","kind":"button","depth":1,"disabled":false,"text":"Папка…"},
+       {"id":"w","key":"yt-when","kind":"select","depth":1,"disabled":false,"options":["Сразу","Через 30 с","Через 2 мин"],"index":1},
+       {"id":"fq","key":"yt-file-quality","kind":"select","depth":1,"disabled":false,"options":["Как в плеере","1080p"],"index":0},
+       {"id":"fs","key":"yt-file-skip","kind":"select","depth":1,"disabled":false,"options":["Как в плеере","Оригинал"],"index":0},
+       {"id":"fn","key":"yt-file-note","kind":"text","depth":1,"disabled":false,
+        "text":"Отсчёт идёт только во время просмотра. «Скачать» начнёт сразу."}
+    """
+    let account = """
+       ,{"id":"z","key":"yt-sync","kind":"toggle","depth":1,"on":false,"disabled":false,
+         "text":"Отметить досмотренное в текущем аккаунте YouTube"},
+       {"id":"help","key":"yt-help","kind":"text","depth":1,"disabled":false,
+        "text":"Позиция сохраняется в Flow. В YouTube можно отправить только отметку о полном просмотре."},
+       {"id":"site","key":"yt-open-site","kind":"button","depth":1,"disabled":false,"text":"Открыть на YouTube с этого места"},
+       {"id":"clear","key":"yt-history-clear","kind":"button","depth":1,"disabled":false,"text":"Очистить историю YouTube в Flow"}
+    """
+    let youtube = """
+    {"seq":7,"page":"youtube","modal":"","screen":"youtube-form","revision":"7",
+     "choices":"7","notice":"","warning":false,"fields":[
+       {"id":"url","key":"yt-source","kind":"input","depth":0,"disabled":false,"value":"https://youtu.be/example_123"},
+       {"id":"yt","key":"yt-video","kind":"text","depth":0,"disabled":false,
+        "facts":{"frameSource":"youtube","videoID":"example_123","frameScreen":"scrub","cover":"\(cover)"},
+        "media":[{"name":"Прогулка по побережью","folder":false,"caption":"186 МБ  ·  4K  ·  MP4","kind":"video",
+                  "duration":120,"position":"0:24","fraction":0.2}]},
+       {"id":"q","key":"yt-quality","kind":"select","depth":0,"disabled":false,"options":["2160p"],"index":0},
+       {"id":"a","key":"yt-audio","kind":"select","depth":0,"disabled":false,"options":["Русский"],"index":0},
+       {"id":"s","key":"yt-subtitle","kind":"select","depth":0,"disabled":false,"options":["Без субтитров"],"index":0},
+       {"id":"k","key":"yt-skip","kind":"select","depth":0,"disabled":false,"options":["Умный пропуск"],"index":0},
+       {"id":"b","key":"yt-buffer","kind":"select","depth":0,"disabled":false,"options":["Авто · 90 с"],"index":0},
+       {"id":"p","key":"yt-parallel","kind":"toggle","depth":0,"on":true,"disabled":false,"text":"Скачивать во время просмотра"},
+       {"id":"yt-download","key":"yt-download","kind":"fold","depth":0,"on":\(open == "yt-download"),"disabled":false,
+        "text":"Параметры скачивания"}\(open == "yt-download" ? download : ""),
+       {"id":"yt-account","key":"yt-account","kind":"fold","depth":0,"on":\(open == "yt-account"),"disabled":false,
+        "text":"Аккаунт и прогресс"}\(open == "yt-account" ? account : ""),
+       {"id":"save","key":"yt-save","kind":"button","depth":0,"disabled":false,"text":"Скачать"},
+       {"id":"play","key":"yt-play","kind":"button","depth":0,"disabled":false,"text":"Смотреть в IINA"}]}
+    """
+    return try! JSONDecoder().decode(WorkspacePage.self, from: Data(youtube.utf8))
+}
+
+@MainActor private func verifyYouTubeFolds(_ app: Delegate, cover: String, initial: WorkspacePage) async {
+    let panel = app.panel, hub = app.model.hub
+    let closed = panel.frame
+    // Reproduce the menu moving without keyboard focus, without activating
+    // another application, bringing up the real controller or touching files.
+    let focus = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    let wasKey = panel.isKeyWindow
+    if wasKey {
+        focus.alphaValue = 0
+        focus.ignoresMouseEvents = true
+        focus.makeKeyAndOrderFront(nil)
+    }
+    defer {
+        if wasKey { focus.orderOut(nil); panel.makeKey() }
+    }
+    func anchor(_ view: NSView, _ id: String) -> NSView? {
+        if view.identifier?.rawValue == "anchor-" + id { return view }
+        return view.subviews.lazy.compactMap { anchor($0, id) }.first
+    }
+    for (id, captureName) in [("yt-download", "youtube-options"), ("yt-account", "youtube-account")] {
+        let open = youtubePage(cover, open: id)
+        guard let scroll = anchor(app.host.view, id)?.enclosingScrollView, let document = scroll.documentView
+        else { preconditionFailure("Missing YouTube disclosure \(id)") }
+        let folded = document.bounds.height
+        for opening in [true, false] {
+            let start = CACurrentMediaTime()
+            var heights = [panel.frame.height]
+            var documents = [document.bounds.height]
+            hub.page = opening ? open : initial
+            while CACurrentMediaTime() - start < 0.56 {
+                try? await Task.sleep(nanoseconds: 9_000_000)
+                let rect = panel.frame
+                precondition(!panel.isKeyWindow && rect.maxY == closed.maxY && rect.minX == closed.minX,
+                             "YouTube disclosure moved or focused the panel")
+                heights.append(rect.height)
+                documents.append(document.bounds.height)
+            }
+            let delta = heights.last! - heights[0]
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
+                precondition(Set(documents).count > 2, "\(id) jumped to its final size")
+                if abs(delta) > 4 { precondition(Set(heights).count > 2, "\(id) skipped all intermediate panel heights") }
+            }
+            precondition(opening ? delta >= 0 : delta <= 0)
+            if opening {
+                precondition(document.bounds.height > folded, "\(id) did not expand")
+                capture(app.host, captureName)
+            } else {
+                precondition(panel.frame == closed && document.bounds.height == folded, "\(id) did not close")
+            }
+        }
+        hub.page = open
+        try? await Task.sleep(nanoseconds: 110_000_000)
+        hub.page = initial
+        try? await Task.sleep(nanoseconds: 530_000_000)
+        precondition(panel.frame == closed && document.bounds.height == folded, "\(id) lost a quick reversal")
+    }
 }
 
 @MainActor private func verifyHistory(_ panel: NSPanel, model: Model) async {
@@ -1136,6 +1260,19 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
             "text":"Нет доступа к файлу или папке. Проверьте ссылку и аккаунт Google Диска."}
         """)
         precondition(panel.frame.height > linkHeight && panel.frame.height < 320)
+        await watchScreen("youtube-landing", modal: "", fields: """
+          {"id":"summary","key":"library-summary","kind":"text","depth":0,"disabled":false},
+          {"id":"home","key":"watch-home","kind":"button","depth":0,"disabled":false},
+          {"id":"refresh","key":"watch-refresh","kind":"button","depth":0,"disabled":false,
+           "facts":{"mode":"downloads","downloads":"YouTube","root":"YouTube","folder":""}},
+          {"id":"status","key":"watch-status","kind":"text","depth":0,"disabled":false,
+           "facts":{"mode":"downloads","count":"3","total":"3","size":"1,1 ГБ"}},
+          {"id":"files","key":"watch-files","kind":"table","depth":0,"disabled":false,
+           "rows":[["Прогулка по побережью.mp4"],["Северное сияние.mp4"],["Утро в горах.mp4"]],"media":[
+            {"name":"Прогулка по побережью","folder":false,"caption":"2:00  ·  186 МБ  ·  4K  ·  MP4","kind":"video","duration":120,"position":"0:24","fraction":0.2},
+            {"name":"Северное сияние","folder":false,"caption":"4:18  ·  397 МБ  ·  4K  ·  MP4","kind":"video"},
+            {"name":"Утро в горах","folder":false,"caption":"7:36  ·  560 МБ  ·  4K  ·  MP4","kind":"video"}]}
+        """)
         await watchScreen("watch-shared", modal: "", fields: """
           {"id":"summary","key":"library-summary","kind":"text","depth":0,"disabled":false},
           {"id":"home","key":"watch-home","kind":"button","depth":0,"disabled":false},
@@ -1313,7 +1450,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         await verifyTransition(growing: false)
         capture(host, "empty")
         // The menu editor and the other categories share an upper-right Back
-        // button. A short form must fit without reserving the five-tab strip.
+        // button. A short form must fit without reserving the four-tab strip.
         let settings = """
         {"page":"settings","modal":"","screen":"prefs.system","seq":1,"revision":"1","choices":"1",
          "warning":false,"notice":"","fields":[

@@ -5,7 +5,7 @@
 3. Select **Start download**. Track speed, time and errors in **Queue**.
 4. Select **Pause** to hold a job. **Queue** lets it start in turn.
 5. Open **Watch** to play a video from Google Drive or your Mac.
-6. Open **YouTube**, paste one video link, choose quality, audio and buffering, then click **Watch in IINA**. Save a copy during playback or later.
+6. Click **YouTube** at the top or open the **YouTube** tab in Terminal. Paste one video link, choose quality, audio and buffering, then click **Watch in IINA**. Set the folder and file quality under **Download options**.
 
 Want the original? Leave compression off. For a smaller copy, choose a viewing version before starting.
 

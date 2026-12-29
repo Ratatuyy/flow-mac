@@ -36,6 +36,8 @@ def app(monkeypatch):
     monkeypatch.setattr("flow.ui.remotes", lambda: [])
     monkeypatch.setattr("flow.capacity.mounted_volumes", lambda: [])
     monkeypatch.setattr(youtube_view, "youtube_browser", lambda _: "chrome")
+    monkeypatch.setattr(youtube_view.youtube_cover, "fetch", lambda _: JPEG)
+    monkeypatch.setattr(youtube_view.Warmup, "prepare", lambda self, tracks: None)
     monkeypatch.setattr(youtube_view, "resolve", lambda url, **_: sample(url[-11:]))
     return Workspace()
 
@@ -60,12 +62,20 @@ async def test_add_jump_selection_stale_video_and_signin(app):
         assert app.apply(event(app.view(), "sources", "edit", LINK))
         await until(pilot, lambda: "youtube-open" in fields(app.view()))
         assert app.apply(event(app.view(), "youtube-open"))
-        await until(pilot, lambda: "yt-video" in fields(app.view()))
+        await until(pilot, lambda: fields(app.view()).get("yt-video", {}).get("facts", {}).get("cover"))
         view = app.view()
         items = fields(view)
         assert view["page"] == "youtube" and items["yt-source"]["value"] == LINK
-        assert {"yt-play", "yt-save", "yt-open-site", "yt-quality", "yt-audio", "yt-subtitle",
-                "yt-buffer", "yt-skip", "yt-sync", "yt-parallel", "yt-folder"} <= items.keys()
+        assert {"yt-play", "yt-save", "yt-download", "yt-quality", "yt-audio", "yt-subtitle",
+                "yt-buffer", "yt-skip", "yt-account", "yt-parallel"} <= items.keys()
+        assert {"yt-history", "yt-inspect", "yt-folder", "yt-sync", "yt-poster"}.isdisjoint(items)
+        assert base64.b64decode(items["yt-video"]["facts"]["cover"]) == JPEG
+        assert app.apply(event(view, "yt-download", "check", True))
+        assert app.apply(event(app.view(), "yt-account", "check", True))
+        await until(pilot, lambda: {"yt-open-site", "yt-folder", "yt-sync", "yt-file-skip",
+                                    "yt-file-quality", "yt-when"} <= fields(app.view()).keys())
+        view = app.view()
+        items = fields(view)
         assert "SECRET" not in json.dumps(view)
         row = items["yt-video"]["media"][0]
         assert row["name"] == "Part 1 / 2. Preview" and row["fraction"] == .2 and row["duration"] == 120
@@ -99,6 +109,83 @@ async def test_add_jump_selection_stale_video_and_signin(app):
         assert app.youtube_target(gate | {"id": "youtube-login:" + OTHER}) is None
         page.set_note()
         assert app.youtube_target(gate) is None
+
+
+async def test_poster_while_waiting_and_retry_after_failure(app, monkeypatch):
+    release = threading.Event()
+
+    def fail(url, **_):
+        release.wait(5)
+        raise youtube_view.FlowError("Unavailable")
+
+    monkeypatch.setattr(youtube_view, "resolve", fail)
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        page.paste(LINK)
+        first = page.request
+        try:
+            await until(pilot, lambda: "yt-poster" in fields(app.view()) and page.cover)
+            row = fields(app.view())["yt-poster"]
+            assert base64.b64decode(row["facts"]["cover"]) == JPEG
+            assert {"yt-play", "yt-inspect"}.isdisjoint(fields(app.view()))
+        finally:
+            release.set()
+        await until(pilot, lambda: "yt-inspect" in fields(app.view()))
+        assert "yt-poster" not in fields(app.view())
+        monkeypatch.setattr(youtube_view, "resolve", lambda *_, **kw: sample())
+        monkeypatch.setattr(youtube_view.youtube_cover, "fetch", lambda _: None)
+        assert app.apply(event(app.view(), "yt-inspect"))
+        await until(pilot, lambda: "yt-video" in fields(app.view()))
+        assert first.is_set()
+        page.cover_ready(first, "stale")
+        assert not fields(app.view())["yt-video"]["facts"]["cover"]
+        assert "yt-inspect" not in fields(app.view())
+
+
+async def test_delayed_save_keeps_the_original_selection_and_does_not_duplicate(app, monkeypatch, tmp_path):
+    launches, saves, warmed = [], [], []
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        monkeypatch.setattr(page.warmup, "prepare", warmed.append)
+        monkeypatch.setattr(page, "launch", lambda *args: launches.append(args))
+        monkeypatch.setattr(page, "queue_video", lambda *args: saves.append(args))
+        page.paste(LINK)
+        await until(pilot, lambda: warmed and "yt-download" in fields(app.view()))
+        assert warmed[-1] == page.media.select()
+        assert app.apply(event(app.view(), "yt-download", "check", True))
+        await until(pilot, lambda: "yt-when" in fields(app.view()))
+        assert not app.apply(event(app.view(), "yt-when", "choose", 1))
+        assert app.apply(event(app.view(), "yt-parallel", "check", True))
+        await until(pilot, lambda: not page.query_one("#yt-when").disabled)
+        for key, index in (("yt-when", 1), ("yt-file-quality", 2), ("yt-file-skip", 3)):
+            assert app.apply(event(app.view(), key, "choose", index))
+        page.change_folder(str(tmp_path))
+        assert app.apply(event(app.view(), "yt-play"))
+        await until(pilot, lambda: launches)
+        session, at, parallel = launches.pop()
+        assert session.warmup is page.warmup and parallel and at == 24
+        assert session.download == youtube_view.DownloadPlan(str(tmp_path), (1080, "", ""), "cut", 30)
+        assert session.choice == (0, "", "")
+        player = dict(fresh=True, state="playing", position=24, sampled=100, duration=120)
+        monkeypatch.setattr(session, "snapshot", lambda: dict(player=player, transfer={}))
+        monkeypatch.setattr(page, "return_to_viewing", lambda key: True)
+        page.started(session, parallel, "")
+        assert not saves and page.pending
+        page.paste("https://youtu.be/" + OTHER)
+        await until(pilot, lambda: page.media and page.media.video_id == OTHER)
+        assert not page.value("parallel")
+        page.change_folder(str(tmp_path / "elsewhere"))
+        for i in range(1, 31):
+            assert not saves
+            player.update(position=24 + i, sampled=100 + i)
+            page.sample_viewing()
+        assert saves == [(session, session.media, session.tracks, session.download)]
+        assert page.pending is None
+        page.saving = False
+        page.sample_viewing()
+        assert len(saves) == 1
 
 
 async def test_youtube_stale_storyboard_and_inactive_tab(app):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 import re
 import threading
 import time
@@ -22,6 +23,41 @@ BUFFERS = {"auto": (90, 128, 32), "short": (15, 48, 8),
            "long": (300, 256, 64), "large": (900, 384, 128)}
 
 
+@dataclass(frozen=True)
+class DownloadPlan:
+    """Capture the intended file before IINA opens or the user pastes another link."""
+    folder: str
+    choice: tuple
+    mode: str
+    delay: int = 0
+
+
+class PlaybackDelay:
+    """Advance only on consecutive, moving player samples. Seeking never pays off the timer."""
+
+    def __init__(self, plan):
+        self.plan = plan
+        self.remaining = plan.delay
+        self.previous = None
+
+    def due(self, player):
+        if self.remaining <= 0:
+            return True
+        previous, self.previous = self.previous, None
+        if (not player.get("fresh") or player.get("state") != "playing" or
+                player.get("paused") or player.get("buffering")):
+            return False
+        pos, now = player.get("position"), player.get("sampled")
+        if not isinstance(pos, (int, float)) or not isinstance(now, (int, float)):
+            return False
+        self.previous = pos, now
+        if previous:
+            elapsed = now - previous[1]
+            if 0 < elapsed <= 4 and 0 < pos - previous[0] <= elapsed * 4 + .4:
+                self.remaining -= elapsed
+        return self.remaining <= 0
+
+
 def stream_options(title, mode):
     seconds, memory, _ = BUFFERS[mode]
     return {"force-media-title": title[:180], "cache": "yes", "cache-secs": str(seconds),
@@ -32,19 +68,23 @@ def stream_options(title, mode):
 
 def entry(media, tracks):
     sizes = [track["size"] for key, track in tracks.items() if key != "sub"]
-    return {"Name": media.title + "." + tracks["video"]["ext"], "rel": media.video_id,
-            "Info": {"duration": media.duration}, "IsDir": False, "Size": sum(sizes) if all(sizes) else 0,
+    estimates = [track["size"] or track.get("estimate", 0) for key, track in tracks.items() if key != "sub"]
+    video = tracks["video"]
+    return {"Name": media.title + "." + video["ext"], "rel": media.video_id,
+            "Info": {"duration": media.duration, "width": video.get("width"), "height": video.get("height")},
+            "IsDir": False, "Size": sum(sizes) if all(sizes) else 0,
+            "estimate": sum(estimates) if all(estimates) and not all(sizes) else 0,
             "youtube": True}
 
 
 def selector(tracks):
     ids = [str(tracks[k]["format_id"]) for k in ("video", "audio") if k in tracks]
     if not all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", value) for value in ids):
-        raise FlowError(_t("Выбранная дорожка или качество недоступны. Обновите сведения о ролике."))
+        raise FlowError(_t("Выбранная дорожка или качество недоступны. Очистите поле и вставьте ссылку ещё раз."))
     return "+".join(ids)
 
 
-def enqueue(media, tracks, folder, smart, ticket=""):
+def enqueue(media, tracks, folder, smart, ticket="", *, mode=None):
     from .catalog import output_name
     source = history.link(media.video_id)
     cfg = config()
@@ -56,13 +96,13 @@ def enqueue(media, tracks, folder, smart, ticket=""):
                 extractor_key="Youtube", _size={"bytes": amount, "approximate": True})
     sub = tracks.get("sub", {}).get("format_id", "")
     if not re.fullmatch(r"(auto:)?[A-Za-z0-9_-]{0,50}", sub):
-        raise FlowError(_t("Выбранная дорожка или качество недоступны. Обновите сведения о ролике."))
+        raise FlowError(_t("Выбранная дорожка или качество недоступны. Очистите поле и вставьте ссылку ещё раз."))
     options = dict(format_id=fmt, quality="best", mode="safe", audio_only=False, container="mkv",
                    subtitles=sub.removeprefix("auto:"), youtube_auto_sub=sub.startswith("auto:"),
                    metadata=False, thumbnail=False, movie_folders=cfg["movie_folders"],
                    naming=cfg["naming"], rate_limit=cfg["rate_limit"], volume=planned_volume(folder),
                    expected_bytes=amount, youtube_duration=media.duration, youtube_ticket=ticket,
-                   skip_mode="smart" if smart else "original",
+                   skip_mode=mode if mode in skip.MODES else "smart" if smart else "original",
                    **{"skip_" + key: cfg["skip_" + key] for key in skip.CATEGORIES})
     output_name(meta, options)
     match = ("format_id", "subtitles", "youtube_auto_sub", "skip_mode")
@@ -85,6 +125,8 @@ class Session:
         self.notice = ""
         self.notify = notify
         self.browser = ""
+        self.warmup = None
+        self.download = None
         self.start_at = 0
         self.saved_job = None
         self._marks_ready = threading.Event()
@@ -106,7 +148,8 @@ class Session:
         self.start_at = min(max(at, 0), max(0, self.media.duration - .15))
         try:
             self._lease = handoff.hold_playback(HOME)
-            self.stream = Stream(self.tracks, self.refresh, cache_mb=BUFFERS[self.buffer][2])
+            factory = self.warmup.take if self.warmup else Stream
+            self.stream = factory(self.tracks, self.refresh, cache_mb=BUFFERS[self.buffer][2])
             self.player = PlayerSync(streaming=True)
             self.player.on_position = history.Observation(self.media.video_id, self.media.title, self.notify,
                                                          browser=self.browser)
@@ -149,7 +192,7 @@ class Session:
             if {"video", "audio"} <= selected:
                 break
             if time.monotonic() >= deadline:
-                raise FlowError(_t("IINA не подключила видео или звук. Обновите сведения о ролике."))
+                raise FlowError(_t("IINA не подключила видео или звук. Очистите поле и вставьте ссылку ещё раз."))
             time.sleep(.1)
         if "sub" in urls and "sub" not in selected:
             self.notice = _t("Субтитры недоступны. Видео открыто без них.")
@@ -180,13 +223,13 @@ class Session:
         except FlowError:
             self.notice = _t("Установите последнюю версию Flow Skip в IINA.")
 
-    def save(self, folder):
+    def save(self, folder, *, mode=None):
         from .youtube_reuse import Share
         with self._share_lock:
             if self.share is None and not self.closed.is_set():
                 self.share = Share(self.stream, self.media.video_id, self.tracks)
             ticket = self.share.ticket if self.share else ""
-        jid, created = enqueue(self.media, self.tracks, folder, self.smart, ticket)
+        jid, created = enqueue(self.media, self.tracks, folder, self.smart, ticket, mode=mode)
         self.saved_job = jid
         return jid, created
 

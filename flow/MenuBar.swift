@@ -1209,9 +1209,12 @@ private struct Dashboard: View {
             } else {
                 HStack(spacing: 8) {
                     FlowBrand(theme: model.panelTheme).fixedSize()
-                    Spacer(minLength: 0)
-                    if let job = model.current, hub.playing == nil {
-                        Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
+                    YouTubeShortcut(model: model, hub: hub)
+                    if hub.playing == nil {
+                        Spacer(minLength: 0)
+                        if let job = model.current {
+                            Text(job.stage).foregroundStyle(.secondary).lineLimit(1).font(.system(size: 12))
+                        }
                     }
                     HeaderActions(model: model, hub: hub, tint: tint)
                 }

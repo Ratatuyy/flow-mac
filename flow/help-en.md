@@ -20,15 +20,18 @@ For playlists, check the selected destination first. Review existing matches and
 
 ## Watch YouTube in IINA
 
-1. Paste an HTTPS link to one published video in **YouTube**. If the link is already in **Add**, choose **Watch in IINA…**. A timestamp in the link overrides the saved position.
-2. Choose an available quality, audio track and subtitles. For automatic skips, choose **Smart Skip** under **Integrations** in the menu bar or **Sponsor segments** in Terminal and confirm the Flow Skip 1.13.0 update in IINA. To save an edited copy with segments removed, use **Add**.
-3. Click **Watch in IINA**. Keep Flow running during playback. You need IINA, yt-dlp and Deno. Live streams and DRM-protected videos are unsupported. If a direct stream is unavailable, try a regular download.
+1. Click **YouTube** at the top of the window or open the **YouTube** tab in Terminal. Paste an HTTPS link to one published video. If the link is already in **Add**, choose **Watch in IINA…**.
+2. Flow loads video details automatically. In the macOS menu, the cover and timeline appear below the link. Hover over the timeline to preview a frame when YouTube provides thumbnails. Click to choose a starting point. A timestamp in the link overrides the saved position.
+3. Choose an available quality, audio track and subtitles. For automatic skips, choose **Smart Skip** under **Integrations** in the menu bar or **Sponsor segments** in Terminal and confirm the Flow Skip 1.13.0 update in IINA.
+4. Click **Watch in IINA**. Keep Flow running during playback. You need IINA, yt-dlp and Deno. Live streams and DRM-protected videos are unsupported. If a direct stream is unavailable, try a regular download.
 
-**Buffer.** The default target is 90 seconds. Choose 15 seconds for a metered connection or 5 or 15 minutes for an unstable connection. Actual buffering depends on network speed, video quality and memory limits. Flow clears its own buffer two minutes after playback ends. Starting another video can release the previous buffer sooner.
+**Buffer.** Flow preloads the beginning of the selected tracks into memory before you click **Watch in IINA**. The default target is 90 seconds. Choose 15 seconds for a metered connection or 5 or 15 minutes for an unstable connection. Actual buffering depends on network speed, video quality and memory limits. Flow clears its own buffer two minutes after playback ends. Starting another video can release the previous buffer sooner.
 
-**Save a copy.** Choose a folder and enable **Download while watching**, or click **Download** later. The job appears in **Queue**. Flow reuses buffered data when possible. If the selected tracks change or the buffer expires, the queue may fetch the entire video again.
+**Save a copy.** Expand **Download options** to choose the folder, file quality and how to handle sponsor segments. For example, you can watch the original and save a copy with marked segments removed.
 
-**History.** **Recently watched** keeps up to 50 videos and exact positions on this Mac. Select one to continue in IINA or open YouTube at the same point. Clearing YouTube history in Flow clears this local list and the saved positions. Your history on the website stays intact.
+Enable **Download while watching** to queue the file immediately or after 30 seconds or 2 minutes of playback. Pauses and buffering do not count. **Download** queues the file immediately. Flow reuses buffered data when possible. If the selected tracks change or the buffer expires, the queue may fetch the entire video again.
+
+**Resume playback.** Paste the same link again. Flow keeps positions for the last 50 videos on this Mac. Under **Account and progress**, you can open YouTube at the selected point or clear your YouTube history in Flow. Your history on the website stays intact.
 
 **Watched marks.** If you selected Chrome or Safari for YouTube, you can opt in before each playback to mark the video as watched in the current account. Check which account is active in the selected profile and keep it signed in until playback ends. Flow uses yt-dlp to send a request after you reach the end and play at least 90% of the timeline in this session. Replaying the same section counts once. Partial progress stays in Flow. YouTube may decline the request or omit the mark.
 

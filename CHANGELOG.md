@@ -5,6 +5,14 @@
 
 ## Unreleased
 
+- В меню macOS кнопка **YouTube** переехала наверх. При вставке ссылки Flow сам получает обложку и сведения о ролике и заранее подгружает начало выбранных дорожек. Наведите указатель на шкалу для предпросмотра кадра и нажмите, чтобы выбрать момент старта.
+- В **Параметрах скачивания** можно выбрать папку, качество копии, режим пропуска интеграций и запуск сразу, через 30 секунд или через 2 минуты просмотра. Чтобы продолжить просмотр, вставьте ссылку повторно. Позиция сохраняется на Mac.
+
+**English**
+
+- In the macOS menu, **YouTube** now has a button at the top. Paste a link to see the cover and video details. Flow preloads the start of the selected tracks. Hover over the timeline to preview frames and click to pick a starting point.
+- **Download options** let you choose a destination, file quality and how to handle sponsor segments. Start the download immediately or after 30 seconds or 2 minutes of playback. Paste the link again to resume from the position saved on this Mac.
+
 ## 1.34.0 — 2026-12-29
 
 - Новая вкладка **YouTube** открывает ролик по ссылке в IINA. Можно выбрать качество, звук, субтитры, размер буфера и умный пропуск с Flow Skip 1.13.0. Из «Добавить» ссылка переносится кнопкой «Смотреть в IINA…». Для просмотра нужен опубликованный ролик с доступным прямым потоком без DRM. Прямые эфиры пока недоступны.

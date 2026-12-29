@@ -30,6 +30,39 @@ def media(tracks, monkeypatch):
     return SimpleNamespace(video_id=VIDEO, title="Test video", duration=100, select=lambda *args: tracks)
 
 
+def test_only_elapsed_playing_time_counts_for_deferred_download():
+    delay = session.PlaybackDelay(session.DownloadPlan("folder", (0, "", ""), "cut", 3))
+    def sample(second, position, **flags):
+        return delay.due(dict(sampled=second, position=position, fresh=True, state="playing") | flags)
+    assert not sample(1, 5)
+    assert not sample(2, 6)
+    assert not sample(3, 7, paused=True)
+    assert not sample(4, 7)
+    assert not sample(5, 7)
+    assert not sample(6, 100)
+    assert not sample(7, 101, buffering=True)
+    assert not sample(8, 102, fresh=False)
+    assert not sample(9, 103)
+    assert not sample(19, 113)
+    assert delay.remaining == 2
+    assert not sample(20, 114)
+    assert sample(21, 115)
+    assert session.PlaybackDelay(session.DownloadPlan("folder", (0, "", ""), "original")).due({})
+
+
+def test_download_mode_is_independent_from_playback_and_estimates_are_display_only(media, tracks, tmp_path):
+    from flow.menu_ui import media_info
+    tracks["video"].update(size=0, estimate=1000, width=1920, height=1080)
+    item = session.entry(media, tracks)
+    caption = media_info(SimpleNamespace(positions={}, show_progress=True), item, inline=True)["caption"]
+    assert caption.startswith("≈ ") and "Full HD" in caption and "MP4" in caption
+    assert item["Size"] == 0
+    jid, created = session.enqueue(media, tracks, str(tmp_path), True, mode="cut")
+    assert created
+    options = Database().get(jid)["options"]
+    assert options["skip_mode"] == "cut" and options["expected_bytes"] == 0
+
+
 def test_enqueue_preserves_selected_audio_and_caption_without_private_urls(media, tracks, tmp_path):
     tracks["sub"] = {"format_id": "auto:en", "ext": "vtt", "size": 5, "url": "https://www.youtube.com/secret-s"}
     jid, created = session.enqueue(media, tracks, str(tmp_path), True)
