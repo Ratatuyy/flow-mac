@@ -236,6 +236,37 @@ class PlayerSync:
             if self.on_sample is not None:
                 self.on_sample()
 
+    def _start_private_stream(self, url, options):
+        """Give IINA first chance at the URL, then wake a confirmed empty core once."""
+        deadline = time.monotonic() + 2
+        empty_since = None
+        sent = False
+        while True:
+            # Only called on a freshly generated private IINA socket. Read in
+            # one round trip so a slow decoder isn't mistaken for an idle one.
+            path, idle, count = (r.get('data') for r in self.exchange([
+                ['get_property', name] for name in ('path', 'idle-active', 'playlist-count')]))
+            if path == url:
+                return
+            if path:
+                break  # A different file is playing. Never replace it.
+            now = time.monotonic()
+            if idle is True and count == 0:
+                if empty_since is None:
+                    empty_since = now
+            else:
+                empty_since = None
+            quiet = empty_since is not None and now - empty_since >= .25
+            if not sent and (quiet or (now >= deadline and not count and idle is not False)):
+                self.request(['loadfile', url, 'replace', -1, options])
+                sent = True
+                deadline = time.monotonic() + 2
+            elif now >= deadline:
+                break
+            else:
+                time.sleep(.05)
+        raise FlowError(_t('Не удалось открыть IINA.'))
+
     def open(self, root, rel, url, position, *, seek=False, stream_options=None, start_stream=None):
         cli = iina_cli()
         if not cli:
@@ -306,19 +337,21 @@ class PlayerSync:
                     raise FlowError(_t('IINA открылась, но сохранение позиции не подключилось. Повторите открытие.'))
                 # IPC can become ready before IINA has delivered its initial
                 # URL. A live, empty core is not a successful movie opening.
-                deadline = time.monotonic() + 2
-                loaded = False
-                while time.monotonic() < deadline:
-                    try:
-                        loaded = self.request(['get_property', 'path']) == url
-                    except FlowError:
-                        loaded = False
-                    if loaded:
-                        break
-                    time.sleep(.1)
-                if not loaded:
-                    self.request(['loadfile', url, 'replace', -1, {**options, 'start': str(position)}])
-                    if not self.streaming:
+                if self.streaming:
+                    self._start_private_stream(url, {**options, 'start': str(position)})
+                else:
+                    deadline = time.monotonic() + 2
+                    loaded = False
+                    while time.monotonic() < deadline:
+                        try:
+                            loaded = self.request(['get_property', 'path']) == url
+                        except FlowError:
+                            loaded = False
+                        if loaded:
+                            break
+                        time.sleep(.1)
+                    if not loaded:
+                        self.request(['loadfile', url, 'replace', -1, {**options, 'start': str(position)}])
                         self.request(['set_property', 'pause', False])
                 from .db import Database
                 if not self.streaming:

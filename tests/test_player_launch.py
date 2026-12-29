@@ -1,11 +1,56 @@
 """Closed IINA windows must reopen as real windows, not invisible mpv loads."""
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from flow import player_sync as p
 from flow.db import Database
+
+
+@pytest.mark.parametrize("state", ["empty", "arriving", "queued", "unknown", "busy", "stuck"])
+def test_youtube_private_start_waits_for_queued_media_and_loads_empty_core_once(monkeypatch, state):
+    player = p.PlayerSync(streaming=True)
+    clock = [0.]
+    sent = []
+    options = {"start": "42", "pause": "yes"}
+    monkeypatch.setattr(p, "time", SimpleNamespace(monotonic=lambda: clock[0],
+                                                   sleep=lambda amount: clock.__setitem__(0, clock[0] + amount)))
+
+    def exchange(commands):
+        assert [c[1] for c in commands] == ["path", "idle-active", "playlist-count"]
+        path, idle, count = None, True, 0
+        if state == "busy":
+            path, idle, count = "unrelated", False, 1
+        elif state == "unknown":
+            idle = count = None
+        elif state == "arriving" and clock[0] >= .1:
+            path = "ours"
+        elif state == "queued":
+            idle, count = False, 1
+            if clock[0] >= .7:
+                path = "ours"
+        if sent and state != "stuck" and clock[0] - sent[0][0] >= .1:
+            path = "ours"
+        return [{"data": v} if v is not None else {"error": "property unavailable"} for v in (path, idle, count)]
+
+    monkeypatch.setattr(player, "exchange", exchange)
+    monkeypatch.setattr(player, "request", lambda command: sent.append((clock[0], command)))
+    if state in ("busy", "stuck"):
+        with pytest.raises(p.FlowError):
+            player._start_private_stream("ours", options)
+    else:
+        player._start_private_stream("ours", options)
+    if state in ("arriving", "queued", "busy"):
+        assert not sent
+    else:
+        assert len(sent) == 1 and sent[0][1] == ["loadfile", "ours", "replace", -1, options]
+        assert clock[0] >= sent[0][0] + .1
+        if state == "unknown":
+            assert sent[0][0] >= 2
+        else:
+            assert .25 <= sent[0][0] <= .35
 
 
 @pytest.mark.parametrize('idle', [True, False])
