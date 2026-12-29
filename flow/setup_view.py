@@ -20,7 +20,7 @@ from .components import BREW_RELEASE, IINA_SITE, PACKAGES, brew_page, check_tool
 from .config import config, save_config, tool
 from .db import Database
 from .update_view import VideoUpdater
-from .permission_view import CHROME_HINT, YOUTUBE_HINT, chrome_action, launch_chrome
+from .permission_view import CHROME_HINT, chrome_action, launch_chrome
 from .dialogs import choose_folder
 from .safety import FlowError, remote, volume_identity
 from .i18n import translate as _t, SWITCH, OTHER_LANGUAGE, set_language
@@ -158,6 +158,14 @@ class QuickSetup(ModalScreen):
                         yield Button(_t("Открыть Homebrew ↗"), id="setup-brew", variant="primary")
                     yield VideoUpdater("setup-video")
                     with Vertical(id="setup-help"):
+                        yield Static(_t("Сначала Flow пробует скачать видео без входа. Для YouTube рекомендуем "
+                                        "вход через Chrome без полного доступа к диску."), id="setup-youtube-note")
+                        yield Button(chrome_action(), id="setup-youtube-login", classes="text-action")
+                        label = (_t("Использовать Chrome вместо Safari") if self.cfg["youtube_safari"]
+                                 else _t("Использовать этот профиль Chrome"))
+                        yield Checkbox(label, value=self.cfg["youtube_chrome_flow"], id="setup-youtube-use")
+                        with Collapsible(title=_t("Зачем отдельный профиль Chrome?"), id="setup-youtube"):
+                            yield Static(CHROME_HINT, classes="muted")
                         with Collapsible(title=_t("Зачем нужен Homebrew и что проверяет Flow?"), id="setup-brew-help"):
                             yield Static(_t("Homebrew помогает установить недостающие программы. Галочка "
                                          "означает, что Flow нашёл программу на Mac. Google Диск "
@@ -170,13 +178,6 @@ class QuickSetup(ModalScreen):
                             yield Static(_t("Для видео с сайтов выберите yt-dlp, Deno и FFmpeg. Для Google Диска "
                                          "нужен rclone, для просмотра — IINA. Для торрентов нужен Transmission "
                                          "и сеть, где разрешён P2P. «Далее» пропускает установку."))
-                        yield Static(YOUTUBE_HINT, id="setup-youtube-note", classes="muted")
-                        with Collapsible(title=_t("Вход в YouTube · по желанию"), id="setup-youtube"):
-                            yield Static(CHROME_HINT, classes="muted")
-                            yield Button(chrome_action(), id="setup-youtube-login", classes="text-action")
-                            label = (_t("Использовать Chrome вместо Safari") if self.cfg["youtube_safari"]
-                                     else _t("Использовать этот профиль Chrome"))
-                            yield Checkbox(label, value=self.cfg["youtube_chrome_flow"], id="setup-youtube-use")
                         with Collapsible(title=_t("Как установить вручную?"), id="setup-manual-help"):
                             yield Static(_t("Если macOS запросит инструменты "
                                          "разработчика, подтвердите установку. Затем нажмите «Проверить снова»."))
@@ -559,6 +560,7 @@ class QuickSetup(ModalScreen):
         elif action == "setup-youtube-login":
             message = launch_chrome(event.button)
             if not message:
+                self.query_one("#setup-youtube", Collapsible).collapsed = False
                 self.query_one("#setup-youtube-use").display = True
                 message = _t("Войдите в YouTube и закройте окно Chrome. Отметьте профиль, чтобы сохранить выбор на шаге «Готово».")
             self.status(message)

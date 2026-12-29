@@ -299,7 +299,7 @@ enum WorkspaceEvent: Decodable {
         } else { previousSections.removeAll() }
         if first, let page, page.modal.isEmpty, page.page != tab { self.page = nil }
         if tab == "settings", !section.isEmpty {
-            openingSection = section == "release" ? "updates" : section
+            openingSection = section.hasPrefix("youtube-") ? "tools" : section == "release" ? "updates" : section
         }
         if route != tab { route = tab }
         if child == nil { start() }
@@ -1412,7 +1412,10 @@ private struct ProblemNote: View {
     let info: [String: String]
     let en: Bool
     let tint: Color
-    let diagnostics: () -> Void
+    let hub: Workspace
+    private func diagnostics() {
+        hub.show("settings", section: info["action"] == "updates" ? "updates" : "tools")
+    }
     @State private var expanded = false
     @State private var browser = ""
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -1428,6 +1431,17 @@ private struct ProblemNote: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }.contentShape(Rectangle()).padding(.vertical, 6)
             }.buttonStyle(Press()).help(en ? "Show or hide advice" : "Как исправить")
+            if let action = info["chromeAction"], let id = info["youtubeID"] {
+                Button(action == "install" ? (en ? "Download Chrome ↗" : "Скачать Chrome ↗")
+                       : (en ? "Sign in to YouTube with Chrome…" : "Войти в YouTube через Chrome…")) {
+                    hub.show("settings", section: "youtube-login:" + id)
+                }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
+                if action == "signin", info["recovery"] == "challenge", info["browser"] != "Safari" {
+                    Button(en ? "Verify on the video page…" : "Пройти проверку на странице ролика…") {
+                        hub.show("settings", section: "youtube-challenge:" + id)
+                    }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
+                }
+            }
             if info["recovery"] == "privacy" {
                 Button(en ? "Show Flow and open Full Disk Access…" : "Показать Flow и открыть доступ к диску…") {
                     let app = Workspace.executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -1437,17 +1451,18 @@ private struct ProblemNote: View {
                     } else { diagnostics() }
                 }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
             } else if info["recovery"] == "signin", info["browser"] == "Safari",
-                      let url = URL(string: "https://www.youtube.com/") {
-                Button(en ? "Sign in on YouTube…" : "Войти на YouTube…") {
+                      let url = URL(string: "https://www.youtube.com/signin") {
+                Button(en ? "Sign in with Safari…" : "Войти через Safari…") {
                     if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
                         NSWorkspace.shared.open([url], withApplicationAt: safari, configuration: .init())
                     } else { NSWorkspace.shared.open(url) }
                 }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
             }
-            if info["browser"] == "Chrome" {
+            if info["browser"] == "Chrome", info["chromeAction"] == nil {
                 Button(en ? "Open Chrome sign-in settings…" : "Открыть настройки входа Chrome…", action: diagnostics)
                     .buttonStyle(Press()).foregroundStyle(tint)
-            } else if info["recovery"] != "privacy", let url = YouTubeVideo.url(info["youtubeID"]) {
+            } else if info["recovery"] != "privacy", info["chromeAction"] == nil || info["browser"] == "Safari",
+                      let url = YouTubeVideo.url(info["youtubeID"]) {
                 Button {
                     if info["browser"] == "Safari",
                        let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
@@ -1809,7 +1824,7 @@ private struct FormBody: View {
                 }.font(.system(size: 12)).foregroundStyle(secondaryInk).padding(.vertical, 5)
             } else if let problem = page.problem {
                 HStack(alignment: .top, spacing: 8) {
-                    ProblemNote(info: problem, en: model.data.en, tint: tint) { hub.show("settings", section: problem["action"] == "updates" ? "updates" : "tools") }
+                    ProblemNote(info: problem, en: model.data.en, tint: tint, hub: hub)
                         .id(problem["steps"])
                     Button { hub.send("dismiss-error") } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(secondaryInk).frame(width: 23, height: 26)
@@ -1826,7 +1841,7 @@ private struct FormBody: View {
                 librarySummary(facts).help(status.label)
             }
             if let info = page.field("analysis-status")?.facts, info["steps"] != nil {
-                ProblemNote(info: info, en: model.data.en, tint: tint) { hub.show("settings", section: info["action"] == "updates" ? "updates" : "tools") }
+                ProblemNote(info: info, en: model.data.en, tint: tint, hub: hub)
                     .id(info["title"])
             } else if let status = page.field("analysis-status") {
                 HStack(spacing: 6) {
@@ -2552,7 +2567,7 @@ private struct FormBody: View {
                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
             }.buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
             if let info = reading?.problem {
-                ProblemNote(info: info, en: model.data.en, tint: tint) { hub.show("settings", section: info["action"] == "updates" ? "updates" : "tools") }
+                ProblemNote(info: info, en: model.data.en, tint: tint, hub: hub)
             }
             if active {
                 queuePlot(field, row).transition(reduced ? .identity : .flowReveal)

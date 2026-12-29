@@ -86,3 +86,41 @@ def test_verification_warning_cannot_mask_a_different_failure():
     info = explain("WARNING: [youtube] Sign in to confirm your age\nERROR: HTTP Error 403", VIDEO)
     assert info["action"] == "updates" and "recovery" not in info
     assert not temporary_failure("CAPTCHA required after connection reset")
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_only_offer_chrome_for_relevant_youtube_errors(monkeypatch, installed):
+    monkeypatch.setattr("flow.youtube_profile.chrome", lambda: "Chrome.app" if installed else None)
+    for error in ("Sign in to confirm your age", "Please sign in", "Sign in to confirm you’re not a bot",
+                  "Cannot access Safari cookies", "Сначала войдите в YouTube в отдельном окне Chrome для Flow."):
+        assert explain(error, VIDEO)["chromeAction"] == ("signin" if installed else "install")
+        assert "chromeAction" not in explain(error, "https://youtu.be.invalid/example_123")
+        assert "chromeAction" not in explain(error, VIDEO.replace("https:", "http:"))
+    for error in ("HTTP Error 403", "HTTP Error 429", "Connection reset", "Video unavailable",
+                  "Chrome profile for Flow is busy.", "This video has been removed"):
+        assert "chromeAction" not in explain(error, VIDEO)
+
+
+async def test_terminal_sign_in_is_opt_in_and_tracks_the_failed_source(monkeypatch):
+    from flow import youtube_profile
+    from flow.config import config
+    from flow.ui import FlowApp
+    calls = []
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(youtube_profile, "chrome", lambda: "Chrome.app")
+    monkeypatch.setattr(youtube_profile, "open_signin", lambda: calls.append("login"))
+    app = FlowApp()
+    async with app.run_test(size=(100, 38)) as pilot:
+        await pilot.pause()
+        button = app.query_one("#analysis-youtube-login")
+        assert not button.display
+        app.analysis_failed(app.analysis_marker, "Sign in to confirm your age", VIDEO)
+        assert button.display and not calls
+        app.query_one("#sources").text = "https://example.invalid/test"
+        await pilot.pause()
+        assert not button.display
+        app.analysis_failed(app.analysis_marker, "Sign in to confirm your age", VIDEO)
+        button.press()
+        await pilot.pause()
+        assert calls == ["login"] and app.query_one("#tabs").active == "settings"
+        assert not config()["youtube_chrome_flow"]

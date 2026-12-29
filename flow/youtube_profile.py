@@ -10,6 +10,8 @@ from .i18n import translate as _t
 from .safety import FlowError
 
 INSTALL_URL = "https://www.google.com/chrome/"
+SIGNIN_URL = "https://www.youtube.com/signin"
+ACCOUNT_URL = "https://www.youtube.com/account"
 CHECK_ID = "jNQXAC9IVRw"
 
 
@@ -79,13 +81,19 @@ def profile(*, create=False):
     return user
 
 
-def open_signin():
+def open_signin(*, change_account=False, video_id=""):
+    """Use only a known YouTube destination in the profile bound to this installation."""
+    if video_id and not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id):
+        raise _unavailable()
     app = chrome()
     if app is None:
         args = [INSTALL_URL]
     else:
+        url = ACCOUNT_URL if change_account else SIGNIN_URL
+        if video_id:
+            url = "https://www.youtube.com/watch?v=" + video_id
         args = ["-n", "-a", str(app), "--args", f"--profile-directory={profile(create=True).name}",
-                "--new-window", "--no-default-browser-check", "https://www.youtube.com/"]
+                "--new-window", "--no-default-browser-check", url]
     try:
         subprocess.run(["/usr/bin/open", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True, timeout=10)

@@ -961,7 +961,11 @@ def test_menu_source_advice_redacts_secrets_and_classifies_retries(monkeypatch):
     assert "private123" not in explain("Failure https://example.invalid/private123 token=private123")["steps"]
 
 
-async def test_menu_failed_job_has_recovery_advice(app, tmp_path):
+async def test_menu_failed_job_has_recovery_advice(app, tmp_path, monkeypatch):
+    from flow import youtube_profile
+    calls = []
+    monkeypatch.setattr(youtube_profile, "chrome", lambda: "Chrome.app")
+    monkeypatch.setattr(youtube_profile, "open_signin", lambda **kw: calls.append(kw))
     db = Database()
     job = db.add("video", "https://www.youtube.com/watch?v=example_123&list=private", "Sample", str(tmp_path), {})
     db.update(job, state="error", error="[youtube] Sign in to confirm you're not a bot")
@@ -971,6 +975,57 @@ async def test_menu_failed_job_has_recovery_advice(app, tmp_path):
         problem = find(app.view(), "jobs")["transfers"][0]["problem"]
         assert problem["action"] == "tools" and problem["youtubeID"] == "example_123"
         assert "private" not in str(problem)
+        assert problem["chromeAction"] == "signin" and not calls
+        current = app.view()
+        challenge = dict(op="tab", value="settings", id="youtube-challenge:example_123",
+                         screen=current["screen"], revision=current["revision"])
+        assert not app.apply(challenge | {"revision": "stale"})
+        assert not app.apply(challenge | {"id": "youtube-challenge:untrusted01"})
+        assert not calls and app.apply(challenge)
+        assert calls == [{"video_id": "example_123"}]
+        assert not config()["youtube_chrome_flow"] and db.get(job)["state"] == "error"
+        assert not app.apply(challenge)
+
+
+async def test_chrome_recovery_from_add_then_switch_account(app, monkeypatch):
+    from flow import youtube_profile
+    from flow.safety import FlowError
+    calls = []
+    link = "https://youtu.be/example_123?si=private"
+
+    def denied(*args, **kwargs):
+        raise FlowError("ERROR: [youtube] Sign in to confirm your age")
+
+    monkeypatch.setattr("flow.ui.analyze", denied)
+    monkeypatch.setattr(youtube_profile, "chrome", lambda: None)
+    monkeypatch.setattr(youtube_profile, "open_signin", lambda **kw: calls.append(kw))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        await act(app, pilot, "sources", "edit", link)
+        await act(app, pilot, "analyze")
+        async with asyncio.timeout(5):
+            while app.preparing:
+                await pilot.pause(.04)
+        current = app.view()
+        assert find(current, "analysis-status")["facts"]["chromeAction"] == "install"
+        request = dict(op="tab", value="settings", id="youtube-login:example_123",
+                       screen=current["screen"], revision=current["revision"])
+        assert not app.apply(request | {"id": "youtube-challenge:example_123"})
+        assert not calls and app.apply(request)
+        await pilot.pause()
+        assert calls == [{}] and not find(app.view(), "setting-youtube_chrome_flow")["on"]
+        assert "Установите Chrome" in find(app.view(), "prefs-error")["text"]
+        assert not any(f["key"] == "youtube-account" for f in app.view()["fields"])
+        monkeypatch.setattr(youtube_profile, "chrome", lambda: "Chrome.app")
+        await act(app, pilot, "youtube-login")
+        assert not config()["youtube_chrome_flow"]
+        await act(app, pilot, "save-settings")
+        assert config()["youtube_chrome_flow"]
+        view = await act(app, pilot, "youtube-account")
+        assert calls == [{}, {}, {"change_account": True}]
+        assert "выйдите" in find(view, "youtube-session-note")["text"]
+        assert not find(view, "youtube-check")["disabled"]
+        assert find(await tab(app, pilot, "new"), "sources")["value"] == link
 
 
 def test_menu_verification_link_ignores_error_urls_and_foreign_hosts():

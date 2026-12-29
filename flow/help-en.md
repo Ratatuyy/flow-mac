@@ -1,4 +1,4 @@
-# Flow 1.33.0 · User guide
+# Flow 1.33.1 · User guide
 
 ## Get started
 
@@ -130,12 +130,14 @@ Sign-in is off by default. For HTTPS links to individual YouTube videos, Flow fi
 
 **Chrome without Full Disk Access**
 
-1. In **Settings → Diagnostics**, click **Sign in to YouTube…**. If Chrome is missing, **Download Chrome** opens the [official website](https://www.google.com/chrome/). Install it, return to Flow and click again.
-2. Sign in to the YouTube website in the separate window, leave Chrome sync off and close the window. Click **Save** in Flow. In Quick setup, select the profile under **YouTube sign-in · optional** after signing in and click **Done** at the end.
+1. Click **Sign in to YouTube…** in Quick setup or **Settings → Diagnostics**. If YouTube requires sign-in during a download, you can start directly from the error message. If Chrome is missing, **Download Chrome ↗** opens the [official website](https://www.google.com/chrome/). Install it, return to Flow and click again.
+2. Sign in to the YouTube website in the separate window, leave Chrome sync off and close the window. Click **Save** in Diagnostics. In Quick setup, select **Use this Chrome profile** and click **Done** at the end.
 3. In **Settings → Diagnostics**, click **Check YouTube access**. Flow requests details of a public test video using your saved sign-in method without downloading the video or using your cookies file. Access to a public video alone does not confirm sign-in or access to other videos.
 4. Retry **Size and details** or click **Resume** in the queue. If YouTube asks for verification, complete it in the same profile.
 
-Chrome creates a separate profile for Flow the first time you click **Sign in to YouTube…**. It may appear in Chrome’s profile list. Use it only for YouTube. Flow reuses your session while it remains valid.
+**Switching accounts.** Changing accounts in your regular Chrome profile has no effect on Flow. If you use Chrome with Flow, open **Settings → Diagnostics → Switch YouTube account…**. In the window that opens, sign out of YouTube and sign in with only the account you want to use. Close the window and click **Check YouTube access** in Flow.
+
+Flow’s separate profile may appear in Chrome’s profile list. Use it only for YouTube. Flow reuses your session while it remains valid.
 
 **After an update**, Flow keeps using your old profile until you click **Sign in to YouTube…**. If Flow reported a Chrome compatibility error, follow the steps above once. Flow does not transfer data from the old profile. If the error persists, check for component updates or select Safari.
 

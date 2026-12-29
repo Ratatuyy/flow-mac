@@ -163,6 +163,8 @@ class Preferences(Vertical):
                                 yield Button(_t("Выбрать папку…"), id="storage-browse", classes="text-action")
                             if key == "youtube_chrome_flow":
                                 yield Button(chrome_action(), id="youtube-login", classes="text-action")
+                                yield Button(_t("Сменить аккаунт YouTube…"), id="youtube-account", classes="text-action")
+                                yield Static("", id="youtube-session-note")
                                 yield Static(CHROME_HINT, classes="muted", id="youtube-chrome-note")
                             if key == "youtube_safari":
                                 yield Static(_t("Войдите на YouTube в обычном окне Safari. Для роликов YouTube загрузчик прочитает общее хранилище cookies Safari, включая другие сайты. Файл выбирать не нужно. YouTube может ограничить аккаунт."), classes="muted", id="youtube-safari-note")
@@ -216,6 +218,7 @@ class Preferences(Vertical):
             self.strip_action()
         if section == "tools":
             self.query_one("#youtube-login", Button).label = chrome_action()
+            self.show_chrome_account()
 
     @on(Button.Pressed, "#strip-clear")
     @on(Button.Pressed, "#strip-stop")
@@ -382,14 +385,41 @@ class Preferences(Vertical):
         event.stop()
         self.error(offer(manual=True))
 
+    def show_chrome_account(self):
+        chosen = self.query_one("#setting-youtube_chrome_flow", Switch).value
+        self.query_one("#youtube-account").display = chosen and youtube_profile.chrome() is not None
+        if not chosen:
+            self.query_one("#youtube-session-note", Static).update("")
+
+    @on(Button.Pressed, "#youtube-account")
     @on(Button.Pressed, "#youtube-login")
     def open_login(self, event):
         event.stop()
-        message = launch_chrome(event.button)
+        if event.button.id == "youtube-account":
+            self.open_youtube(change_account=True)
+        else:
+            self.open_youtube()
+
+    def open_youtube(self, **destination):
+        note = self.query_one("#youtube-session-note", Static)
+        note.update("")
+        message = launch_chrome(self.query_one("#youtube-login", Button), **destination)
         if not message:
             self.reset_youtube_check()
             self.query_one("#setting-youtube_chrome_flow", Switch).value = True
-            message = _t("Войдите в YouTube, закройте окно Chrome и нажмите «Сохранить» в Flow.")
+            if destination.get("change_account"):
+                message = _t("В открывшемся окне Chrome нажмите на аватар YouTube, выйдите и войдите только в нужный аккаунт. Закройте окно.")
+            elif destination.get("video_id"):
+                message = _t("Пройдите проверку на странице ролика и закройте окно Chrome.")
+            else:
+                message = _t("Войдите в YouTube в отдельном окне и закройте его.")
+            if self.youtube_unsaved():
+                message += " " + _t("Нажмите «Сохранить» в Flow.")
+            else:
+                message += " " + _t("Затем нажмите «Проверить доступ к YouTube».")
+            note.update(Text(message))
+            message = ""
+        self.show_chrome_account()
         self.error(message)
 
     def show_safari_access(self, enabled):
@@ -456,6 +486,8 @@ class Preferences(Vertical):
             self.reset_youtube_check()
         if event.control.id == "setting-youtube_safari":
             self.show_safari_access(event.control.value)
+        if event.control.id == "setting-youtube_chrome_flow":
+            self.show_chrome_account()
         if event.control.id == "setting-torrent_port_mapping" and not event.control.disabled:
             self.query_one("#peer-port-result", Static).update("")
         if event.control.id == "prefs-layout" and self.layout_name in LAYOUTS:
@@ -517,6 +549,7 @@ class Preferences(Vertical):
             self.preview_theme = saved["theme"]
             self.mark_theme()
         if any(key in saved for key in YOUTUBE_BROWSERS):
+            self.query_one("#youtube-session-note", Static).update("")
             self.reset_youtube_check()
         self.feedback()
 

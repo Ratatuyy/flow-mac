@@ -74,11 +74,14 @@ def explain(message, source=""):
     raw = redacted(str(message)).strip()
     text = raw.lower()
 
-    def info(ru, en, action=""):
+    def info(ru, en, action="", *, offer_chrome=False):
         title, steps = en if i18n.LANGUAGE == "en" else ru
         result = dict(title=title, steps=steps, action=action)
         if action == "tools" and video:
             result["youtubeID"] = video
+            if offer_chrome and source.startswith("https://"):
+                from .youtube_profile import chrome
+                result["chromeAction"] = "signin" if chrome() else "install"
         return result
 
     video = youtube_video_id(source) if source else ""
@@ -95,7 +98,7 @@ def explain(message, source=""):
         return info(("Нужен новый профиль Chrome для Flow",
                      "В «Настройки → Диагностика» нажмите «Войти в YouTube…». Войдите в новом окне, закройте его и нажмите «Сохранить». Старый профиль останется на Mac."),
                     ("Flow needs a new Chrome profile",
-                     "In Settings → Diagnostics click “Sign in to YouTube…”. Sign in in the new window, close it and click Save. Your old profile stays on this Mac."), "tools") | {"browser": "Chrome"}
+                     "In Settings → Diagnostics click “Sign in to YouTube…”. Sign in in the new window, close it and click Save. Your old profile stays on this Mac."), "tools", offer_chrome=True) | {"browser": "Chrome"}
     if ("загрузчик не поддерживает данные входа" in text or "downloader cannot use sign-in data" in text
             or "cannot use a string pattern on a bytes-like object" in text):
         return info(("Загрузчик не смог использовать вход из Chrome",
@@ -112,20 +115,20 @@ def explain(message, source=""):
             ru = "Откройте ролик в обычном окне Safari, пройдите проверку, если она появится, и повторите попытку в Flow."
             en = "Open the video in a regular Safari window, complete the check if shown and try again in Flow."
         else:
-            ru = "Откройте ролик и пройдите проверку, если она появится. Если YouTube снова просит проверку, выберите «Настройки → Диагностика → Войти в YouTube…». Файл cookies не нужен."
-            en = "Open the video and complete the check if shown. If YouTube asks again, select “Sign in to YouTube…” in Settings → Diagnostics. No cookies file needed."
+            ru = "Если Chrome ещё нет, установите его. Войдите в YouTube в отдельном окне Chrome для Flow, пройдите проверку на странице ролика и сохраните выбор в Flow. Файл cookies не нужен."
+            en = "Install Chrome if needed. Sign in to YouTube in the separate Chrome window for Flow, complete the check on the video page and save your choice in Flow. No cookies file needed."
         suffix = " · " + name if name else ""
         return info(("YouTube просит пройти проверку" + suffix, ru),
-                    ("YouTube wants to verify you’re human" + suffix, en), "tools") | {
+                    ("YouTube wants to verify you’re human" + suffix, en), "tools", offer_chrome=True) | {
                         "recovery": "challenge", "browser": name}
     if "данные входа safari не найдены" in text or "safari sign-in data not found" in text:
         return info(("Данные входа Safari не найдены", "Откройте YouTube в обычном окне Safari и войдите. Также можно выбрать отдельное окно Chrome в «Настройки → Диагностика»."),
-                    ("Safari sign-in data not found", "Sign in to YouTube in a regular Safari window. You can also use the separate Chrome window in Settings → Diagnostics."), "tools") | {"recovery": "signin", "browser": "Safari"}
+                    ("Safari sign-in data not found", "Sign in to YouTube in a regular Safari window. You can also use the separate Chrome window in Settings → Diagnostics."), "tools", offer_chrome=True) | {"recovery": "signin", "browser": "Safari"}
     if "не удалось прочитать данные входа safari" in text or "unable to read safari sign-in data" in text:
         return info(("Не удалось прочитать данные входа Safari",
                      "Проверьте обновления yt-dlp. Если ошибка повторяется, в «Настройки → Диагностика» нажмите «Войти в YouTube…» и войдите через отдельное окно Chrome."),
                     ("Unable to read Safari sign-in data",
-                     "Check for yt-dlp updates. If this persists, click “Sign in to YouTube…” in Settings → Diagnostics and sign in with the separate Chrome window."), "tools")
+                     "Check for yt-dlp updates. If this persists, click “Sign in to YouTube…” in Settings → Diagnostics and sign in with the separate Chrome window."), "tools", offer_chrome=True)
     if ("профиль chrome для flow занят" in text or "chrome profile for flow is busy" in text
             or ("chrome" in text and any(p in text for p in ("database is locked", "profile is locked")))):
         return info(("Профиль Chrome для Flow занят",
@@ -136,22 +139,22 @@ def explain(message, source=""):
         return info(("Не удалось открыть профиль Chrome",
                      "Проверьте, что Google Chrome установлен в «Программах». Закройте отдельное окно Chrome для Flow и повторите вход через «Настройки → Диагностика»."),
                     ("Could not open the Chrome profile",
-                     "Check that Google Chrome is in Applications. Close the separate Chrome window for Flow and try again in Settings → Diagnostics."), "tools") | {"browser": "Chrome"}
+                     "Check that Google Chrome is in Applications. Close the separate Chrome window for Flow and try again in Settings → Diagnostics."), "tools", offer_chrome=True) | {"browser": "Chrome"}
     if "chrome для flow" in text or "chrome window for flow" in text or "chrome profile for flow" in text:
         return info(("Проверьте вход через Chrome",
                      "В диагностике нажмите «Войти в YouTube…». Войдите в отдельном окне, закройте его и сохраните настройки. Если вход уже выполнен, повторите позже. YouTube может отклонить запрос даже после входа."),
                     ("Check Chrome sign-in",
-                     "In Diagnostics click “Sign in to YouTube…”. Sign in in the separate window, close it and save settings. If already signed in, try later. YouTube can still reject a request."), "tools") | {"browser": "Chrome"}
+                     "In Diagnostics click “Sign in to YouTube…”. Sign in in the separate window, close it and save settings. If already signed in, try later. YouTube can still reject a request."), "tools", offer_chrome=True) | {"browser": "Chrome"}
     if "нет доступа к cookies safari" in text or "cannot access safari cookies" in text:
         return info(("Не удалось прочитать cookies Safari",
                      "Чтобы войти через отдельное окно Chrome, выберите «Настройки → Диагностика → Войти в YouTube…». Для Safari добавьте только текущую Flow.app в «Полный доступ к диску». Это открывает доступ и к другим личным данным."),
                     ("Safari cookies unavailable",
-                     "To use a separate Chrome window, select “Sign in to YouTube…” in Settings → Diagnostics. For Safari, add only the current Flow.app to Full Disk Access. This also allows access to other personal data."), "tools") | {"recovery": "privacy"}
+                     "To use a separate Chrome window, select “Sign in to YouTube…” in Settings → Diagnostics. For Safari, add only the current Flow.app to Full Disk Access. This also allows access to other personal data."), "tools", offer_chrome=True) | {"recovery": "privacy"}
     if "youtube не принял вход из safari" in text or "youtube did not accept the safari session" in text:
         return info(("YouTube не принял вход из Safari",
                      "В обычном окне Safari откройте YouTube и проверьте, что виден ваш профиль. Если вход уже выполнен, повторите позже. YouTube может отклонять запросы загрузчика даже после входа."),
                     ("YouTube did not accept Safari sign-in",
-                     "Check that your YouTube profile appears in a regular Safari window. If signed in, try again later. YouTube can reject downloader requests even when signed in."), "tools") | {"recovery": "signin", "browser": "Safari"}
+                     "Check that your YouTube profile appears in a regular Safari window. If signed in, try again later. YouTube can reject downloader requests even when signed in."), "tools", offer_chrome=True) | {"recovery": "signin", "browser": "Safari"}
     if challenge:
         return info(
             ("Сайт просит подтвердить вход",
@@ -168,12 +171,12 @@ def explain(message, source=""):
         return info(("Доступ к ролику ограничен",
                      "Убедитесь, что ролик доступен вашему аккаунту. Для входа с этим аккаунтом выберите «Настройки → Диагностика → Войти в YouTube…». Ограничения автора сохраняются."),
                     ("Access to this video is restricted",
-                     "Check that your account can play this video. To use that account, click “Sign in to YouTube…” in Settings → Diagnostics. Creator restrictions still apply."), "tools")
+                     "Check that your account can play this video. To use that account, click “Sign in to YouTube…” in Settings → Diagnostics. Creator restrictions still apply."), "tools", offer_chrome=youtube_auth_required(raw))
     if youtube and sign_in:
         return info(("YouTube требует вход",
                      "Выберите «Настройки → Диагностика → Войти в YouTube…». Войдите в отдельном окне Chrome для Flow, закройте его и сохраните настройки. Затем повторите попытку."),
                     ("YouTube requires sign-in",
-                     "In Settings → Diagnostics click “Sign in to YouTube…”. Sign in using the separate Chrome window for Flow, close it, save settings and retry."), "tools") | {"recovery": "signin"}
+                     "In Settings → Diagnostics click “Sign in to YouTube…”. Sign in using the separate Chrome window for Flow, close it, save settings and retry."), "tools", offer_chrome=True) | {"recovery": "signin"}
     if restricted or sign_in:
         return info(("Сайт ограничил доступ к видео", "Проверьте в браузере, доступно ли видео вашему аккаунту. Для YouTube выберите способ входа в «Настройки → Диагностика». Для других сайтов можно указать свой файл cookies. Никому его не отправляйте."),
                     ("The site restricted this video", "Check that your account can play it. For YouTube choose a sign-in method in Settings → Diagnostics. For other sites you can select your own cookies file. Never share it."), "tools")

@@ -156,7 +156,7 @@ def test_profile_launcher_never_opens_personal_chrome_for_login(tmp_path, monkey
     assert bound.parent == root and bound.name.startswith("Flow YouTube-")
     assert f"--profile-directory={bound.name}" in calls[-1]
     assert not any(arg.startswith("--user-data-dir") for arg in calls[-1])
-    assert calls[-1][-1] == "https://www.youtube.com/"
+    assert calls[-1][-1] == "https://www.youtube.com/signin"
     assert (tmp_path / "youtube-chrome-profile").stat().st_mode & 0o077 == 0
     personal = root / "Default"
     personal.mkdir(parents=True)
@@ -167,6 +167,12 @@ def test_profile_launcher_never_opens_personal_chrome_for_login(tmp_path, monkey
     (bound / "Network/Cookies").touch()
     yp.open_signin()
     assert calls[-1] == calls[-2]
+    yp.open_signin(change_account=True)
+    assert calls[-1][:-1] == calls[-2][:-1] and calls[-1][-1] == "https://www.youtube.com/account"
+    yp.open_signin(video_id="example_123")
+    assert calls[-1][:-1] == calls[-2][:-1] and calls[-1][-1] == "https://www.youtube.com/watch?v=example_123"
+    with pytest.raises(FlowError):
+        yp.open_signin(video_id="example_123&next=untrusted")
     assert yp.profile() == bound
     save_config({"youtube_chrome_flow": True})
     with process.cookie_options(source=VIDEO) as args:

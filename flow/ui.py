@@ -994,6 +994,8 @@ class FlowApp(App):
                             yield Button(_t("Файлы торрента…"), id="torrent-choose")
                         yield DataTable(id="analysis", cursor_type="row", zebra_stripes=True)
                 yield Static(_t("Ссылка → папка → «Начать загрузку»."), id="analysis-status")
+                if not self.companion:
+                    yield Button("", id="analysis-youtube-login", classes="text-action hidden")
                 with Horizontal(id="primary-actions"):
                     yield Button(_t("Начать загрузку"), variant="primary", id="enqueue")
                     yield Button(_t("Отмена"), id="stop-analysis")
@@ -1021,6 +1023,8 @@ class FlowApp(App):
                     yield Static(_t("Экран можно погасить. При закрытой крышке или принудительном сне "
                                  "передача может приостановиться до пробуждения Mac."), classes="muted", id="queue-note")
                 yield Static("", id="job-summary", classes="muted")
+                if not self.companion:
+                    yield Button("", id="job-youtube-login", classes="text-action hidden")
             with TabPane(_t("Смотреть"), id="library"):
                 with Vertical(id="watch-pane"):
                     with Horizontal(id="watch-root-toolbar"):
@@ -1405,7 +1409,7 @@ class FlowApp(App):
     @on(Select.Changed, "#source-kind")
     def source_kind_changed(self, event):
         if event.value != Select.BLANK:
-            self.analysis_problem = None
+            self.set_analysis_problem(None)
             boxes = list(self.query(".variant-row Checkbox"))
             if event.value in ("cloud", "upload") and self.other_profiles is None:
                 self.other_profiles = {box.id: box.value for box in boxes}
@@ -1726,6 +1730,19 @@ class FlowApp(App):
     def job_highlighted(self):
         self.refresh_job_summary()
 
+    def show_youtube_action(self, area, problem):
+        if self.companion:
+            return
+        action = (problem or {}).get("chromeAction")
+        for button in self.query("#" + area + "-youtube-login"):
+            button.set_class(not action, "hidden")
+            if action:
+                button.label = _t("Скачать Chrome ↗") if action == "install" else _t("Войти в YouTube через Chrome…")
+
+    def set_analysis_problem(self, problem):
+        self.analysis_problem = problem
+        self.show_youtube_action("analysis", problem)
+
     def refresh_job_summary(self):
         # A queued RowHighlighted can arrive after the table is unmounted.
         if not self.query("#jobs") or not self.query("#job-summary"):
@@ -1734,6 +1751,10 @@ class FlowApp(App):
             job = self.selected_job()
         except FlowError:
             job = None
+        problem = None
+        if not self.companion and job and job["state"] == "error" and job["error"]:
+            problem = explain(job["error"], job["source"])
+        self.show_youtube_action("job", problem)
         for name in ("pause", "resume", "queue-later", "details", "cancel", "remove", "up"):
             button = self.query_one("#" + name, Button)
             button.disabled = job is None
@@ -1779,7 +1800,9 @@ class FlowApp(App):
                 text += _t("\nПауза сохраняется. «В очередь» — ждать автоматически; «Продолжить» — запуск сейчас.")
             if job["state"] == "uploading" and not job["meta"].get("upload_resume_supported"):
                 text += _t("\nПосле паузы эта отправка может начаться заново; потребуется подтверждение. Локальная копия сохранена.")
-            if job["error"]:
+            if problem and problem.get("chromeAction"):
+                text += "\n" + problem["title"] + "\n" + problem["steps"]
+            elif job["error"]:
                 text += "\n" + job["error"]
             if job["state"] == "waiting_network":
                 text += _t('\nАвтоматическая попытка через {} с. Можно нажать «Продолжить» сейчас.').format(max(0, int(job['next_try'] - time.time())))
@@ -1846,7 +1869,12 @@ class FlowApp(App):
     async def button(self, event):
         action = event.button.id
         try:
-            if action == "prefs-language":
+            if action in {"analysis-youtube-login", "job-youtube-login"}:
+                self.query_one("#tabs", TabbedContent).active = "settings"
+                prefs = self.query_one(Preferences)
+                prefs.go("tools")
+                prefs.open_youtube()
+            elif action == "prefs-language":
                 message = ("Switch to English? Flow will reopen. Unsaved edits will be lost."
                            if OTHER_LANGUAGE == "en" else "Перейти на русский? Flow откроется заново. Несохранённые изменения пропадут.")
                 def switch(confirmed):
@@ -2101,7 +2129,7 @@ class FlowApp(App):
             return
         if self.preparing:
             self.cancel_preparation(_t("Ссылка изменена. Нажмите «Начать загрузку»."))
-        self.analysis_problem = None
+        self.set_analysis_problem(None)
         self.query_one("#analysis-status", Static).update("")
         self.query_one("#torrent-preview", Static).update("")
         self.results = []
@@ -2404,10 +2432,10 @@ class FlowApp(App):
         problem = info.pop("problem", None)
         item["_size"] = info
         if problem and len(self.results) == 1 and self.results[0]["item"] is item:
-            self.analysis_problem = problem
+            self.set_analysis_problem(problem)
             self.query_one("#analysis-status", Static).update(Text(self.analysis_problem["title"]))
         elif self.analysis_problem and len(self.results) == 1 and self.results[0]["item"] is item:
-            self.analysis_problem = None
+            self.set_analysis_problem(None)
             self.query_one("#analysis-status", Static).update("")
         if info.get("bytes") and any(r["item"] is item and r["kind"] == "video" for r in self.results):
             self.cache_size(item["webpage_url"], self.size_options_key, info)
@@ -2476,7 +2504,7 @@ class FlowApp(App):
     def analyze_sources(self, autostart=False, *, only=None):
         if self.preparing:
             return
-        self.analysis_problem = None
+        self.set_analysis_problem(None)
         self.size_cancel.set()
         raw = self.query_one("#sources", TextArea).text
         entries = [s.strip() for s in raw.splitlines() if s.strip()]
@@ -2786,11 +2814,11 @@ class FlowApp(App):
         from .safety import redacted
 
         error = redacted(error)
+        help_info = explain(error, source)
+        self.set_analysis_problem(help_info)
         if self.companion:
-            self.analysis_problem = explain(error, source)
             self.query_one("#analysis-status", Static).update(Text(self.analysis_problem["title"]))
             return
-        help_info = explain(error, source)
         if help_info["action"] in ("tools", "updates"):
             self.query_one("#analysis-status", Static).update(Text(help_info["title"] + "\n" + help_info["steps"]))
             return

@@ -20,11 +20,11 @@ def chrome_action():
     return _t("Войти в YouTube…") if youtube_profile.chrome() else _t("Скачать Chrome ↗")
 
 
-def launch_chrome(button):
+def launch_chrome(button, **destination):
     """An opened window does not establish that the account is signed in."""
     installed = youtube_profile.chrome() is not None
     try:
-        youtube_profile.open_signin()
+        youtube_profile.open_signin(**destination)
     except (OSError, FlowError):
         return _t("Не удалось открыть отдельный профиль Chrome для Flow.")
     if not installed:

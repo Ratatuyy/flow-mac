@@ -873,6 +873,33 @@ class Workspace(FlowApp):
                     notice=self.banner if time.monotonic() < self.expiry else "", warning=self.warning, problem=self.problem,
                     loading=self.loading(tab, modal), theme=menu_theme(self.theme))
 
+    def youtube_target(self, request):
+        # Re-check the visible error, including non-selected queue cards. Never
+        # accept a URL from the menu or from a downloader error message.
+        operation, _, video = request["id"].partition(":")
+        if operation not in {"youtube-login", "youtube-challenge"} or not video:
+            return None
+        view = self.view()
+        if (view["modal"] or request.get("screen") != view["screen"]
+                or request.get("revision") != view["revision"]):
+            return None
+        for field in view["fields"]:
+            if field["key"] == "analysis-status":
+                problems = [field.get("facts")]
+            elif field["key"] == "jobs":
+                problems = [row.get("problem") for row in field.get("transfers", [])]
+            else:
+                continue
+            for problem in problems:
+                if not problem or not problem.get("chromeAction") or problem.get("youtubeID") != video:
+                    continue
+                if operation == "youtube-login":
+                    return {}
+                if (problem.get("recovery") == "challenge" and problem.get("browser") != "Safari"
+                        and problem["chromeAction"] == "signin"):
+                    return {"video_id": video}
+        return None
+
     def apply(self, request):
         op = request.get("op")
         if op in {"edit", "choose", "press", "drop", "tab", "inspect-one", "dismiss-error"} and self.problem:
@@ -941,6 +968,11 @@ class Workspace(FlowApp):
             return self.attach_sources(request.get("value"))
         if op == "tab":
             page = request.get("value")
+            youtube = None
+            if page == "settings" and str(request.get("id")).startswith("youtube-"):
+                youtube = self.youtube_target(request)
+                if youtube is None:
+                    return False
             if self.show_welcome and page == "new" and type(self.screen).__name__ == "QuickSetup":
                 return True  # Initial native routing must not dismiss the first-run wizard.
             if page == "settings" and type(self.screen).__name__ == "WatchActions":
@@ -961,6 +993,10 @@ class Workspace(FlowApp):
                 tag = cached_tag(Database())
                 if tag and not self.preparing and not self.cloud_adding:
                     self.push_screen(InstallDialog(tag, start=True))
+            elif youtube is not None:
+                prefs = self.query_one(Preferences)
+                prefs.go("tools")
+                prefs.open_youtube(**youtube)
             elif page == "settings" and request.get("id") in GROUPS:
                 self.query_one(Preferences).go(request["id"])
             self.banner = ""

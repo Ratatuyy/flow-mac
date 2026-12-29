@@ -401,11 +401,45 @@ async def test_first_setup_offers_public_video_without_disk_access(monkeypatch):
     async with app.run_test(size=(80, 28)) as pilot:
         setup = await ready_setup(app, pilot)
         assert not setup.query("#setup-access-privacy")
-        assert "без входа" in str(setup.query_one("#setup-youtube-note", Static).render())
+        note = str(setup.query_one("#setup-youtube-note", Static).render())
+        assert "без входа" in note and "Chrome" in note and "YouTube" in note
         assert setup.query_one("#setup-youtube").collapsed
+        await ready_setup(app, pilot, "#setup-youtube-login")
         assert not setup.query_one("#setup-youtube-use").display
         assert not config()["youtube_safari"] and not config()["youtube_chrome_flow"]
         assert await pilot.click("#setup-next")
+
+
+async def test_setup_chrome_install_then_login_requires_explicit_consent(monkeypatch):
+    from flow import youtube_profile
+
+    opened = []
+    installed = None
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr(setup_view, "mounted_volumes", lambda: [])
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    monkeypatch.setattr(youtube_profile, "chrome", lambda: installed)
+    monkeypatch.setattr(youtube_profile, "open_signin", lambda: opened.append(installed))
+    app = FlowApp()
+    async with app.run_test(size=(80, 28)) as pilot:
+        app.open_setup()
+        setup = await ready_setup(app, pilot, "#setup-youtube-login")
+        login = setup.query_one("#setup-youtube-login")
+        consent = setup.query_one("#setup-youtube-use", Checkbox)
+        assert "Скачать Chrome" in str(login.label) and not opened
+        assert await pilot.click("#setup-youtube-login")
+        assert opened == [None] and not consent.display
+        assert "Проверить Chrome" in str(login.label)
+        installed = "Chrome.app"
+        await ready_setup(app, pilot, "#setup-youtube-login")
+        async with asyncio.timeout(5):
+            while login.has_class("-active"):
+                await pilot.pause(.03)
+        assert await pilot.click("#setup-youtube-login")
+        assert opened == [None, installed]
+        assert not setup.query_one("#setup-youtube").collapsed
+        assert consent.display and not consent.value
+        assert not config()["youtube_chrome_flow"]
 
 
 def test_account_and_install_status(monkeypatch):
