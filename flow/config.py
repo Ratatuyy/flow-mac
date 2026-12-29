@@ -31,6 +31,7 @@ DEFAULTS = {
     "cookie_file": "",
     "youtube_safari": False,
     "youtube_chrome_flow": False,
+    "youtube_chrome_first": False,
     "subtitles": "",
     "metadata": True,
     "thumbnail": False,
@@ -91,6 +92,8 @@ def save_config(values: dict) -> None:
     with _CONFIG_WRITE:
         current = config()
         current.update(values)
+        if not current["youtube_chrome_flow"] and "youtube_chrome_first" not in values:
+            current["youtube_chrome_first"] = False
         validate_config(current)
         Database().set_setting("config", current)
 
@@ -125,7 +128,7 @@ def validate_config(c: dict) -> None:
     from .skip import MODES, selected
     if c.get("skip_mode", "original") not in MODES or (c.get("skip_mode", "original") != "original" and not selected(c)):
         raise ValueError(_t("Выберите хотя бы одну категорию Flow Skip."))
-    for key in ("youtube_safari", "youtube_chrome_flow", "torrent_port_mapping", "strip_auto"):
+    for key in ("youtube_safari", "youtube_chrome_flow", "youtube_chrome_first", "torrent_port_mapping", "strip_auto"):
         if type(c.get(key, False)) is not bool:
             raise ValueError(f"{key}: true / false")
     limit = c.get("strip_limit_mb", DEFAULTS["strip_limit_mb"])
@@ -136,6 +139,8 @@ def validate_config(c: dict) -> None:
         raise ValueError(_t("Выберите папку для миниатюр во вкладке «Смотреть»."))
     if c.get("youtube_chrome_flow") and c.get("youtube_safari"):
         raise ValueError(_t("Выберите один браузер для YouTube."))
+    if c.get("youtube_chrome_first") and not c.get("youtube_chrome_flow"):
+        raise ValueError(_t("Сначала выберите профиль Chrome для Flow."))
     volume = c.get("header_volume")
     if not isinstance(volume, str) or (volume and (
         Path(volume).parent != Path("/Volumes") or Path(volume).name in (".", "..")

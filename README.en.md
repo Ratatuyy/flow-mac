@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.36.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.36.1</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Install
 
-**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.36.0/Flow-1.36.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.36.0/Flow-1.36.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
+**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.36.1/Flow-1.36.1-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.36.1/Flow-1.36.1-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 or later, Apple silicon.** This test build is signed locally and has no Apple Developer ID or notarization. The DMG includes Python. You can install it without Git or Terminal. For Intel Macs, expand the source installation instructions below.
 
@@ -38,7 +38,7 @@ Open a new Terminal window and type `flow`. Flow appends a single guarded line t
 You need Git and Python 3.11–3.13. No GitHub account is required. Open Terminal in a folder that does not already contain `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.36.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.36.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 Run `~/.local/bin/flow` for the Terminal interface. The menu bar requires macOS 13+ and Apple Command Line Tools. The installer adds a shortcut in `~/Applications` if the name is free. If you switch methods, check which app the old shortcut opens.
@@ -214,7 +214,7 @@ Open **Settings → Updates → Check components**. If **Update components** app
 <details>
 <summary><strong>YouTube requests sign-in or Flow cannot read Safari cookies</strong></summary>
 
-**Signing in is optional.** Even if you select a browser, Flow first requests the video without using your account. If YouTube requires sign-in or verification, Flow retries once using your chosen browser. Public downloads and Chrome sign-in do not require Full Disk Access.
+**Signing in is optional.** Turn on **Use Chrome sign-in first** in **Settings → Diagnostics** to use the dedicated profile straight away for watching and downloading individual YouTube videos over HTTPS. You can quit Chrome after signing in. Full Disk Access is not required. If YouTube expires your session or requests verification, reopen the profile. Existing profiles keep trying signed out first until you enable this option.
 
 1. If YouTube requires sign-in, click the button in the error message or open **Settings → Diagnostics → Sign in to YouTube…**. [Install Chrome](https://www.google.com/chrome/) if needed. Sign in to the YouTube website in the separate window, leave Chrome sync off and close the window. Click **Save** in Flow.
 2. In the same section, click **Check YouTube access**. Flow requests details of a test video. Access to a public video alone does not confirm sign-in.

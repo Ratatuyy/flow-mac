@@ -62,6 +62,7 @@ GROUPS = {
     )),
     "tools": (_t("Диагностика"), _t("Проверка программ, доступ к источникам и служебные действия."), (
         ("youtube_chrome_flow", _t("Отдельный профиль Chrome для Flow")),
+        ("youtube_chrome_first", _t("Сразу использовать вход Chrome")),
         ("youtube_safari", _t("Вход в YouTube через Safari")),
         ("cookie_file", _t("Путь к файлу cookies")),
     )),
@@ -89,6 +90,7 @@ HINTS = {
 }
 SPACE = ("min_free_gib", "temp_limit_gib")
 YOUTUBE_BROWSERS = ("youtube_chrome_flow", "youtube_safari")
+YOUTUBE_OPTIONS = (*YOUTUBE_BROWSERS, "youtube_chrome_first")
 FIELDS = {key: (section, title) for section, (_, _, fields) in GROUPS.items() for key, title in fields}
 
 
@@ -163,7 +165,7 @@ class Preferences(Vertical):
                                 yield Static("", id="peer-port-result")
                             if key == "destination":
                                 yield Button(_t("Выбрать папку…"), id="storage-browse", classes="text-action")
-                            if key == "youtube_chrome_flow":
+                            if key == "youtube_chrome_first":
                                 yield Button(chrome_action(), id="youtube-login", classes="text-action")
                                 yield Button(_t("Сменить аккаунт YouTube…"), id="youtube-account", classes="text-action")
                                 yield Static("", id="youtube-session-note")
@@ -402,6 +404,10 @@ class Preferences(Vertical):
 
     def show_chrome_account(self):
         chosen = self.query_one("#setting-youtube_chrome_flow", Switch).value
+        first = self.query_one("#setting-youtube_chrome_first", Switch)
+        first.parent.display = chosen
+        if not chosen:
+            first.value = False
         self.query_one("#youtube-account").display = chosen and youtube_profile.chrome() is not None
         if not chosen:
             self.query_one("#youtube-session-note", Static).update("")
@@ -422,6 +428,8 @@ class Preferences(Vertical):
         if not message:
             self.reset_youtube_check()
             self.query_one("#setting-youtube_chrome_flow", Switch).value = True
+            if not destination.get("change_account") and not destination.get("video_id"):
+                self.query_one("#setting-youtube_chrome_first", Switch).value = True
             if destination.get("change_account"):
                 message = _t("В открывшемся окне Chrome нажмите на аватар YouTube, выйдите и войдите только в нужный аккаунт. Закройте окно.")
             elif destination.get("video_id"):
@@ -444,7 +452,7 @@ class Preferences(Vertical):
         guide.display = self.query_one("#youtube-safari-note").display = enabled
 
     def youtube_unsaved(self):
-        return any(self.query_one("#setting-" + key).value != self.original[key] for key in YOUTUBE_BROWSERS)
+        return any(self.query_one("#setting-" + key).value != self.original[key] for key in YOUTUBE_OPTIONS)
 
     def reset_youtube_check(self):
         self.youtube_revision += 1
@@ -498,6 +506,7 @@ class Preferences(Vertical):
                 for other in YOUTUBE_BROWSERS:
                     if other != field:
                         self.query_one("#setting-" + other, Switch).value = False
+        if field in YOUTUBE_OPTIONS:
             self.reset_youtube_check()
         if event.control.id == "setting-youtube_safari":
             self.show_safari_access(event.control.value)
@@ -563,7 +572,7 @@ class Preferences(Vertical):
         if "theme" in saved:
             self.preview_theme = saved["theme"]
             self.mark_theme()
-        if any(key in saved for key in YOUTUBE_BROWSERS):
+        if any(key in saved for key in YOUTUBE_OPTIONS):
             self.query_one("#youtube-session-note", Static).update("")
             self.reset_youtube_check()
         self.feedback()

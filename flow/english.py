@@ -1,6 +1,12 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Загрузка прервалась. Повторите попытку.': 'The download was interrupted. Try again.',
+    'Сначала выберите профиль Chrome для Flow.': 'First select the Chrome profile for Flow.',
+    'Сразу использовать вход Chrome': 'Use Chrome sign-in first',
+    'Можно смотреть без входа. Для Chrome полный доступ к диску не нужен. После входа Chrome можно закрыть.': 'You can watch without signing in. Chrome does not need Full Disk Access. You can quit Chrome after signing in.',
+    'Войдите в YouTube в отдельном профиле Flow. Если включить «Сразу использовать вход Chrome», Flow применит cookies этого профиля к каждой ссылке на отдельный ролик. Иначе сначала попробует без входа. YouTube может ограничить аккаунт.': 'Sign in to YouTube in the separate Flow profile. With “Use Chrome sign-in first” enabled, Flow uses this profile’s cookies for each individual video link. Otherwise it tries without signing in first. YouTube may restrict your account.',
+    'Для роликов YouTube можно сразу использовать вход через Chrome. После входа Chrome можно закрыть.': 'Flow can use your Chrome sign-in first for YouTube videos. You can quit Chrome after signing in.',
     'Кэш': 'Cache',
     'Миниатюры': 'Thumbnails',
     'Кадры на шкале загрузятся заново.': 'Timeline previews will load again.',

@@ -5,6 +5,18 @@
 
 ## Unreleased
 
+## 1.36.1 — 2026-12-29
+
+- Для просмотра и загрузки отдельных роликов YouTube можно сразу использовать подключённый профиль Chrome. После входа закройте Chrome. Для уже подключённых профилей включите «Сразу использовать вход Chrome» в «Настройки → Диагностика».
+- Исправлена ложная просьба войти заново при сбое загрузки. При обрыве соединения до начала просмотра Flow может один раз повторить запрос сведений о видео.
+- Новые записи каталога и очереди для отдельных роликов YouTube больше не содержат временные ссылки на потоки.
+
+**English**
+
+- Flow can use the dedicated Chrome profile on the first request for individual YouTube videos. Existing users can enable **Use Chrome sign-in first** in **Settings → Diagnostics**. Chrome can stay closed after sign-in.
+- Fixed misleading sign-in errors during downloads. An interrupted video lookup before playback can retry once.
+- New catalog and queue entries for individual YouTube videos exclude temporary stream links.
+
 ## 1.36.0 — 2026-12-29
 
 - В **Настройках → Кэш** показаны миниатюры, фрагменты браузера, копии Google Диска и защищённые данные. Выберите категории и подтвердите очистку. Для офлайн-копий Flow проверяет доступность и контрольную сумму оригинала.

@@ -158,8 +158,8 @@ class QuickSetup(ModalScreen):
                         yield Button(_t("Открыть Homebrew ↗"), id="setup-brew", variant="primary")
                     yield VideoUpdater("setup-video")
                     with Vertical(id="setup-help"):
-                        yield Static(_t("Сначала Flow пробует скачать видео без входа. Для YouTube рекомендуем "
-                                        "вход через Chrome без полного доступа к диску."), id="setup-youtube-note")
+                        yield Static(_t("Для роликов YouTube можно сразу использовать вход через Chrome. "
+                                        "После входа Chrome можно закрыть."), id="setup-youtube-note")
                         yield Button(chrome_action(), id="setup-youtube-login", classes="text-action")
                         label = (_t("Использовать Chrome вместо Safari") if self.cfg["youtube_safari"]
                                  else _t("Использовать этот профиль Chrome"))
@@ -666,6 +666,7 @@ class QuickSetup(ModalScreen):
         chrome = self.query_one("#setup-youtube-use", Checkbox)
         if chrome.display and chrome.value != self.cfg["youtube_chrome_flow"]:
             values["youtube_chrome_flow"] = chrome.value
+            values["youtube_chrome_first"] = chrome.value
             if chrome.value:
                 values["youtube_safari"] = False
         if getattr(self, "volumes_loaded", False):

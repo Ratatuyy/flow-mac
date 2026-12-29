@@ -22,7 +22,7 @@ from .config import config, tool
 from .i18n import translate as _t
 from .process import PUBLIC_YOUTUBE, run, video_request
 from .safety import FlowError, Interrupted, redacted
-from .source_issues import explain, youtube_video_id
+from .source_issues import explain, temporary_failure, youtube_video_id
 
 
 def canonical(source: str) -> str:
@@ -184,7 +184,18 @@ def resolve(source: str, *, cancel=None) -> Media:
         return run(command, timeout=50, cancel=cancel)
 
     try:
-        raw = video_request(url, config(), fetch)
+        try:
+            raw = video_request(url, config(), fetch)
+        except FlowError as exc:
+            # Match Add's bounded retry for interrupted metadata reads. Never
+            # replay a verification prompt, a rate limit or a cancelled draft.
+            if type(exc) is not FlowError or not temporary_failure(exc):
+                raise
+            for _ in range(10):
+                if cancel and cancel():
+                    raise Interrupted(_t("Подготовка отменена")) from None
+                time.sleep(.1)
+            raw = video_request(url, config(), fetch)
     except Interrupted:
         raise
     except FlowError as exc:

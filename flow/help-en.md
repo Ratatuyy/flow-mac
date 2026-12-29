@@ -1,4 +1,4 @@
-# Flow 1.36.0 · User guide
+# Flow 1.36.1 · User guide
 
 ## Get started
 
@@ -149,7 +149,9 @@ Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Ru
 
 ## If YouTube asks you to sign in
 
-Sign-in is off by default. For HTTPS links to individual YouTube videos, Flow first makes a request without using your account, even if you selected a browser. If YouTube requires sign-in or verification, Flow can retry once using [your chosen browser](https://github.com/yt-dlp/yt-dlp#filesystem-options). Flow keeps the same account once the transfer starts. Background size estimates for queued YouTube videos always run signed out.
+Turn on **Use Chrome sign-in first** in **Settings → Diagnostics** to use the dedicated profile straight away for watching and downloading individual YouTube videos over HTTPS. You can quit Chrome after signing in. Full Disk Access is not required. If YouTube expires your session or requests verification, reopen the profile.
+
+Sign-in is optional. With this option off, Flow tries signed out first and can retry using the chosen browser when YouTube requests sign-in. Background size estimates always run signed out. Flow keeps the same account once the transfer starts.
 
 **Chrome without Full Disk Access**
 

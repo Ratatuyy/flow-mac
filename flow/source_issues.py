@@ -14,12 +14,12 @@ _MEMBERS = ("members-only", "members only", "join this channel", "channel's memb
 _PRIVATE = ("private video", "частное видео", "закрытое видео")
 
 
-def _last_error(text):
+def last_error(text):
     # yt-dlp may prefix a failure with warnings, video names and progress output.
     # An earlier line must never cause a retry with the user's account.
     lines = text.splitlines()
     for line in reversed(lines):
-        if line.lstrip().startswith("error:"):
+        if line.lstrip().lower().startswith("error:"):
             return line
     return lines[-1] if lines else ""
 
@@ -30,7 +30,7 @@ def _challenge(text):
 
 def youtube_auth_required(message):
     """Only a clear access gate on a verified YouTube video warrants a signed-in attempt."""
-    error = _last_error(redacted(str(message)).strip().lower()).strip()
+    error = last_error(redacted(str(message)).strip().lower()).strip()
     if error.startswith(("warning:", "[download]", "download:", "flow:")):
         return False
     if re.search(r"\b(?:403|429)\b", error) or any(p in error for p in (
@@ -87,7 +87,7 @@ def explain(message, source=""):
     video = youtube_video_id(source) if source else ""
     youtube = bool(video) or "youtube" in text
     if youtube:
-        text = _last_error(text)
+        text = last_error(text)
     if "http error 429" in text or "too many requests" in text:
         return info(("Сайт временно ограничил запросы", "Подождите и повторите позже. Частые попытки могут продлить ограничение."),
                     ("The site is limiting requests", "Wait before trying again. Repeated attempts can prolong the limit."))

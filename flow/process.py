@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from .safety import FlowError, Interrupted, redacted
 from .i18n import translate as _t
-from .source_issues import youtube_auth_required, youtube_video_id
+from .source_issues import last_error, youtube_auth_required, youtube_video_id
 
 
 class ToolTimeout(FlowError, TimeoutError):
@@ -41,17 +41,21 @@ def video_session():
         _authenticated.reset(token)
 
 
-def youtube_browser(source):
+def _youtube_access(source):
     from .config import config
 
     if not source.startswith("https://") or not youtube_video_id(source):
-        return None
+        return None, False
     cfg = config()
     if cfg.get("youtube_chrome_flow") is True:
-        return "chrome"
+        return "chrome", cfg.get("youtube_chrome_first") is True
     if cfg.get("youtube_safari") is True:
-        return "safari"
-    return None
+        return "safari", False
+    return None, False
+
+
+def youtube_browser(source):
+    return _youtube_access(source)[0]
 
 
 def video_request(source, options, request, *, public_only=False):
@@ -59,7 +63,7 @@ def video_request(source, options, request, *, public_only=False):
     if public_only:
         return request(list(PUBLIC_YOUTUBE))
 
-    browser = youtube_browser(source)
+    browser, direct = _youtube_access(source)
     if not browser:
         # Preserve explicit file-based authentication. A queued snapshot
         # must never re-enable a browser the user has since deselected.
@@ -68,15 +72,29 @@ def video_request(source, options, request, *, public_only=False):
 
     session = _authenticated.get()
     key = (youtube_video_id(source), browser)
-    if session is None or key not in session:
+    known = session is not None and key in session
+    if not direct and not known:
         try:
             return request(list(PUBLIC_YOUTUBE))
         except FlowError as exc:
             if type(exc) is not FlowError or not youtube_auth_required(exc):
                 raise
     # Re-read consent even when another part of this same video needed sign-in.
-    with cookie_options(source=source, expected=browser) as args:
-        result = request(args)
+    try:
+        with cookie_options(source=source, expected=browser) as args:
+            result = request(args)
+    except BrowserUnavailable as unavailable:
+        # A missing local profile should not block an otherwise public video.
+        # Never switch identities mid-job, on a site restriction, or after
+        # the downloader has consumed any bytes.
+        if not direct or known:
+            raise
+        try:
+            return request(list(PUBLIC_YOUTUBE))
+        except FlowError as exc:
+            if type(exc) is FlowError and youtube_auth_required(exc):
+                raise unavailable from None
+            raise
     if session is not None:
         session.add(key)
     return result
@@ -223,12 +241,25 @@ def cookie_options(path="", *, source="", expected=None):
         raise FlowError(_t("Способ входа в YouTube изменился. Повторите попытку."))
     if browser == "chrome":
         from .youtube_profile import profile
-        user = profile()
+        try:
+            user = profile()
+        except FlowError as exc:
+            raise BrowserUnavailable(str(exc)) from None
         try:
             yield [*PUBLIC_YOUTUBE, "--cookies-from-browser",
                    "chrome:" + str(user), "--no-write-info-json", "--no-embed-info-json"]
         except FlowError as exc:
-            text = str(exc).lower()
+            if type(exc) not in (FlowError, MediaStarted):
+                raise
+            # yt-dlp's normal progress starts with "Extracting cookies" and
+            # "Extracted ... cookies". Those lines are NOT login failures.
+            # Never save them, warning URLs or the local profile in job errors.
+            reason = last_error(redacted(str(exc)).strip())
+            text = reason.lower()
+            if isinstance(exc, MediaStarted):
+                if str(user).lower() in text or "cookie" in text or "keychain" in text:
+                    raise MediaStarted(_t("Загрузка прервалась. Повторите попытку.")) from None
+                raise MediaStarted(reason) from None
             if "cannot use a string pattern on a bytes-like object" in text:
                 if user.name == "Default" and user.parent.name == "youtube-browser":
                     raise BrowserUnavailable(_t("Старый профиль Chrome для Flow несовместим с загрузчиком.")) from None
@@ -237,10 +268,11 @@ def cookie_options(path="", *, source="", expected=None):
                 raise BrowserUnavailable(_t("Профиль Chrome для Flow занят.")) from None
             if "not a bot" in text or "captcha" in text:
                 raise FlowError(_t("YouTube просит подтвердить, что вы не робот в Chrome для Flow.")) from None
-            if any(key in text for key in ("sign in", "login required", "cookie",
-                                           "keychain", "chrome safe storage", str(user).lower())):
+            if any(key in text for key in ("sign in", "login required", "keychain", "chrome safe storage",
+                                           "cookie database", "load cookies", "extract cookies",
+                                           "decrypt cookies", str(user).lower())):
                 raise FlowError(_t("Проверьте вход в YouTube в отдельном окне Chrome для Flow.")) from None
-            raise
+            raise FlowError(reason) from None
         return
     if browser == "safari":
         try:
@@ -248,7 +280,10 @@ def cookie_options(path="", *, source="", expected=None):
             yield [*PUBLIC_YOUTUBE, "--cookies-from-browser", "safari",
                    "--no-write-info-json", "--no-embed-info-json"]
         except FlowError as exc:
-            text = str(exc).lower()
+            if type(exc) is not FlowError:
+                raise
+            reason = last_error(redacted(str(exc)).strip())
+            text = reason.lower()
             store = "cookies.binarycookies" in text or ("safari" in text and "cookie" in text)
             if store and any(key in text for key in ("permission denied", "operation not permitted")):
                 raise BrowserUnavailable(_t("Нет доступа к cookies Safari. Проверьте вход в обычном окне Safari и разрешения macOS.")) from None
@@ -260,7 +295,7 @@ def cookie_options(path="", *, source="", expected=None):
                 raise FlowError(_t("YouTube просит подтвердить, что вы не робот в Safari.")) from None
             if "sign in to confirm" in text or "login required" in text:
                 raise FlowError(_t("YouTube не принял вход из Safari. Проверьте вход в обычном окне Safari и повторите позже.")) from None
-            raise
+            raise FlowError(reason) from None
         return
     if not path:
         yield []

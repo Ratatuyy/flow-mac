@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from .config import tool, config
 from .db import Database
 from .process import json_run, video_request
-from .safety import FlowError, filename, join, url, remote
+from .safety import FlowError, filename, join, redacted, url, remote
 from .source_issues import youtube_video_id
 from .skip import SUFFIXES, mode_for
 from .storage import listing
@@ -184,6 +184,20 @@ def planned_destinations(items, base, options, *, cancel=None):
     return targets
 
 
+def _youtube_record(data, video_id):
+    """Only durable facts used by naming, matching, space checks and Flow Skip."""
+    # The same item goes to the playlist catalog, job metadata and media history.
+    # yt-dlp may add signed URLs and account fields anywhere in its response.
+    record = {"id": video_id, "extractor_key": "Youtube"}
+    for key in ("title", "series", "playlist_title", "playlist_id"):
+        if isinstance(value := data.get(key), str) and value:
+            record[key] = redacted(value)
+    for key in ("duration", "filesize", "filesize_approx", "season_number", "episode_number", "playlist_index"):
+        if type(value := data.get(key)) in (int, float):
+            record[key] = value
+    return record
+
+
 def analyze(source: str, *, cancel=None, preview=None):
     kind = classify(source)
     if kind == "video":
@@ -220,13 +234,18 @@ def analyze(source: str, *, cancel=None, preview=None):
                 timeout=90,
                 cancel=cancel,
             )
-        data = video_request(source, config(), fetch)
+        details = video_request(source, config(), fetch)
+        data = details
         if video_id:
             # Reject an unexpected collection before persisting it, scanning
             # folders, probing sizes or handing any entries to the queue.
             actual = data.get("id") or youtube_video_id(data.get("webpage_url") or "")
             if "entries" in data or actual != video_id:
                 raise FlowError(_t("YouTube вернул другой ролик или подборку. Проверьте ссылку на одно видео."))
+            data = _youtube_record(details, video_id)
+            # Drop sharing parameters, fragments and any extractor-supplied URL.
+            # Do not grant browser access to a previously unauthenticated HTTP link.
+            source = request_url = urlsplit(source).scheme + "://www.youtube.com/watch?v=" + video_id
         entries = data.get("entries") if "entries" in data else [data]
         items = []
         for i, e in enumerate(entries or [], 1):
@@ -257,9 +276,9 @@ def analyze(source: str, *, cancel=None, preview=None):
             "is_playlist": "entries" in data,
         }
         Database().remember_playlist(source, {"title": result["title"], "id": result["id"]}, items)
-        if probe and data.get("formats"):
+        if probe and details.get("formats"):
             # Keep derived facts out of the stored catalog and the job options.
-            result["preview"] = size_from_details(items[0], preview, data)
+            result["preview"] = size_from_details(items[0], preview, details)
         return result
     if kind == "direct":
         name = Path(urlsplit(source).path).name or "download"
@@ -350,8 +369,12 @@ def size_from_details(item, options, data):
     # A final remux/transcode can differ from the source streams' sum.
     chosen = data.get("requested_formats") or data.get("requested_downloads") or [data]
     picture = None if options.get("audio_only") else next(filter(None, map(picture_resolution, chosen)), None)
+    duration = data.get("duration") or item.get("duration")
+    # The preview is later persisted as job metadata too.
+    if youtube_video_id(item.get("webpage_url", "")) and type(duration) not in (int, float):
+        duration = None
     return {**fast, "bytes": size, "approximate": True, "resolution": resolution,
-            "picture": picture, "duration": data.get("duration") or item.get("duration")}
+            "picture": picture, "duration": duration}
 
 
 def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
