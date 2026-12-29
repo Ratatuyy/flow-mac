@@ -1522,9 +1522,17 @@ async def test_watch_sources_cache_search_and_file_actions(app, tmp_path, monkey
 
 
 async def test_watch_play_button_uses_selected_second_without_overwriting_resume(app, monkeypatch):
+    from types import SimpleNamespace
     from urllib.parse import parse_qs, urlsplit
     from flow.watch import watch_positions
     from flow.watch_view import WatchActions
+
+    # The mock reports the same two readings on every poll. Keep its clock
+    # fixed too: a slow runner can otherwise cross the 450 ms sampling interval
+    # and append a third reading before we inspect the first frame. Leave the
+    # event loop, UI timeouts and the real observation code running normally.
+    instant = time.monotonic()
+    monkeypatch.setattr("flow.watch_view.time", SimpleNamespace(monotonic=lambda: instant, sleep=time.sleep))
     root = "test-drive:Films"
     save_config({"watch_root": root})
     watch_positions(root, "Clip.mp4", 20)
