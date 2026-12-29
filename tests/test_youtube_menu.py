@@ -9,6 +9,7 @@ import pytest
 
 from flow import youtube_view
 from flow.config import save_config
+from flow.db import Database
 from flow.menu_ui import Workspace
 from flow.watch_frames import FrameRequests
 from flow.watch_view import Viewing
@@ -55,6 +56,43 @@ async def until(pilot, ready):
     async with asyncio.timeout(5):
         while not ready():
             await pilot.pause(.025)
+
+
+async def test_empty_youtube_form_keeps_choices_through_paste_and_play(app, monkeypatch, tmp_path):
+    db = Database()
+    db.set_setting("youtube_buffer", "long")
+    launches = []
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        monkeypatch.setattr(page, "launch", lambda *args: launches.append(args))
+        await until(pilot, lambda: "yt-intro" in fields(app.view()))
+        items = fields(app.view())
+        assert {"yt-buffer", "yt-skip", "yt-parallel", "yt-download", "yt-account"} <= items.keys()
+        assert items["yt-buffer"]["index"] == 2
+        assert db.setting("youtube_skip") is None  # Displaying a default is not a user choice.
+        for key in ("yt-download", "yt-account", "yt-parallel"):
+            assert app.apply(event(app.view(), key, "check", True))
+        await until(pilot, lambda: not fields(app.view()).get("yt-when", {}).get("disabled", True))
+        items = fields(app.view())
+        assert {"yt-folder", "yt-destination", "yt-file-skip", "yt-help"} <= items.keys()
+        assert {"yt-video", "yt-quality", "yt-audio", "yt-subtitle", "yt-file-quality", "yt-play",
+                "yt-save", "yt-sync", "yt-open-site", "yt-poster", "yt-inspect"}.isdisjoint(items)
+        for key, index in (("yt-buffer", 1), ("yt-skip", 1), ("yt-when", 2), ("yt-file-skip", 1)):
+            assert app.apply(event(app.view(), key, "choose", index))
+        page.activate()  # Delayed tab event before pending choices reach the database.
+        assert page.value("buffer") == "short" and page.value("skip") == "smart"
+        page.change_folder(str(tmp_path))
+        assert app.apply(event(app.view(), "yt-source", "edit", LINK))
+        await until(pilot, lambda: "yt-video" in fields(app.view()))
+        assert "yt-intro" not in fields(app.view())
+        await until(pilot, lambda: db.setting("youtube_buffer") == "short" and db.setting("youtube_skip") == "smart")
+        assert app.apply(event(app.view(), "yt-play"))
+        await until(pilot, lambda: launches)
+        session, at, parallel = launches.pop()
+        assert session.buffer == "short" and session.smart and at == 24 and parallel
+        assert session.download == youtube_view.DownloadPlan(str(tmp_path), (0, "", ""), "original", 120)
+        assert not session.browser
 
 
 async def test_add_jump_selection_stale_video_and_signin(app):
@@ -122,17 +160,20 @@ async def test_poster_while_waiting_and_retry_after_failure(app, monkeypatch):
     async with app.run_test(size=(140, 46)) as pilot:
         assert app.apply(dict(op="tab", value="youtube"))
         page = app.query_one("#youtube-view")
+        assert app.apply(event(app.view(), "yt-parallel", "check", True))
         page.paste(LINK)
         first = page.request
         try:
             await until(pilot, lambda: "yt-poster" in fields(app.view()) and page.cover)
             row = fields(app.view())["yt-poster"]
             assert base64.b64decode(row["facts"]["cover"]) == JPEG
-            assert {"yt-play", "yt-inspect"}.isdisjoint(fields(app.view()))
+            assert {"yt-play", "yt-inspect", "yt-intro"}.isdisjoint(fields(app.view()))
+            assert app.apply(event(app.view(), "yt-buffer", "choose", 3))
         finally:
             release.set()
         await until(pilot, lambda: "yt-inspect" in fields(app.view()))
         assert "yt-poster" not in fields(app.view())
+        assert page.value("parallel") and page.value("buffer") == "large"
         monkeypatch.setattr(youtube_view, "resolve", lambda *_, **kw: sample())
         monkeypatch.setattr(youtube_view.youtube_cover, "fetch", lambda _: None)
         assert app.apply(event(app.view(), "yt-inspect"))
@@ -141,6 +182,10 @@ async def test_poster_while_waiting_and_retry_after_failure(app, monkeypatch):
         page.cover_ready(first, "stale")
         assert not fields(app.view())["yt-video"]["facts"]["cover"]
         assert "yt-inspect" not in fields(app.view())
+        assert page.value("parallel") and page.value("buffer") == "large"
+        page.paste("")
+        assert "yt-intro" in fields(app.view()) and not page.value("parallel")
+        assert {"yt-note", "yt-video", "yt-inspect"}.isdisjoint(fields(app.view()))
 
 
 async def test_delayed_save_keeps_the_original_selection_and_does_not_duplicate(app, monkeypatch, tmp_path):

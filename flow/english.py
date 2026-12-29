@@ -1,6 +1,7 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'После вставки ссылки можно выбрать качество, звук и момент начала.': 'Paste a link to choose quality, audio and a starting point.',
     'Flow перезапускается. Откройте видео после обновления.': 'Flow is restarting. Open the video after the update.',
     'Обновление готово. Flow перезапустится после закрытия видео YouTube в IINA.': 'Update ready. Flow will restart after you close the YouTube video in IINA.',
     ' · авто': ' · auto',

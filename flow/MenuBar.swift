@@ -1208,7 +1208,11 @@ private struct Dashboard: View {
                 SettingsHeader(model: model, hub: hub)
             } else {
                 HStack(spacing: 8) {
-                    FlowBrand(theme: model.panelTheme).fixedSize()
+                    if hub.playing == nil {
+                        FlowBrand(theme: model.panelTheme)
+                    } else {
+                        Mark(theme: model.panelTheme).frame(width: 26, height: 19).accessibilityLabel("Flow")
+                    }
                     YouTubeShortcut(model: model, hub: hub)
                     if hub.playing == nil {
                         Spacer(minLength: 0)

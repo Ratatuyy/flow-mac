@@ -62,6 +62,7 @@ class YouTubeView(VerticalScroll):
         self.request = threading.Event()
         self.draft = ""
         self.folder = ""
+        self._preferences = {}
         self.picked_time = False
         self.warmup = Warmup()
         self.cover = ""
@@ -71,6 +72,8 @@ class YouTubeView(VerticalScroll):
 
     def compose(self):
         yield Input(placeholder=_t("Ссылка на видео YouTube"), id="yt-source", max_length=8192)
+        yield Static(_t("После вставки ссылки можно выбрать качество, звук и момент начала."),
+                     classes="muted", id="yt-intro")
         yield Static(_t("Получаем качество, звук и субтитры…"), id="yt-poster")
         yield Static("", id="yt-note", markup=False)
         yield Button(_t("Повторить"), id="yt-inspect")
@@ -97,7 +100,7 @@ class YouTubeView(VerticalScroll):
                                                  *[(label, mode) for mode, label in skip.MODES.items()]]),
             ):
                 if not getattr(self.app, "companion", False):
-                    yield Static(label, classes="muted")
+                    yield Static(label, classes="muted", id="yt-label-" + key)
                 yield Select(pairs, value=pairs[0][1], allow_blank=False, id="yt-" + key)
             yield Static("", classes="muted", id="yt-file-note")
         with Collapsible(title=_t("Аккаунт и прогресс"), id="yt-account"):
@@ -111,12 +114,33 @@ class YouTubeView(VerticalScroll):
 
     def on_mount(self):
         self.set_note()
-        self.refresh_controls()
+        self.activate()
         self.set_interval(1, self.sample_viewing)
 
     def activate(self):
-        self.show_progress = config()["watch_show_progress"]
+        cfg = config()
+        self.show_progress = cfg["watch_show_progress"]
+        db = Database()
+        mode = db.setting("youtube_buffer", "auto")
+        smart = db.setting("youtube_skip", cfg.get("skip_mode")) == "smart"
+        saved = {
+            "yt-buffer": mode if isinstance(mode, str) and mode in BUFFERS else "auto",
+            "yt-skip": "smart" if smart else "original",
+        }
+        for key, value in saved.items():
+            field = self.query_one("#" + key, Select)
+            # A late tab activation can run before the Select.Changed event.
+            # Never overwrite an edit that is still waiting to be persisted.
+            if key not in self._preferences or field.value == self._preferences[key]:
+                self._preferences[key] = value
+                field.value = value
+        self.show_destination(self.folder or cfg["destination"])
         self.refresh_controls()
+        self.download_hint()
+
+    def show_destination(self, path):
+        from .ui import destination_label
+        self.query_one("#yt-destination", Static).update(Text(destination_label(path)))
 
     def set_note(self, message="", problem=None):
         self.problem = problem
@@ -137,23 +161,22 @@ class YouTubeView(VerticalScroll):
             key = widget.id.removeprefix("yt-").removeprefix("label-") if widget.id else ""
             if key == "note":
                 continue
-            if key == "poster":
+            if key == "intro":
+                widget.display = not self.draft
+            elif key == "poster":
                 widget.display = self.resolving
             elif key == "inspect":
                 widget.display = self.retry
-            elif key == "source":
+            elif key in ("source", "skip", "buffer", "parallel", "download", "account"):
                 widget.disabled = self.opening
             else:
                 widget.display = ready and not (
                     (key == "audio" and not self.media.audio)
                     or (key == "subtitle" and not self.media.subtitles))
                 widget.disabled = self.opening or (key == "save" and self.saving)
-        if not ready:
-            return
-        self.query_one("#yt-sync").display = bool(youtube_browser(history.link(self.media.video_id)))
-        from .ui import destination_label
-        self.query_one("#yt-destination", Static).update(Text(destination_label(self.folder or config()["destination"])))
-        self.download_hint()
+        for widget in self.query("#yt-file-quality, #yt-label-file-quality, #yt-open-site"):
+            widget.display = ready
+        self.query_one("#yt-sync").display = ready and bool(youtube_browser(history.link(self.media.video_id)))
 
     @on(Checkbox.Changed, "#yt-parallel")
     def download_hint(self):
@@ -189,10 +212,13 @@ class YouTubeView(VerticalScroll):
         self.cover = ""
         self.retry = False
         self.request = threading.Event()
+        # An explicit choice on the empty form belongs to the next video.
+        # A previous video's automatic download must not carry over to another.
+        if self.media and single(draft) != history.link(self.media.video_id):
+            self.query_one("#yt-parallel", Checkbox).value = False
         self.draft, self.media, self.entry = draft, None, None
         self.resolving = self.picked_time = False
         self.query_one("#yt-sync", Checkbox).value = False
-        self.query_one("#yt-parallel", Checkbox).value = False
         self.set_note()
         self.refresh_controls()
 
@@ -206,6 +232,8 @@ class YouTubeView(VerticalScroll):
         if self.opening or (source == self.draft and (self.resolving or self.media and not force)):
             return
         self.reset(source)
+        if not source:
+            return
         url = single(source)
         if not url:
             self.set_note(_t("Вставьте HTTPS-ссылку на один ролик YouTube."))
@@ -259,10 +287,6 @@ class YouTubeView(VerticalScroll):
                 field = self.query_one("#yt-" + key, Select)
                 field.set_options(options)
                 field.value = options[0][1]
-            mode = Database().setting("youtube_buffer", "auto")
-            self.query_one("#yt-buffer", Select).value = mode if isinstance(mode, str) and mode in BUFFERS else "auto"
-            smart = Database().setting("youtube_skip", config().get("skip_mode")) == "smart"
-            self.query_one("#yt-skip", Select).value = "smart" if smart else "original"
             self.warmup.prepare(media.select(*self.choice))
             self.update_title()
         self.refresh_controls()
@@ -284,8 +308,10 @@ class YouTubeView(VerticalScroll):
         event.stop()
         if event.value == Select.BLANK or event.value != event.select.value:
             return
-        if self.media and event.select.id in ("yt-skip", "yt-buffer"):
-            Database().set_setting("youtube_" + event.select.id[3:], event.value)
+        key = event.select.id
+        if key in self._preferences and event.value != self._preferences[key]:
+            Database().set_setting("youtube_" + key[3:], event.value)
+            self._preferences[key] = event.value
         elif self.media and event.select.id in ("yt-quality", "yt-audio", "yt-subtitle"):
             try:
                 tracks = self.media.select(*self.choice)
@@ -328,7 +354,7 @@ class YouTubeView(VerticalScroll):
     def change_folder(self, path):
         if path:
             self.folder = str(path)
-            self.refresh_controls()
+            self.show_destination(self.folder)
 
     @work(thread=True)
     def open_site(self, video, at):

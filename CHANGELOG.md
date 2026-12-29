@@ -5,6 +5,12 @@
 
 ## Unreleased
 
+- В шапке Flow появилась текстовая кнопка **YouTube**. Ещё до вставки ссылки можно выбрать буфер, пропуск интеграций и условия скачивания. При повторной попытке выбор сохраняется.
+
+**English**
+
+- The **YouTube** button in the header now uses a text label. Choose buffering, sponsor handling and download options before pasting a link. Retrying keeps your choices.
+
 ## 1.35.0 — 2026-12-29
 
 - Если IINA уже открылась с пустым списком, Flow раньше передаёт ей ролик YouTube. Если плеер уже принял ссылку, Flow дожидается запуска без повторного открытия.

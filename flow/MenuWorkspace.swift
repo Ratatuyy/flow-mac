@@ -1308,10 +1308,10 @@ struct WorkspaceView: View {
                     }.buttonStyle(Press()).glass()
                         .help(modal || hub.hasParent ? tr("Назад", "Back") : tr("К сводке", "Back to summary"))
                     let main = !modal && selected != nil
-                    if main { YouTubeShortcut(model: model, hub: hub) }
                     if !main || hub.playing == nil {
                         Text(title).font(.system(size: 15, weight: .medium)).lineLimit(1).layoutPriority(1)
                     }
+                    if main { YouTubeShortcut(model: model, hub: hub) }
                     if modal || hub.playing == nil { Spacer(minLength: 0) }
                     if !modal {
                         HeaderActions(model: model, hub: hub, tint: tint)
@@ -2337,7 +2337,7 @@ private struct FormBody: View {
                 Text(verbatim: field.label).font(.system(size: 12)).foregroundStyle(secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        } else if ["yt-note", "yt-help", "yt-file-note"].contains(field.key) {
+        } else if ["yt-intro", "yt-note", "yt-help", "yt-file-note"].contains(field.key) {
             Text(verbatim: field.label).font(.system(size: 12))
                 .foregroundStyle(field.key == "yt-note" ? tint : secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
@@ -4179,7 +4179,11 @@ private struct ViewingPill: View {
         let w = ceil((movie.title as NSString).size(withAttributes:
             [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width)
         return GeometryReader { area in
-            if reduced || w <= area.size.width {
+            // At long play times with an update pending only the icon and time
+            // fit. Avoid drawing a sliver of a title or running a hidden ticker.
+            if area.size.width < 26 {
+                Color.clear
+            } else if reduced || w <= area.size.width {
                 title.frame(width: area.size.width, alignment: .leading)
             } else {
                 TimelineView(.animation(minimumInterval: 1/60)) { clock in
@@ -4203,12 +4207,15 @@ struct YouTubeShortcut: View {
 
     var body: some View {
         Button { hub.show("youtube") } label: {
-            Image(systemName: "play.rectangle.fill").font(.system(size: 16))
-                .foregroundStyle(Color(nsColor: .labelColor))
-                .frame(width: 25, height: 26).contentShape(Rectangle())
+            Text(verbatim: "YouTube")
+                .font(.system(size: 12))
+                .foregroundStyle(.primary.opacity(0.8))
+                .padding(.horizontal, 12)
+                .frame(height: WorkspaceControls.height - 6)
+                .background(WorkspaceControls.fill, in: Capsule())
+                .contentShape(Capsule()).fixedSize()
         }.buttonStyle(Press())
             .help(model.tr("Смотреть YouTube в IINA", "Watch YouTube in IINA"))
-            .accessibilityLabel("YouTube")
     }
 }
 
