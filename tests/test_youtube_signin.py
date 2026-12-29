@@ -143,28 +143,89 @@ def test_profile_launcher_never_opens_personal_chrome_for_login(tmp_path, monkey
     from flow import youtube_profile as yp
     calls = []
     monkeypatch.setattr(yp, "HOME", tmp_path)
+    root = tmp_path.resolve() / "Chrome"
+    monkeypatch.setattr(yp, "_chrome_root", lambda: root)
     monkeypatch.setattr(yp.subprocess, "run", lambda args, **kw: calls.append(args))
     monkeypatch.setattr(yp, "chrome", lambda: None)
     yp.open_signin()
     assert calls == [["/usr/bin/open", yp.INSTALL_URL]]
+    assert not (tmp_path / "youtube-chrome-profile").exists()
     monkeypatch.setattr(yp, "chrome", lambda: "Chrome.app")
     yp.open_signin()
-    assert f"--user-data-dir={tmp_path.resolve() / 'youtube-browser'}" in calls[-1]
-    assert "--disable-sync" in calls[-1]
+    bound = yp.profile(create=True)
+    assert bound.parent == root and bound.name.startswith("Flow YouTube-")
+    assert f"--profile-directory={bound.name}" in calls[-1]
+    assert not any(arg.startswith("--user-data-dir") for arg in calls[-1])
+    assert calls[-1][-1] == "https://www.youtube.com/"
+    assert (tmp_path / "youtube-chrome-profile").stat().st_mode & 0o077 == 0
+    personal = root / "Default"
+    personal.mkdir(parents=True)
+    (personal / "Cookies").touch()
     with pytest.raises(FlowError):
         yp.profile()
+    (bound / "Network").mkdir(parents=True)
+    (bound / "Network/Cookies").touch()
+    yp.open_signin()
+    assert calls[-1] == calls[-2]
+    assert yp.profile() == bound
+    save_config({"youtube_chrome_flow": True})
+    with process.cookie_options(source=VIDEO) as args:
+        assert args[args.index("--cookies-from-browser") + 1] == "chrome:" + str(bound)
+    (bound / "Network/Cookies").unlink()
+    with pytest.raises(FlowError):
+        yp.profile()
+
+
+def test_missing_binding_cannot_open_default_chrome(monkeypatch):
+    from flow import youtube_profile as yp
+    monkeypatch.setattr(yp, "_binding", lambda create: None)
+    monkeypatch.setattr(yp, "chrome", lambda: "Chrome.app")
+    monkeypatch.setattr(yp.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected Chrome launch"))
+    with pytest.raises(FlowError, match="Chrome"):
+        yp.open_signin()
 
 
 @pytest.mark.parametrize("entry", ["Network", "Cookies", "Network/Cookies"])
 def test_chrome_rejects_redirected_stores_on_open_and_on_use(monkeypatch, tmp_path, entry):
     from flow import youtube_profile as yp
     monkeypatch.setattr(yp, "HOME", tmp_path)
-    target = tmp_path / "youtube-browser" / "Default" / entry
+    monkeypatch.setattr(yp, "_chrome_root", lambda: tmp_path.resolve() / "Chrome")
+    target = yp.profile(create=True) / entry
     target.parent.mkdir(parents=True)
     target.symlink_to(tmp_path / "outside")
     for create in (False, True):
         with pytest.raises(FlowError, match="Chrome"):
             yp.profile(create=create)
+
+
+@pytest.mark.parametrize("bad", ["Default", "Profile 1", "../Default", "Flow YouTube-" + "a"*31 + "/x", ""])
+def test_never_accept_personal_profile_or_arbitrary_path(tmp_path, monkeypatch, bad):
+    from flow import youtube_profile as yp
+    monkeypatch.setattr(yp, "HOME", tmp_path)
+    monkeypatch.setattr(yp, "_chrome_root", lambda: tmp_path.resolve() / "Chrome")
+    (tmp_path / "youtube-chrome-profile").write_text(bad)
+    for create in (False, True):
+        with pytest.raises(FlowError, match="Chrome"):
+            yp.profile(create=create)
+
+
+def test_old_incompatible_profile_points_to_signin_and_stays_untouched(tmp_path, monkeypatch):
+    from flow import youtube_profile as yp
+    monkeypatch.setattr(yp, "HOME", tmp_path)
+    monkeypatch.setattr(yp, "_chrome_root", lambda: tmp_path.resolve() / "Chrome")
+    old = tmp_path / "youtube-browser/Default"
+    old.mkdir(parents=True)
+    (old / "Cookies").write_bytes(b"test")
+    save_config({"youtube_chrome_flow": True})
+    with pytest.raises(FlowError) as exc:
+        with process.cookie_options(source=VIDEO):
+            raise FlowError("cannot use a string pattern on a bytes-like object")
+    info = explain(exc.value, VIDEO)
+    assert info["browser"] == "Chrome" and "Войти в YouTube" in info["steps"]
+    new = yp.profile(create=True)
+    assert new != old and (old / "Cookies").read_bytes() == b"test"
+    with pytest.raises(FlowError):
+        yp.profile()
 
 
 def test_unsupported_chrome_data_after_guest_request_explains(monkeypatch, tmp_path):

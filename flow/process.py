@@ -5,6 +5,7 @@ import os
 import queue
 import signal
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -81,15 +82,28 @@ def video_request(source, options, request, *, public_only=False):
     return result
 
 
+def yt_dlp_env(args):
+    """Let yt-dlp launched from Finder or launchd find Homebrew's Deno and FFmpeg."""
+    if sys.platform != "darwin" or os.path.basename(args[0]) != "yt-dlp":
+        return None
+    env = os.environ.copy()
+    paths = (env.get("PATH") or os.defpath).split(os.pathsep)
+    paths.extend(path for path in ("/opt/homebrew/bin", "/usr/local/bin") if path not in paths)
+    env["PATH"] = os.pathsep.join(paths)
+    return env
+
+
 def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
+    env = yt_dlp_env(args)
     if cancel is None:
         try:
-            p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+            p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             raise ToolTimeout(_t('Источник или хранилище не ответили за {} с. Попробуйте ещё раз.').format(timeout)) from None
         output, error, code = p.stdout, p.stderr, p.returncode
     else:
-        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                             env=env)
         started = time.monotonic()
         try:
             while True:
@@ -161,7 +175,8 @@ def terminate(p):
 
 def monitored(args, guard, progress=None, timeout=86400):
     p = subprocess.Popen(
-        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True
+        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True,
+        env=yt_dlp_env(args),
     )
     lines = queue.Queue()
 
@@ -215,6 +230,8 @@ def cookie_options(path="", *, source="", expected=None):
         except FlowError as exc:
             text = str(exc).lower()
             if "cannot use a string pattern on a bytes-like object" in text:
+                if user.name == "Default" and user.parent.name == "youtube-browser":
+                    raise BrowserUnavailable(_t("Старый профиль Chrome для Flow несовместим с загрузчиком.")) from None
                 raise BrowserUnavailable(_t("Загрузчик не поддерживает данные входа этого Chrome.")) from None
             if any(p in text for p in ("database is locked", "profile is locked", "database is busy")):
                 raise BrowserUnavailable(_t("Профиль Chrome для Flow занят.")) from None

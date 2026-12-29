@@ -1,5 +1,8 @@
 """A separate, user-controlled Chrome profile. Never discover personal profiles."""
+import os
 from pathlib import Path
+import re
+import secrets
 import subprocess
 
 from .config import HOME, tool
@@ -18,15 +21,60 @@ def chrome():
     return None
 
 
+def _chrome_root():
+    return Path.home() / "Library/Application Support/Google/Chrome"
+
+
+def _unavailable():
+    return FlowError(_t("Не удалось открыть отдельный профиль Chrome для Flow."))
+
+
+def _binding(create):
+    """Only use a fresh Flow-specific directory name, never a personal Chrome profile."""
+    marker = HOME.resolve() / "youtube-chrome-profile"
+    root = _chrome_root()
+    try:
+        if create and not os.path.lexists(marker):
+            marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            name = "Flow YouTube-" + secrets.token_hex(16)
+            if os.path.lexists(root / name):
+                raise _unavailable()
+            try:
+                fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(fd, "w", encoding="ascii") as f:
+                    f.write(name)
+        if not os.path.lexists(marker):
+            return None
+        if (marker.is_symlink() or not marker.is_file() or marker.stat().st_uid != os.getuid()
+                or marker.stat().st_size > 64 or root.resolve() != root):
+            raise _unavailable()
+        name = marker.read_text(encoding="ascii")
+        if not re.fullmatch(r"Flow YouTube-[0-9a-f]{32}", name):
+            raise _unavailable()
+        return root / name
+    except (OSError, RuntimeError, UnicodeError):
+        raise _unavailable() from None
+
+
 def profile(*, create=False):
+    # macOS Chrome uses a different storage format for a custom --user-data-dir.
+    # Let Chrome manage an isolated profile under its standard root instead.
+    # Previously enrolled users keep their old profile until they open sign-in.
     directory = HOME.resolve() / "youtube-browser"
-    user = directory / "Default"
+    user = _binding(create)
+    if user is None:
+        if create:
+            # A missing or concurrently removed binding must never result in
+            # launching Chrome with --profile-directory=Default.
+            raise _unavailable()
+        user = directory / "Default"
     stores = (user / "Cookies", user / "Network/Cookies")
-    if "::" in str(user) or any(p.is_symlink() for p in (directory, user, user / "Network", *stores)):
-        raise FlowError(_t("Не удалось открыть отдельный профиль Chrome для Flow."))
-    if create:
-        directory.mkdir(mode=0o700, exist_ok=True)
-    elif not user.is_dir() or not any(p.is_file() for p in stores):
+    if "::" in str(user) or any(p.is_symlink() for p in (user.parent, user, user / "Network", *stores)):
+        raise _unavailable()
+    if not create and (not user.is_dir() or not any(p.is_file() for p in stores)):
         raise FlowError(_t("Сначала войдите в YouTube в отдельном окне Chrome для Flow."))
     return user
 
@@ -36,9 +84,8 @@ def open_signin():
     if app is None:
         args = [INSTALL_URL]
     else:
-        args = ["-n", "-a", str(app), "--args", f"--user-data-dir={profile(create=True).parent}",
-                "--profile-directory=Default", "--no-first-run", "--no-default-browser-check",
-                "--disable-sync", "https://www.youtube.com/"]
+        args = ["-n", "-a", str(app), "--args", f"--profile-directory={profile(create=True).name}",
+                "--new-window", "--no-default-browser-check", "https://www.youtube.com/"]
     try:
         subprocess.run(["/usr/bin/open", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True, timeout=10)
@@ -48,7 +95,7 @@ def open_signin():
 
 def check_access():
     """Explicit diagnostic only. A successful public lookup does not prove a login."""
-    from .process import PUBLIC_YOUTUBE, cookie_options
+    from .process import PUBLIC_YOUTUBE, cookie_options, yt_dlp_env
     from .source_issues import explain
 
     source = "https://www.youtube.com/watch?v=" + CHECK_ID
@@ -65,7 +112,8 @@ def check_access():
                        "--simulate", "--skip-download", "--no-colors", "--verbose",
                        "--socket-timeout", "10", "--retries", "0", "--extractor-retries", "0",
                        "--print", "%(id)s", *(args or PUBLIC_YOUTUBE), "--", source]
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=40)
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=40,
+                                    env=yt_dlp_env(command))
             # Verbose output is private. Neither persist nor display it.
             if result.returncode:
                 errors = [s for s in result.stderr.splitlines() if s.startswith(b"ERROR:")]

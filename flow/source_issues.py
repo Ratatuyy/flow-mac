@@ -91,6 +91,11 @@ def explain(message, source=""):
     if youtube and "http error 403" in text:
         return info(("YouTube отклонил запрос", "Проверьте, открывается ли ролик в браузере. Если да, проверьте обновления yt-dlp и Deno, затем повторите попытку."),
                     ("YouTube declined the request", "Check that the video plays in your browser. If it does, check for yt-dlp and Deno updates and try again."), "updates")
+    if "старый профиль chrome для flow" in text or "previous chrome profile for flow" in text:
+        return info(("Нужен новый профиль Chrome для Flow",
+                     "В «Настройки → Диагностика» нажмите «Войти в YouTube…». Войдите в новом окне, закройте его и нажмите «Сохранить». Старый профиль останется на Mac."),
+                    ("Flow needs a new Chrome profile",
+                     "In Settings → Diagnostics click “Sign in to YouTube…”. Sign in in the new window, close it and click Save. Your old profile stays on this Mac."), "tools") | {"browser": "Chrome"}
     if ("загрузчик не поддерживает данные входа" in text or "downloader cannot use sign-in data" in text
             or "cannot use a string pattern on a bytes-like object" in text):
         return info(("Загрузчик не смог использовать вход из Chrome",
