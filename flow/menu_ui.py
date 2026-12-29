@@ -555,7 +555,7 @@ class Workspace(FlowApp):
 
     def controls(self, widget, depth=0):
         name = widget.id or ""
-        if (name in SKIP or (not widget.display and name != "prefs-picker")
+        if (name in SKIP or "cache-hint" in widget.classes or (not widget.display and name != "prefs-picker")
                 or type(widget).__name__ == "CollapsibleTitle"):
             return
         uid = self.handle(widget)
@@ -742,6 +742,9 @@ class Workspace(FlowApp):
         if name.startswith("palette-") and name[8:] in PALETTES:
             palette = PALETTES[name[8:]]
             data.update(text=palette.label, on="chosen" in widget.classes, palette=menu_theme(name[8:]))
+        if name.startswith("cache-") and widget.parent.id == "cache-panel":
+            if facts := widget.parent.menu_info.get(name):
+                data["facts"] = facts
         if name == "preview-info":
             data["rows"] = [re.split(r"  +", line, maxsplit=1) for line in data["text"].splitlines()]
         if name == "watch-refresh":
@@ -903,6 +906,8 @@ class Workspace(FlowApp):
             choices.append(("youtube", video))
             target.append(("youtube", video))
         for uid, (widget, keys) in self.actions.items():
+            if widget.id == "cache-chart":
+                choices.append((uid, widget.parent.generation))
             if widget.id == "strip-folder-list":
                 choices.append((uid, widget.value))
             if keys is not None:
@@ -1064,6 +1069,8 @@ class Workspace(FlowApp):
             return False
         value = request.get("value")
         if widget.id in {"watch-strip", "strip-stop"} and request.get("choices") != current["choices"]:
+            return False
+        if (widget.id or "").startswith("cache-") and request.get("choices") != current["choices"]:
             return False
         if widget.id in {"yt-parallel", "yt-sync"} and request.get("revision") != current["revision"]:
             return False

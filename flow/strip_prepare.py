@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, nullcontext
 import os
 from pathlib import Path
 import stat
@@ -70,10 +70,14 @@ def _source(path, entry, origin):
 
 def _samples(file, path, entry, start, stop):
     if file is not None:
-        seconds = strip_decode.duration(file, stop)
-        with closing(strip_decode.iter_frames(file, seconds, stop, start)) as frames:
-            for at, jpeg in frames:
-                yield seconds, at, jpeg
+        from .watch_cache import using_prepared
+        with using_prepared() if file.is_relative_to(HOME / "watch-cache") else nullcontext(True) as available:
+            if not available:
+                raise BlockingIOError("Playback cache busy")
+            seconds = strip_decode.duration(file, stop)
+            with closing(strip_decode.iter_frames(file, seconds, stop, start)) as frames:
+                for at, jpeg in frames:
+                    yield seconds, at, jpeg
     else:
         from .strip_cloud import iter_frames
         from .watch_catalog import cached

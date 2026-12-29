@@ -8,6 +8,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Input, Select, Static, Switch
 
 from .appearance import LAYOUTS, PALETTES
+from .cache_view import CachePanel
 from .config import GIB, STRIP_LIMITS, config, set_strip_folder
 from . import skip, torrent_preferences, youtube_profile
 from .permission_view import CHROME_HINT, YOUTUBE_HINT, SafariAccess, chrome_action, launch_chrome
@@ -71,6 +72,7 @@ GROUPS = {
         ("strip_auto", _t("Готовить кадры после загрузки видео")),
         ("strip_limit_mb", _t("Место для миниатюр")),
     )),
+    "cache": (_t("Кэш"), _t("Локальные данные просмотра. Скачанные файлы хранятся отдельно."), ()),
 }
 CHOICES = {
     "strip_limit_mb": [(f"{n} " + _t("МБ") if n < 1024 else f"{n // 1024} " + _t("ГБ"), str(n)) for n in STRIP_LIMITS],
@@ -181,6 +183,8 @@ class Preferences(Vertical):
                             yield Static(_t("Во вкладке «Смотреть» откройте папку и выберите «Готовить кадры». Вложенные папки добавляются отдельно."), classes="muted", id="strip-folders-hint")
                             yield Select([("", "")], allow_blank=False, id="strip-folder-list")
                             yield Button(_t("Остановить подготовку в папке"), id="strip-stop", classes="text-action")
+                        if section == "cache":
+                            yield CachePanel()
                         if section == "space":
                             yield Button(_t("Обновить список дисков"), id="storage-refresh", classes="text-action")
                             yield Static("", id="storage-list")
@@ -216,6 +220,8 @@ class Preferences(Vertical):
         self.query_one("#prefs-content").scroll_home(animate=False)
         if section == "strips":
             self.strip_action()
+        if section == "cache":
+            self.query_one(CachePanel).scan()
         if section == "tools":
             self.query_one("#youtube-login", Button).label = chrome_action()
             self.show_chrome_account()

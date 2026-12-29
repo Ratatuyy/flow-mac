@@ -14,7 +14,7 @@ from .config import GIB, HOME
 from .safety import FlowError, Lock, WaitDisk, WaitSpace, filename, hashes, join, remote, require_volume, safe_relative, volume_identity
 from .storage import listing, publish_local, stat_file, transfer
 from .variants import VIDEO_SUFFIXES, selection
-from .watch_cache import WatchCache, identity
+from .watch_cache import WatchCache, identity, using_prepared
 from .i18n import translate as _t
 
 
@@ -270,6 +270,7 @@ def phase_progress(ex, phase, size, offset, total, initial=0):
     return report
 
 
+@using_prepared()
 def download_file(ex, source, info, target, offset, total):
     size = info['Size']
     expected = {k.lower(): v for k, v in (info.get('Hashes') or {}).items()}.get('md5')

@@ -1582,7 +1582,11 @@ private struct FormBody: View {
         page.modal == "WatchActions" && page.field("watch-restriction") == nil &&
             page.field("watch-item")?.media?.first?.kind != "file"
     }
+    private var standaloneCache: Bool {
+        page.field("cache-chart") != nil && page.field("prefs-undo")?.disabled == true
+    }
     var footer: [Field] {
+        if standaloneCache { return [] }
         if let table = page.field("history-table") ?? page.field("jobs"), table.rows?.isEmpty == true { return [] }
         return footerKeys.compactMap { page.field($0) }.filter {
             !$0.disabled || !["pause", "resume", "queue-later", "remove", "stop-analysis"].contains($0.key)
@@ -1593,6 +1597,7 @@ private struct FormBody: View {
         let pairedKeys = self.pairedKeys
         var result = page.fields.filter { field in
             if footerKeys.contains(field.key) { return false }
+            if field.key.hasPrefix("cache-") { return field.key == "cache-chart" }
             if page.modal == "WatchActions" { return ["watch-item", "playback-status"].contains(field.key) }
             if page.modal == "WatchLink" { return ["watch-link", "watch-link-tip", "watch-link-error"].contains(field.key) }
             if page.modal == "WatchDownload" { return field.key == "watch-download-path" }
@@ -1869,7 +1874,7 @@ private struct FormBody: View {
                 Divider().padding(.top, 5)
                 summary(totals).padding(.top, 5).padding(.bottom, 7)
             }
-            if page.page == "settings", page.modal.isEmpty,
+            if page.page == "settings", page.modal.isEmpty, !standaloneCache,
                let undo = page.field("prefs-undo"), let save = page.field("save-settings") {
                 Divider().padding(.top, 3).padding(.bottom, 10)
                 HStack {
@@ -2111,6 +2116,8 @@ private struct FormBody: View {
     @ViewBuilder func line(_ f: Field) -> some View {
         if f.key == "sources" {
             AnyView(sourceInput(f)).disabled(f.disabled)
+        } else if f.key == "cache-chart" {
+            CacheSummary(hub: hub, page: page, info: f.facts ?? [:], tint: tint, en: model.data.en)
         } else if f.key == "youtube-open" {
             Button { hub.send("press", id: f.id, from: page) } label: {
                 Label(f.label, systemImage: "play.rectangle")
@@ -2321,7 +2328,7 @@ private struct FormBody: View {
         let choices = ["yt-quality": (tr("Качество", "Quality"), "film"),
                        "yt-audio": (tr("Звук", "Audio"), "waveform"),
                        "yt-subtitle": (tr("Субтитры", "Subtitles"), "captions.bubble"),
-                       "yt-skip": (tr("Интеграции", "Integrations"), "forward.end"),
+                       "yt-skip": (tr("Интеграции", "Sponsor segments"), "forward.end"),
                        "yt-buffer": (tr("Буфер", "Buffer"), "memorychip"),
                        "yt-when": (tr("Автостарт", "Auto-start"), "timer"),
                        "yt-file-quality": (tr("Качество файла", "File quality"), "film"),
@@ -2530,7 +2537,7 @@ private struct FormBody: View {
                     Text(label).font(.system(size: compact ? 12 : 13, weight: main ? .medium : .regular))
                         .lineLimit(field.key == "enqueue" ? 1 : 2).minimumScaleFactor(0.84)
                 }
-            }.foregroundStyle(destructive ? Color.red : main ? ink : tint)
+            }.foregroundStyle(destructive ? MenuTheme.swatch(scheme == .dark ? "#FF8F87" : "#AD251E") : main ? ink : tint)
                 .padding(.horizontal, symbolOnly ? 0 : playback ? 15 : main ? 11 : 0).frame(minHeight: playback ? controlHeight : main ? 30 : 23).contentShape(Rectangle())
                 .background { if main { Color.clear.glass() } }
         }.buttonStyle(Press()).help(label).accessibilityLabel(label)
@@ -4198,6 +4205,131 @@ private struct ViewingPill: View {
                                                 .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
             }
         }.frame(height: 16)
+    }
+}
+
+private struct CacheSummary: View {
+    @ObservedObject var hub: Workspace
+    let page: WorkspacePage
+    let info: [String: String]
+    let tint: Color
+    let en: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var scheme
+
+    private let keys = ["strips", "browser", "offline", "protected"]
+    private var motion: Animation? { reduced ? nil : .easeInOut(duration: 0.23) }
+    private var busy: Bool { !(info["phase"] ?? "").isEmpty }
+    private func color(_ key: String) -> Color {
+        switch key {
+        case "strips": return tint
+        case "browser": return MenuTheme.swatch(scheme == .dark ? "#E9AE79" : "#AF5D21")
+        case "offline": return MenuTheme.swatch(scheme == .dark ? "#86B9EB" : "#2765A5")
+        default: return MenuTheme.swatch(scheme == .dark ? "#94969F" : "#777A84")
+        }
+    }
+
+    private var chart: some View {
+        let values = keys.map { max(0, Double(info[$0] ?? "") ?? 0) }
+        let total = max(1, values.reduce(0, +))
+        return ZStack {
+            Circle().stroke(.primary.opacity(0.08), lineWidth: 10)
+            ForEach(keys.indices, id: \.self) { i in
+                let start = values.prefix(i).reduce(0, +) / total
+                let fraction = values[i] / total
+                let gap = min(fraction * 0.10, 0.003)
+                Circle().trim(from: start + gap, to: start + fraction - gap)
+                    .stroke(color(keys[i]), lineWidth: 10)
+                    .rotationEffect(.degrees(-90))
+            }
+            VStack(spacing: 2) {
+                Text(en ? "Total" : "Всего").font(.system(size: 11)).foregroundStyle(.secondary)
+                RollingRate(value: info["total"] ?? "—").font(.system(size: 14, weight: .medium))
+                    .minimumScaleFactor(0.75).frame(width: 76)
+            }
+        }.frame(width: 94, height: 94).padding(6)
+            .animation(motion, value: values)
+            .accessibilityElement(children: .combine)
+    }
+
+    private var overview: some View {
+        HStack(spacing: 18) {
+            chart
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(en ? "Available to clear" : "Можно очистить").font(.system(size: 12))
+                    Spacer(minLength: 4)
+                    if let refresh = page.field("cache-refresh") {
+                        Button { hub.send("press", id: refresh.id, from: page) } label: {
+                            if busy { ProgressView().controlSize(.small).frame(width: 26, height: 26) }
+                            else { Image(systemName: "arrow.clockwise").frame(width: 26, height: 26) }
+                        }.buttonStyle(Press()).glass().disabled(refresh.disabled)
+                            .help(refresh.label).accessibilityLabel(refresh.label)
+                    }
+                }
+                RollingRate(value: info["available"] ?? "—").font(.system(size: 21, weight: .medium))
+                    .minimumScaleFactor(0.8)
+                if let all = page.field("cache-all") {
+                    Button { hub.send("press", id: all.id, from: page) } label: {
+                        Text(all.label).font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(tint).frame(minHeight: 26).contentShape(Rectangle())
+                    }.buttonStyle(Press()).disabled(all.disabled).opacity(all.disabled ? 0.45 : 1)
+                }
+            }
+        }
+    }
+
+    private func legend(_ key: String, _ row: Field) -> some View {
+        let locked = key == "protected"
+        let selected = hub.checked(row)
+        return HStack(alignment: .top, spacing: 9) {
+            Circle().fill(color(key)).frame(width: 9, height: 9).padding(.top, 4)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(row.facts?["title"] ?? "").lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 3)
+                    RollingRate(value: row.facts?["size"] ?? "—").layoutPriority(1)
+                }.font(.system(size: 13, weight: .medium))
+                Text(row.facts?["hint"] ?? "").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            }
+            Image(systemName: locked ? "lock" : selected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: locked ? 13 : 16))
+                .foregroundStyle(selected ? tint : MenuTheme.swatch(scheme == .dark ? "#A8ABB4" : "#646670"))
+                .frame(width: 20, height: 18).accessibilityHidden(true)
+                .animation(motion, value: selected)
+        }.contentShape(Rectangle())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            overview
+            Divider()
+            ForEach(keys, id: \.self) { key in
+                if let row = page.field("cache-" + key) {
+                    if key == "protected" {
+                        legend(key, row).accessibilityElement(children: .combine)
+                    } else {
+                        Button { hub.send("check", id: row.id, value: !hub.checked(row), from: page) } label: {
+                            legend(key, row)
+                        }.buttonStyle(Press()).disabled(row.disabled)
+                            .opacity(row.disabled && !busy ? 0.55 : 1)
+                            .accessibilityAddTraits(hub.checked(row) ? .isSelected : [])
+                    }
+                }
+            }
+            if let note = page.field("cache-notice") {
+                Text(note.label).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let clear = page.field("cache-clear") {
+                Button { hub.send("press", id: clear.id, from: page) } label: {
+                    RollingRate(value: clear.label).font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(tint).frame(maxWidth: .infinity).frame(height: 34)
+                        .background(tint.opacity(0.13), in: Capsule()).contentShape(Capsule())
+                }.buttonStyle(Press()).disabled(clear.disabled).opacity(clear.disabled && !busy ? 0.45 : 1)
+            }
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 """Verified, resumable preparation of cloud videos for network-independent viewing."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -9,6 +10,8 @@ import shutil
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import httpx
@@ -20,6 +23,36 @@ from .i18n import translate as _t
 CHUNK = 4 * 1024**2
 LIMIT = 30 * 1000**3
 RESERVE = 5 * 1000**3
+_CACHE_AVAILABLE = ContextVar("prepared_cache_available", default=True)
+
+
+@contextmanager
+def using_prepared(*, playback=False):
+    """Keep cleanup out of the gap between finding a prepared copy and opening it."""
+    directory = token = None
+    try:
+        try:
+            directory = os.open(HOME / 'watch-cache', os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            # A prepared player URL requires this exact file. Let a concurrent
+            # local inventory release its probe lock before rejecting a range.
+            for attempt in range(6):
+                try:
+                    fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if not playback or attempt == 5:
+                        raise
+                    time.sleep(.003)
+        except OSError:
+            # The cache is optional. Never wait for a cleaner or turn failure to
+            # open this directory into an error in an unrelated cloud download.
+            token = _CACHE_AVAILABLE.set(False)
+        yield _CACHE_AVAILABLE.get()
+    finally:
+        if token is not None:
+            _CACHE_AVAILABLE.reset(token)
+        if directory is not None:
+            os.close(directory)
 
 
 def list_next(items, count):
@@ -74,6 +107,8 @@ class WatchCache:
         temporary.replace(folder / 'state.json')
 
     def ready(self, path, info):
+        if self.root == HOME / 'watch-cache' and not _CACHE_AVAILABLE.get():
+            return None
         key = identity(path, info)
         with self.lock:
             state = self.saved(key)

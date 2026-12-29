@@ -1,4 +1,4 @@
-# Flow 1.35.0 · User guide
+# Flow 1.36.0 · User guide
 
 ## Get started
 
@@ -20,7 +20,7 @@ For playlists, check the selected destination first. Review existing matches and
 
 ## Watch YouTube in IINA
 
-1. Click **YouTube** at the top of the window or open the **YouTube** tab in Terminal. Paste an HTTPS link to one published video. If the link is already in **Add**, choose **Watch in IINA…**.
+1. Click **YouTube** at the top of the window or open the **YouTube** tab in Terminal. Before pasting a link, you can choose the buffer, sponsor handling and download options. Paste an HTTPS link to one published video. If the link is already in **Add**, choose **Watch in IINA…**.
 2. Flow loads video details automatically. In the macOS menu, the cover and timeline appear below the link. Hover over the timeline to preview a frame when YouTube provides thumbnails. Click to choose a starting point. A timestamp in the link overrides the saved position.
 3. Choose an available quality, audio track and subtitles. For automatic skips, choose **Smart Skip** under **Integrations** in the menu bar or **Sponsor segments** in Terminal and confirm the Flow Skip 1.13.0 update in IINA.
 4. Click **Watch in IINA**. Keep Flow running during playback. You need IINA, yt-dlp and Deno. Live streams and DRM-protected videos are unsupported. If a direct stream is unavailable, try a regular download.
@@ -34,6 +34,12 @@ Enable **Download while watching** to queue the file immediately or after 30 sec
 **Resume playback.** Paste the same link again. Flow keeps positions for the last 50 videos on this Mac. Under **Account and progress**, you can open YouTube at the selected point or clear your YouTube history in Flow. Your history on the website stays intact.
 
 **Watched marks.** If you selected Chrome or Safari for YouTube, you can opt in before each playback to mark the video as watched in the current account. Check which account is active in the selected profile and keep it signed in until playback ends. Flow uses yt-dlp to send a request after you reach the end and play at least 90% of the timeline in this session. Replaying the same section counts once. Partial progress stays in Flow. YouTube may decline the request or omit the mark.
+
+## Manage the cache
+
+In **Settings → Cache**, review local playback data and select what to clear. The chart in the macOS menu shows disk use by category. Thumbnails and browser playback segments can be recreated. Check the selection and confirm removal.
+
+Google Drive copies are optional. Flow checks that each original is still available for download and matches the copy. To watch offline again, prepare the video again. Files in use, unfinished preparations, unrecognized data, downloads, history and settings are kept.
 
 ## Flow Skip for YouTube
 

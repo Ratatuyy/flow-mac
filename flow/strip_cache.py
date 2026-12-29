@@ -101,6 +101,7 @@ def read(key, account) -> Strip | None:
             info = os.fstat(file.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
                 return None
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
             magic, digest, owner, seconds, complete, n = _HEADER.unpack(file.read(_HEADER.size))
             if (magic != _MAGIC or digest.hex() != key or owner != account
                     or not 0 < seconds <= 7 * 86400 or not 1 <= n <= 600):
@@ -180,14 +181,24 @@ def trim(limit_mb):
         _prune(limit_mb * 1024**2)
 
 
+def mark_cleared(directory=None):
+    """Invalidate loaded strips and work in progress while holding the writer lock."""
+    name = _ROOT / "cleared" if directory is None else "cleared"
+    marker = os.open(name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+    try:
+        attrs = os.fstat(marker)
+        if not stat.S_ISREG(attrs.st_mode) or attrs.st_nlink != 1 or attrs.st_uid != os.getuid():
+            raise ValueError("Unsafe preview marker")
+        os.utime(marker, None)
+    finally:
+        os.close(marker)
+
+
 def clear():
+    from .cache_storage import clear_locked_strips
+
     with _locked():
-        marker = os.open(_ROOT / "cleared", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        try:
-            os.utime(marker, None)
-        finally:
-            os.close(marker)
-        _prune(0)
+        clear_locked_strips(_ROOT)
 
 
 def save(key, account, strip: Strip, limit_mb, expected_generation) -> bool:

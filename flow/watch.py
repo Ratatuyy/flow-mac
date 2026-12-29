@@ -23,6 +23,7 @@ from .cloud_errors import cloud_problem
 from . import __version__, drive_links, i18n
 from .i18n import translate as _t
 from .web_language import asset
+from .watch_cache import using_prepared
 
 
 class MetadataCache:
@@ -468,6 +469,8 @@ class Handler(BaseHTTPRequestHandler):
                 url = self.media_url(rel, prebuffer="1")
                 prepared = getattr(self.server, "prepared", None)
                 if self.share_args or prepared:
+                    from .strip_prepare import foreground
+                    foreground()
                     path = join(self.root, rel)
                     info = media_info(path)
                     if info and prepared and prepared.ready(path, info):
@@ -591,6 +594,10 @@ class Handler(BaseHTTPRequestHandler):
         if frame is None:
             from .strip_prepare import foreground
             foreground()
+        with using_prepared(playback=bool(prepared_key)):
+            return self._media_range(rel, prefill, prepared_key, frame)
+
+    def _media_range(self, rel, prefill, prepared_key, frame):
         path = join(self.root, rel)
         prepared = getattr(self.server, 'prepared', None)
         snapshot = prepared.snapshot(path, prepared_key) if prepared and prepared_key else None
