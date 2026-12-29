@@ -5,14 +5,19 @@
 
 ## Unreleased
 
+## 1.35.0 — 2026-12-29
+
 - Если IINA уже открылась с пустым списком, Flow раньше передаёт ей ролик YouTube. Если плеер уже принял ссылку, Flow дожидается запуска без повторного открытия.
 - В меню macOS кнопка **YouTube** переехала наверх. При вставке ссылки Flow сам получает обложку и сведения о ролике и заранее подгружает начало выбранных дорожек. Наведите указатель на шкалу для предпросмотра кадра и нажмите, чтобы выбрать момент старта.
 - В **Параметрах скачивания** можно выбрать папку, качество копии, режим пропуска интеграций и запуск сразу, через 30 секунд или через 2 минуты просмотра. Чтобы продолжить просмотр, вставьте ссылку повторно. Позиция сохраняется на Mac.
+- При возврате к ролику в IINA Flow больше не запускает повторно уже завершённое или отменённое автоматическое скачивание.
 
 **English**
 
+- Playback starts sooner when IINA is open with an empty playlist. If IINA has already accepted the link, Flow waits for playback to start without sending it again.
 - In the macOS menu, **YouTube** now has a button at the top. Paste a link to see the cover and video details. Flow preloads the start of the selected tracks. Hover over the timeline to preview frames and click to pick a starting point.
 - **Download options** let you choose a destination, file quality and how to handle sponsor segments. Start the download immediately or after 30 seconds or 2 minutes of playback. Paste the link again to resume from the position saved on this Mac.
+- Returning to a video in IINA no longer restarts an automatic download that has already finished or been cancelled.
 
 ## 1.34.0 — 2026-12-29
 

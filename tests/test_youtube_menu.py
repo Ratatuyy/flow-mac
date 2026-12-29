@@ -188,6 +188,36 @@ async def test_delayed_save_keeps_the_original_selection_and_does_not_duplicate(
         assert len(saves) == 1
 
 
+async def test_returning_to_iina_does_not_rearm_a_submitted_download(app, monkeypatch):
+    launches, saves = [], []
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        monkeypatch.setattr(page, "launch", lambda *args: launches.append(args))
+        monkeypatch.setattr(page, "return_to_viewing", lambda key: True)
+        monkeypatch.setattr(app, "start_worker", lambda: None)
+        page.paste(LINK)
+        await until(pilot, lambda: page.media and "yt-video" in fields(app.view()))
+        page.query_one("#yt-parallel").value = True
+        page.query_one("#yt-when").value = 30
+        page.play()
+        session, _, parallel = launches.pop()
+        player = dict(fresh=True, state="playing", position=24, sampled=100, duration=120)
+        monkeypatch.setattr(session, "snapshot", lambda: dict(player=player, transfer={}))
+        # A finished or cancelled job no longer prevents a second enqueue.
+        monkeypatch.setattr(session, "save", lambda folder, mode: (saves.append((folder, mode)), True))
+        page.started(session, parallel, "")
+        page.pending.remaining = 0
+        page.sample_viewing()
+        await until(pilot, lambda: not page.saving)
+        assert len(saves) == 1
+        page.play()
+        assert not launches and page.pending is None
+        page.save_active()
+        await until(pilot, lambda: not page.saving)
+        assert len(saves) == 2
+
+
 async def test_youtube_stale_storyboard_and_inactive_tab(app):
     sent = []
     frames = FrameRequests(app, sent.append)

@@ -66,6 +66,7 @@ class YouTubeView(VerticalScroll):
         self.warmup = Warmup()
         self.cover = ""
         self.pending = None
+        self._queued_plans = set()
         self.retry = False
 
     def compose(self):
@@ -372,10 +373,11 @@ class YouTubeView(VerticalScroll):
             if (self.viewing and self.active.media.video_id == media.video_id and not self.picked_time
                     and self.active.choice == self.choice and self.active.smart == smart and self.active.buffer == mode):
                 self.active.download = plan
-                if parallel and (not self.pending or self.pending.plan != plan):
-                    self.pending = PlaybackDelay(plan)
-                elif not parallel:
+                # Returning to IINA must not restart a completed or cancelled download.
+                if not parallel or plan in self._queued_plans:
                     self.pending = None
+                elif not self.pending or self.pending.plan != plan:
+                    self.pending = PlaybackDelay(plan)
                 self.return_to_viewing(self.viewing.key)
                 return
             session = Session(media, self.choice, mode, smart, self.marked)
@@ -414,6 +416,7 @@ class YouTubeView(VerticalScroll):
         if not session:
             return
         old, self.active = self.active, session
+        self._queued_plans.clear()
         if old:
             self.retire(old)
         self.query_one("#yt-sync", Checkbox).value = False
@@ -491,8 +494,7 @@ class YouTubeView(VerticalScroll):
             session = None
             if self.active and self.active.media.video_id == media.video_id:
                 self.pending = None
-                if tracks == self.active.tracks:
-                    session = self.active
+                session = self.active
         except FlowError as exc:
             self.set_note(str(exc))
             return
@@ -503,7 +505,7 @@ class YouTubeView(VerticalScroll):
     @work(thread=True)
     def queue_video(self, session, media, tracks, plan):
         try:
-            if session:
+            if session and tracks == session.tracks:
                 _, created = session.save(plan.folder, mode=plan.mode)
             else:
                 _, created = enqueue(media, tracks, plan.folder, plan.mode == "smart", mode=plan.mode)
@@ -513,11 +515,15 @@ class YouTubeView(VerticalScroll):
             message = str(exc) if isinstance(exc, FlowError) else _t("Не удалось добавить видео в очередь.")
             error = True
         if self.is_mounted:
-            self.app.call_from_thread(self.queued, message, error)
+            self.app.call_from_thread(self.queued, message, error, session, plan)
 
-    def queued(self, message, error):
+    def queued(self, message, error, session, plan):
         self.saving = False
         self.refresh_controls()
         if not error:
+            if session is not None and self.active is session:
+                self._queued_plans.add(plan)
+                if self.pending and self.pending.plan == plan:
+                    self.pending = None
             self.app.start_worker()
         self.app.notify(message, severity="error" if error else "information")
