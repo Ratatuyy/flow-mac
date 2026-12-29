@@ -15,6 +15,8 @@ import httpx
 from .config import tool
 from .watch_library import local_item, media_kind, share_params
 
+HEADER_SIZE = 256 * 1024
+
 
 class FrameLease:
     """Short-lived read authority for ffmpeg, never the general Watch token.
@@ -29,6 +31,8 @@ class FrameLease:
         self.deadline = time.monotonic() + 8
         self.remaining = 12 * 1024**2
         self.requests = 8
+        self.header = b""
+        self.identity = None
         self.lock = threading.Lock()
 
     def accept(self, key):
@@ -44,6 +48,14 @@ class FrameLease:
             amount = min(self.remaining, count)
             self.remaining -= amount
             return amount
+
+    def remember(self, identity, start, block):
+        # A seek back from the index to the first keyframe should not
+        # download the same header again. Never share it between hovers.
+        with self.lock:
+            if start == len(self.header) and (not self.header or self.identity == identity):
+                self.identity = identity
+                self.header += block[:HEADER_SIZE - start]
 
 
 def frame_blocks(handler, frame, path, info, access, local, start, count):
@@ -74,16 +86,36 @@ def frame_blocks(handler, frame, path, info, access, local, start, count):
                 yield block
                 count -= len(block)
         return
+    # Shared access was rechecked for this HTTP request, including a hit.
+    identity = (info.get("ID"), info.get("ModTime"))
+    with frame.lock:
+        header = frame.header if frame.identity == identity else b""
+    if start < len(header):
+        amount = frame.take(min(count, len(header) - start))
+        if not amount:
+            return
+        yield header[start:start + amount]
+        start += amount
+        count -= amount
+        if not count or stop.wait(.008):
+            return
     source = shared_ranges(info, access) if access else drive_ranges(path, info)
     if source:
         try:
             # Reserve each range before requesting it. The initial probe is
             # often abandoned as soon as ffmpeg finds the container index.
-            chunk = 256 * 1024
+            chunk = HEADER_SIZE if not start else 1024**2
             while not stop.is_set() and (amount := frame.take(min(count, chunk))):
-                yield from source.iter_range(start, amount, stop)
-                start += amount
-                count -= amount
+                for block in source.iter_range(start, amount, stop):
+                    if start < HEADER_SIZE:
+                        frame.remember(identity, start, block)
+                    yield block
+                    start += len(block)
+                    count -= len(block)
+                # Let a decoder that just read the index close its socket
+                # before committing to the first large media request.
+                if chunk == HEADER_SIZE and count and stop.wait(.008):
+                    return
                 chunk = min(chunk * 4, 2 * 1024**2)
         finally:
             source.close()
@@ -139,7 +171,7 @@ async def extract(root, entry, local, seconds):
         # Allow containers, not playlists or external references. Never
         # combine local-file and network access in one decoder.
         args = [
-            ffmpeg, "-nostdin", "-v", "error", "-filter_threads", "1", "-threads", "1",
+            ffmpeg, "-nostdin", "-v", "error", "-filter_threads", "1", "-threads", "3",
             "-protocol_whitelist", "file" if local else "http,tcp",
             "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts",
             "-probesize", "262144", "-analyzeduration", "500000",

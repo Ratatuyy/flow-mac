@@ -729,8 +729,14 @@ final class FlowGrainView: NSView {
     private func place() {
         let width = track.frame.width
         guard width > 0 else { stop(); return }
-        let moving = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion &&
-            window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor &&
+        // Pause on the last Metal frame when covered. Swapping to solid
+        // fill here can flash as the panel becomes visible again.
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !reduced, canvas != nil, let window, !window.occlusionState.contains(.visible) {
+            stop()
+            return
+        }
+        let moving = !reduced && window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor &&
             !visibleRect.isEmpty && track.bounds.height > 4
         let renderer = moving ? FlowGrainRenderer.shared : nil
         if moving, renderer == nil {

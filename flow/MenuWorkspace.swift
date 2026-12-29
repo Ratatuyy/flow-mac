@@ -1756,7 +1756,7 @@ private struct FormBody: View {
                     ZStack {
                         if let target, let source = page.field("watch-item")?.facts?["frameSource"] {
                             MovieFrameBubble(frames: hub.movieFrames, screen: page.screen,
-                                             local: source == "local", point: target,
+                                             source: source, point: target,
                                              playing: page.field("playback-status") != nil,
                                              cutout: $frameCutout)
                                 .id(page.screen)
@@ -2882,49 +2882,76 @@ private struct TimelineFill: View, Animatable {
     }
 }
 
-// One outstanding decode. Local scrubbing samples the latest position at most
-// ten times a second. A remote seek requires a deliberate pause of the pointer.
+// One outstanding decode. Local scrubbing samples the latest pointer position
+// without queuing intervening seeks. Drive waits for a short pause first.
 @MainActor final class MovieFrames: ObservableObject {
-    @Published private(set) var image: CGImage?
+    private struct Sample {
+        let time: Double
+        let image: CGImage
+    }
+    @Published private var sample: Sample?
+    var image: CGImage? { sample?.image }
     private let send: (String, String, Double?) -> Void
     private var screen = ""
     private var target: Double?
     private var request: (id: String, time: Double)?
     private var timer: Task<Void, Never>?
-    private var local = false
-    private var recent: [(time: Double, image: CGImage)] = []
+    private var source = ""
+    private var local: Bool { source == "local" }
+    private var recent: [Sample] = []
     private var lastStart = -Double.infinity
+    private var neighborhood: Double = 0
 
     init(send: @escaping (String, String, Double?) -> Void) { self.send = send }
 
-    func aim(at seconds: Double, screen: String, local: Bool) {
+    func distant(from seconds: Double) -> Bool {
+        guard let sample else { return false }
+        return abs(sample.time - seconds) > neighborhood
+    }
+
+    func aim(at seconds: Double, screen: String, source: String, duration: Double) {
         guard seconds.isFinite, seconds >= 0 else { return }
-        if screen != self.screen || local != self.local {
+        if screen != self.screen || source != self.source {
             clear()
             self.screen = screen
-            self.local = local
+            self.source = source
         }
-        guard target != seconds else { return }
+        // Allow for pointer travel during one local decode. A jump across the movie must
+        // never publish a late thumbnail from a distant part of the file.
+        neighborhood = max(0.25, duration / (local ? 12 : 25))
+        let matches: (Double) -> Bool = { abs($0 - seconds) < 1.0 / 60 }
+        if let target, matches(target) { return }
         target = seconds
         if !local {
+            timer?.cancel()
+            timer = nil
+        }
+        if let request, matches(request.time) { return }
+        if let sample, matches(sample.time) {
             cancel()
-            image = nil
-        } else if let hit = recent.last(where: { $0.time == seconds }) {
+            return
+        }
+        if let index = recent.lastIndex(where: { matches($0.time) }) {
             cancel()
-            image = hit.image
+            let hit = recent.remove(at: index)
+            recent.append(hit)
+            sample = hit
             return
         }
         schedule()
     }
 
     private func schedule() {
-        guard timer == nil, request == nil else { return }
+        guard timer == nil, !local || request == nil else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - lastStart
-        let delay = local ? max(image == nil ? 0.045 : 0, 0.10 - elapsed) : 0.30
+        let delay = local ? max(lastStart.isFinite ? 0 : 0.012, 1.0 / 18 - elapsed) : 0.165
         timer = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) } catch { return }
             guard let self, let time = self.target, !Task.isCancelled else { return }
             self.timer = nil
+            // During the dwell, moving back to the in-flight Drive frame can
+            // reuse it. Only cancel when the replacement is actually needed.
+            if let old = self.request { self.send(old.id, self.screen, nil) }
             let id = UUID().uuidString
             self.request = (id, time)
             self.lastStart = ProcessInfo.processInfo.systemUptime
@@ -2933,14 +2960,21 @@ private struct TimelineFill: View, Animatable {
     }
 
     func receive(_ id: String, _ result: CGImage?) {
-        guard let pending = request, pending.id == id else { return }
+        guard let pending = request, pending.id == id, let target else { return }
         request = nil
-        if local, let result {
-            if recent.count >= 16 { recent.removeFirst() }
-            recent.append((pending.time, result))
+        let distance = abs(target - pending.time)
+        let exact = distance < 1.0 / 60
+        if let result {
+            let frame = Sample(time: pending.time, image: result)
+            if local || source == "drive" {
+                if recent.count >= (local ? 24 : 6) { recent.removeFirst() }
+                recent.append(frame)
+            }
+            if exact || (local && distance <= neighborhood) { sample = frame }
+        } else if exact {
+            sample = nil
         }
-        image = result
-        if target != pending.time { schedule() }
+        if !exact && local { schedule() }
     }
 
     private func cancel() {
@@ -2954,12 +2988,14 @@ private struct TimelineFill: View, Animatable {
         guard self.screen == screen else { return }
         cancel()
         target = nil
-        if image != nil { image = nil }
+        if !local { recent.removeAll() }
+        if sample != nil { sample = nil }
     }
 
     func clear() {
         leave(screen)
         screen = ""
+        lastStart = -Double.infinity
         recent.removeAll()
     }
 }
@@ -2980,7 +3016,7 @@ private struct MovieFrameAnchor: PreferenceKey {
 private struct MovieFrameBubble: View {
     @ObservedObject var frames: MovieFrames
     let screen: String
-    let local: Bool
+    let source: String
     let point: MovieFrameAnchor.Point
     let playing: Bool
     @Binding var cutout: CGRect?
@@ -3005,9 +3041,13 @@ private struct MovieFrameBubble: View {
                 let hiddenRows = CGRect(x: 0, y: top, width: box.size.width, height: bottom - top)
                 ZStack(alignment: .bottom) {
                     if let image = frames.image {
+                        let distant = frames.distant(from: point.seconds)
                         Image(decorative: image, scale: 2)
                             .resizable().scaledToFit().frame(width: width, height: height)
                             .background(Color.black)
+                            .blur(radius: distant ? 6 : 0, opaque: true)
+                            .opacity(distant ? 0.43 : 1)
+                            .animation(reduced ? nil : .easeOut(duration: 0.12), value: distant)
                             .overlay {
                                 LinearGradient(colors: [.clear, .black.opacity(0.78)],
                                                startPoint: .center, endPoint: .bottom)
@@ -3035,8 +3075,8 @@ private struct MovieFrameBubble: View {
             }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
-        .onAppear { frames.aim(at: point.seconds, screen: screen, local: local) }
-        .onChange(of: point.seconds) { frames.aim(at: $0, screen: screen, local: local) }
+        .onAppear { frames.aim(at: point.seconds, screen: screen, source: source, duration: point.duration) }
+        .onChange(of: point.seconds) { frames.aim(at: $0, screen: screen, source: source, duration: point.duration) }
         .onDisappear { frames.leave(screen) }
     }
 }

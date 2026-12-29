@@ -232,6 +232,38 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(clicks == [90, 400], "Timeline click changed: \(clicks)")
 }
 
+@MainActor private func verifyDustBounds(_ app: Delegate) async {
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+    let hub = app.model.hub
+    func history(_ removed: Bool) -> WorkspacePage {
+        let ids = Array(["A","B","C","D","E","F"].dropFirst(removed ? 1 : 0))
+        let field: [String: Any] = ["id":"history","key":"history-table","kind":"table","depth":0,
+            "disabled":false,"index":0,"rowIDs":ids,"removedIDs":removed ? ["A"] : [],"rows":ids.map { [$0,"Ready"] }]
+        let raw: [String: Any] = ["seq":1,"page":"history","modal":"","screen":"dust","revision":"1",
+            "choices":"1","notice":"","warning":false,"fields":[field]]
+        return try! JSONDecoder().decode(WorkspacePage.self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+    func surface(_ view: NSView) -> NSView? {
+        if view.identifier?.rawValue == "flow-panel-dust" { return view }
+        return view.subviews.lazy.compactMap(surface).first
+    }
+    hub.route = "history"
+    hub.page = history(false)
+    try? await Task.sleep(nanoseconds: 650_000_000)
+    let host: NSView = app.host.view
+    hub.page = history(true)
+    try? await Task.sleep(nanoseconds: 240_000_000)
+    if let layer = surface(host) {
+        let area = layer.convert(layer.bounds, to: host)
+        precondition(abs(area.minX) < 1 && abs(area.maxX - host.bounds.maxX) < 1, "Dust clipped at list edges")
+        precondition(abs(area.height - host.bounds.height) < 1, "Dust clipped by the scroll view")
+    } else {
+        precondition(!CardDustMotion.metalReady, "Missing panel dust")
+    }
+    try? await Task.sleep(nanoseconds: 800_000_000)
+    precondition(surface(host) == nil && hub.effects.dust == nil)
+}
+
 @MainActor private func verifyMovieFrames(_ app: Delegate) async {
     let hub = app.model.hub
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 9, bitsPerSample: 8,
@@ -288,6 +320,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     try? await Task.sleep(nanoseconds: 100_000_000)
     precondition(requests.count == 1, "Overlapping frame decodes")
     hub.movieFrames.receive(requests[0].id, image)
+    precondition(hub.movieFrames.image == nil, "A late frame jumped across the timeline")
     try? await Task.sleep(nanoseconds: 150_000_000)
     precondition(requests.count == 2 && abs(requests[1].time! - 114) < 0.5)
     hub.movieFrames.receive(requests[1].id, image)
@@ -297,15 +330,35 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     scrub(.leftMouseUp, 0.95)
     try? await Task.sleep(nanoseconds: 210_000_000)
     precondition(hub.movieFrames.image == nil)
-    hub.movieFrames.aim(at: 15, screen: "scrub", local: false)
-    hub.movieFrames.aim(at: 16, screen: "scrub", local: false)
-    try? await Task.sleep(nanoseconds: 110_000_000)
+    func aim(_ seconds: Double, _ source: String) {
+        hub.movieFrames.aim(at: seconds, screen: "scrub", source: source, duration: 120)
+    }
+    aim(requests[1].time! + 0.005, "local")
+    precondition(hub.movieFrames.image === image && requests.count == 2, "Local frame was decoded twice")
+    aim(15, "drive")
+    aim(16, "drive")
+    try? await Task.sleep(nanoseconds: 65_000_000)
     precondition(requests.count == 2, "Cloud request issued while scrubbing")
-    try? await Task.sleep(nanoseconds: 280_000_000)
+    try? await Task.sleep(nanoseconds: 200_000_000)
     precondition(requests.count == 3 && requests[2].time == 16)
-    hub.movieFrames.clear()
-    precondition(requests.count == 4 && requests[3].id == requests[2].id && requests[3].time == nil)
+    aim(32, "drive")
+    aim(16, "drive")
     hub.movieFrames.receive(requests[2].id, image)
+    aim(30, "drive")
+    try? await Task.sleep(nanoseconds: 240_000_000)
+    precondition(requests.count == 4 && requests[3].time == 30 && hub.movieFrames.distant(from: 30))
+    aim(16, "drive")
+    precondition(requests.count == 5 && requests[4].id == requests[3].id && requests[4].time == nil)
+    precondition(!hub.movieFrames.distant(from: 16) && hub.movieFrames.image === image)
+    hub.movieFrames.leave("scrub")
+    aim(16, "drive")
+    precondition(hub.movieFrames.image == nil, "Drive frame retained across hover sessions")
+    aim(16, "shared")
+    try? await Task.sleep(nanoseconds: 230_000_000)
+    precondition(requests.count == 6 && requests[5].time == 16)
+    hub.movieFrames.clear()
+    precondition(requests.count == 7 && requests[6].id == requests[5].id && requests[6].time == nil)
+    hub.movieFrames.receive(requests[5].id, image)
     precondition(hub.movieFrames.image == nil, "A cancelled cloud frame leaked into the next screen")
 }
 
@@ -942,6 +995,8 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
           {"id":"end","key":"watch-dismiss","kind":"button","text":"Закрыть","depth":0,"disabled":false}
         """)
         precondition(panel.frame.height < 320)
+        await verifyDustBounds(app)
+        model.hub.route = "library"
         await verifyMovieFrames(app)
         // Exercise the real Watch footer and a short, widely spaced normalized series.
         let watching = """

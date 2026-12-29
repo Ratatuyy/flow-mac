@@ -324,10 +324,13 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             elif parsed.path == "/frame-media":
-                if not self.server.frame_slots.acquire(blocking=False):
+                if not self.server.frame_slots.acquire(timeout=.25):
                     self.reply(429, {})
                     return
                 try:
+                    if self.server.frame is not self.frame or time.monotonic() >= self.frame.deadline:
+                        self.reply(404, {})
+                        return
                     self.media(self.frame.rel, frame=self.frame)
                 finally:
                     self.server.frame_slots.release()
@@ -819,6 +822,10 @@ class WatchServer(ThreadingHTTPServer):
         self.last_expire = 0
 
     def service_actions(self):
+        frame = self.frame
+        if frame and time.monotonic() >= frame.deadline and frame.header:
+            with frame.lock:
+                frame.header = b""
         if time.monotonic() - self.last_expire > 15:
             self.browser.expire()
             self.last_expire = time.monotonic()

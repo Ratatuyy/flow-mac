@@ -105,10 +105,17 @@ def test_frame_key_bound_to_video_budget_and_live_access(watching, library):
     server.frame.remaining = 0
     assert read(current).status_code == 403
     current = issue()
+    header = client.get("/frame-media", params={"key": current}, headers={"Range": "bytes=0-127"})
+    assert header.content == library.payload[:128]
+    assert read(current).content == library.payload[4:12]
+    assert library.ranges == [(4, 11), (0, 127)]  # seek within the same header
+    assert server.frame.remaining == 12 * 1024**2 - 136
     library.movie["capabilities"]["canDownload"] = False
     assert not read(current).is_success
-    assert library.ranges == [(4, 11)]
+    assert library.ranges == [(4, 11), (0, 127)]
     server.frame.deadline = 0
+    server.service_actions()
+    assert not server.frame.header
     assert read(current).status_code == 403
 
 

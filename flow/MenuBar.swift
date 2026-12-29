@@ -1173,6 +1173,7 @@ private struct Dashboard: View {
         .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
         .frame(width: 334).fixedSize(horizontal: false, vertical: hub.route.isEmpty || model.settings)
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+        .panelDust()
         .overlay {
             if hub.fileTarget, hub.page?.modal.isEmpty != false {
                 VStack(spacing: 10) {

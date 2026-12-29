@@ -7,6 +7,9 @@ import Metal
 import QuartzCore
 
 enum CardDustMotion {
+    #if FLOW_SMOKE
+    static var metalReady: Bool { CardDustRenderer.shared != nil }
+    #endif
     static let start: Float = 0.22
     static let pace: Float = 2.65
     static let band: Float = 0.48
@@ -168,7 +171,7 @@ private final class CardDustRenderer {
         return texture
     }
 
-    func draw(_ pieces: [CardDustPiece], phase: Float, into layer: CAMetalLayer) {
+    func draw(_ piece: CardDustPiece, rect: SIMD4<Float>, phase: Float, into layer: CAMetalLayer) {
         guard layer.drawableSize.width >= 1, layer.drawableSize.height >= 1, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
@@ -177,20 +180,17 @@ private final class CardDustRenderer {
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(pipeline)
-        for piece in pieces {
-            var uniforms = CardDustUniforms(rect: piece.rect, size: piece.size, cells: piece.cells, phase: phase, seed: piece.seed)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<CardDustUniforms>.stride, index: 0)
-            encoder.setFragmentTexture(piece.texture, index: 0)
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: Int(piece.cells.x) * Int(piece.cells.y))
-        }
+        var uniforms = CardDustUniforms(rect: rect, size: piece.size, cells: piece.cells, phase: phase, seed: piece.seed)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<CardDustUniforms>.stride, index: 0)
+        encoder.setFragmentTexture(piece.texture, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: Int(piece.cells.x) * Int(piece.cells.y))
         encoder.endEncoding()
         buffer.present(drawable)
         buffer.commit()
     }
 }
 
-fileprivate struct CardDustPiece {
-    let rect: SIMD4<Float>
+private struct CardDustPiece {
     let size: SIMD2<Float>
     let cells: SIMD2<UInt32>
     let seed: UInt32
@@ -198,16 +198,55 @@ fileprivate struct CardDustPiece {
 }
 
 
-// Only a single small row is rasterized, once, on a confirmed removal.
-// Margins give the dust room to drift without moving the next row.
+// Track the retiring row in the scrolling document, but draw in the full
+// panel. Neither the document's side insets nor its scroll mask clip dust.
+private struct DustAnchor: PreferenceKey {
+    struct Source {
+        let bounds: Anchor<CGRect>
+        let piece: CardDustPiece
+        let start: CFTimeInterval
+    }
+    static var defaultValue: Source? { nil }
+    static func reduce(value: inout Source?, nextValue: () -> Source?) {
+        value = nextValue() ?? value
+    }
+}
+
+extension View {
+    func panelDust() -> some View {
+        overlayPreferenceValue(DustAnchor.self) { source in
+            if let source, let renderer = CardDustRenderer.shared {
+                GeometryReader { panel in
+                    let row = panel[source.bounds]
+                    if panel.size.width > 0, panel.size.height > 0, !row.isEmpty {
+                        TimelineView(.animation(minimumInterval: 1.0 / 60)) { _ in
+                            let delta = max(0, CACurrentMediaTime() - source.start)
+                            let time = min(1, delta / 0.84)
+                            DustSurface(renderer: renderer, piece: source.piece, row: row, size: panel.size,
+                                        phase: CardDustMotion.start + Float(time * CardDustMotion.duration))
+                                .frame(width: panel.size.width, height: panel.size.height)
+                        }
+                    }
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
+                .transition(.identity)
+            }
+        }
+    }
+}
+
 private struct DustSurface: NSViewRepresentable {
-    static let margin: CGFloat = 38
     let renderer: CardDustRenderer
     let piece: CardDustPiece
+    let row: CGRect
+    let size: CGSize
     let phase: Float
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        #if FLOW_SMOKE
+        view.identifier = NSUserInterfaceItemIdentifier("flow-panel-dust")
+        #endif
         view.wantsLayer = true
         view.layer = renderer.makeLayer()
         return view
@@ -216,11 +255,12 @@ private struct DustSurface: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         guard let surface = view.layer as? CAMetalLayer else { return }
         let scale = context.environment.displayScale
-        let size = CGSize(width: CGFloat(piece.size.x) + 2 * Self.margin,
-                          height: CGFloat(piece.size.y) + 2 * Self.margin)
         let pixels = CGSize(width: ceil(size.width * scale), height: ceil(size.height * scale))
         if surface.drawableSize != pixels { surface.drawableSize = pixels }
-        renderer.draw([piece], phase: phase, into: surface)
+        // SwiftUI's origin is top left, the vertex shader starts at bottom left.
+        let rect = SIMD4<Float>(Float(row.minX / size.width), Float(1 - row.maxY / size.height),
+                                Float(row.width / size.width), Float(row.height / size.height))
+        renderer.draw(piece, rect: rect, phase: phase, into: surface)
     }
 }
 
@@ -282,12 +322,10 @@ struct DissolvingRow<Row: View>: View {
         else { return }
         context.draw(pixels, in: CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
         guard let texture = renderer.texture(context) else { return }
-        let pad = Float(DustSurface.margin)
         let w = Float(size.width), h = Float(size.height)
-        let dw = w + 2 * pad, dh = h + 2 * pad
         let step = max(0.92, sqrt(w * h / Float(CardDustMotion.budget)))
         start = CACurrentMediaTime()
-        piece = CardDustPiece(rect: [pad / dw, pad / dh, w / dw, h / dh], size: [w, h],
+        piece = CardDustPiece(size: [w, h],
                               cells: [max(1, UInt32(w / step)), max(1, UInt32(h / step))],
                               seed: UInt32.random(in: 1...UInt32.max), texture: texture)
     }
@@ -296,17 +334,11 @@ struct DissolvingRow<Row: View>: View {
         row.opacity(piece == nil && !faded ? 1 : 0)
             .overlay {
                 GeometryReader { proxy in
-                    if let piece, let renderer = CardDustRenderer.shared {
-                        TimelineView(.animation(minimumInterval: 1.0 / 60)) { _ in
-                            let delta = max(0, CACurrentMediaTime() - start)
-                            let time = min(1, delta / 0.84)
-                            DustSurface(renderer: renderer, piece: piece,
-                                        phase: CardDustMotion.start + Float(time * CardDustMotion.duration))
-                                .padding(-DustSurface.margin)
-                        }
-                    }
                     Color.clear.onAppear { prepare(proxy.size) }
                 }
+            }
+            .anchorPreference(key: DustAnchor.self, value: .bounds) { bounds in
+                piece.map { .init(bounds: bounds, piece: $0, start: start) }
             }
             .allowsHitTesting(false).accessibilityHidden(true)
     }
