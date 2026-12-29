@@ -74,6 +74,22 @@ async def test_native_preview_controls_reject_stale_stop(isolated_controller, tm
         assert not config()["strip_auto"]
 
 
+async def test_late_usage_after_preview_controls_unmount(app):
+    async with app.run_test(size=(110, 40)) as pilot:
+        prefs = app.query_one(Preferences)
+        prefs.go("strips")
+        await wait_until(pilot, lambda: not prefs.strip_busy)
+        await prefs.query_one("#strip-used").remove()
+        assert prefs.is_mounted
+        for pending in (False, True):
+            prefs.strip_busy = True
+            prefs.strip_trim_pending = pending
+            prefs._strip_result([], 0, False)
+            assert not prefs.strip_busy
+        prefs.strip_action(trim=True)
+        assert not prefs.strip_busy
+
+
 async def test_native_watch_folder_action_follows_visible_directory(isolated_controller, monkeypatch):
     monkeypatch.setattr(WatchBrowser, "activate", lambda self: None)
     monkeypatch.setattr(WatchBrowser, "refresh_positions", lambda self: None)

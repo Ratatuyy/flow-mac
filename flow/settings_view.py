@@ -234,7 +234,16 @@ class Preferences(Vertical):
             self.app.push_screen(Confirm(_t("Очистить миниатюры на этом Mac? Видео и выбранные папки сохранятся.")),
                                  lambda yes: self.strip_action(clear=True) if yes else None)
 
+    def _strip_controls_ready(self):
+        # Textual removes children before their containing preferences view.
+        # is_mounted alone stays true during that window.
+        return self.is_mounted and len(self.query(
+            "#strip-used, #strip-clear, #strip-folder-list, #strip-stop"
+        )) == 4
+
     def strip_action(self, *, clear=False, remove=None, trim=False):
+        if not self._strip_controls_ready():
+            return
         if self.strip_busy:
             self.strip_trim_pending |= trim
             return
@@ -266,14 +275,14 @@ class Preferences(Vertical):
             low_space = shutil.disk_usage(HOME).free < required_space(cfg)
         except Exception:
             size = None
-        if self.is_mounted:
-            self.app.call_from_thread(self._strip_result, folders, size, low_space)
+        # Deliver to this widget's queue so closing it also cancels the callback.
+        self.call_later(self._strip_result, folders, size, low_space)
 
     def _strip_result(self, folders, size, low_space):
         from .ui import destination_label
 
         self.strip_busy = False
-        if not self.is_mounted:
+        if not self._strip_controls_ready():
             return
         if self.strip_trim_pending:
             self.strip_trim_pending = False

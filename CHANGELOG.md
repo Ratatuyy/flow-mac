@@ -10,12 +10,14 @@
 - Новая вкладка **YouTube** открывает ролик по ссылке в IINA. Можно выбрать качество, звук, субтитры, размер буфера и умный пропуск с Flow Skip 1.13.0. Из «Добавить» ссылка переносится кнопкой «Смотреть в IINA…». Для просмотра нужен опубликованный ролик с доступным прямым потоком без DRM. Прямые эфиры пока недоступны.
 - Сохраните видео во время просмотра или позже. Очередь по возможности использует уже полученные данные. Через две минуты после окончания просмотра Flow очищает буфер в памяти. Если нужных данных там уже нет, очередь получит их из сети.
 - Точная позиция остаётся на Mac. Можно продолжить в IINA или открыть YouTube с этого места. Для одного просмотра можно разрешить отправку отметки в текущий аккаунт после просмотра не менее 90% ролика до конца. Повтор одного фрагмента считается один раз. YouTube может не принять отметку. При проверке выпуска запись в реальный аккаунт не выполнялась.
+- Закрытие настроек во время подсчёта размера миниатюр больше не вызывает ошибку.
 
 **English**
 
 - The new **YouTube** tab plays a single video link in IINA. Choose quality, audio, subtitles, buffering and Smart Skip with Flow Skip 1.13.0. You can also send a link from **Add**. Playback requires a published video with a direct stream. Live and DRM-protected videos are unsupported.
 - Save a copy during playback or later. The queue reuses buffered data when possible and fetches missing parts as needed. Flow clears its in-memory buffer two minutes after viewing ends.
 - Flow keeps your exact position on this Mac. Resume in IINA or open YouTube at that point. For each playback, you can opt in to a watched request for the current account. Flow waits until you reach the end and have played at least 90% of the timeline. YouTube may decline the request. Release tests did not write to a real account.
+- Closing Settings while Flow counts preview storage no longer causes an error.
 
 ## 1.33.1 — 2026-12-29
 
