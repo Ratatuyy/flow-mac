@@ -81,6 +81,17 @@ async def tab(app, pilot, name):
     return view
 
 
+async def wait_for_fields(app, pilot, ready):
+    # A native choice first sets the control value, then Textual delivers
+    # Changed events to update dependent labels and visibility in later frames.
+    async with asyncio.timeout(4):
+        while True:
+            page = app.view()
+            if ready({field["key"]: field for field in page["fields"]}):
+                return page
+            await pilot.pause(.025)
+
+
 async def open_sample_library(app, pilot, monkeypatch, sample):
     # TabbedContent.active changes before TabActivated populates WatchBrowser.
     # Read after our fixture supplied its data, even on a busy CI runner.
@@ -1073,9 +1084,12 @@ async def test_menu_sign_in_explicit_save_and_video_updates(app, monkeypatch):
     async with app.run_test(size=(140, 45)) as pilot:
         await pilot.pause()
         assert app.apply(dict(op="tab", value="settings", id="tools"))
-        await pilot.pause(.2)
+        await wait_for_fields(app, pilot, lambda fields: "setting-youtube_safari" in fields)
         await act(app, pilot, "setting-youtube_safari", "check", True)
+        await wait_for_fields(app, pilot, lambda fields: "prefs-access" in fields)
         await act(app, pilot, "youtube-login")
+        await wait_for_fields(app, pilot, lambda fields: "prefs-access" not in fields
+                              and fields.get("setting-youtube_chrome_flow", {}).get("on"))
         assert not config()["youtube_chrome_flow"]
         assert not find(app.view(), "setting-youtube_safari")["on"]
         assert not any(f["key"] == "prefs-access" for f in app.view()["fields"])
@@ -1403,10 +1417,15 @@ async def test_recent_folder_is_one_picker_and_respects_local_only_source(app, t
         picker = find(view, "favorite")
         assert picker["text"] == "Избранное и недавние папки"
         assert len(picker["options"]) == 2 and "Film [2026]" in picker["options"][0]
-        chosen = await act(app, pilot, "favorite", "choose", 0)
+        await act(app, pilot, "favorite", "choose", 0)
+        chosen = await wait_for_fields(app, pilot, lambda fields:
+                                       "Film [2026]" in fields.get("destination-summary", {}).get("text", ""))
+        assert app.query_one("#destination").value == local
         assert "Film [2026]" in find(chosen, "destination-summary")["text"]
         assert find(chosen, "favorite")["index"] == -1
-        on_drive = await act(app, pilot, "source-kind", "choose", 3)
+        await act(app, pilot, "source-kind", "choose", 3)
+        on_drive = await wait_for_fields(app, pilot, lambda fields:
+                                         fields.get("favorite", {}).get("options") == picker["options"][:1])
         assert find(on_drive, "favorite")["options"] == picker["options"][:1]
         save_config(dict(favorites=[cloud], recent=[]))
         app.refresh_recent_destinations(local_only=True)
