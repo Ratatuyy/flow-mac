@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -189,22 +190,31 @@ async def test_new_release_requires_confirmation_and_handles_error(monkeypatch):
     monkeypatch.setattr(updates, "apply_release", apply)
     app = FlowApp()
     async with app.run_test(size=(80, 26)) as pilot:
+        async def wait_for(condition):
+            async with asyncio.timeout(6):
+                while not condition():
+                    await pilot.pause(.03)
+
+        initial = app.screen
         app.query_one("#tabs", TabbedContent).active = "settings"
-        await pilot.pause(.25)
+        await pilot.pause()
         app.query_one("#release-check").press()
-        await pilot.pause(.25)
-        assert app.query_one("#release-install").display
-        app.query_one("#release-install").press()
-        await pilot.pause(.2)
+        install = app.query_one("#release-install")
+        await wait_for(lambda: install.display)
+        assert Database().setting("available_release", "") == "v3.0.0"
+        install.press()
+        await wait_for(lambda: app.screen is not initial and app.screen.query("#install-yes"))
         await pilot.press("escape")
+        await wait_for(lambda: app.screen is initial)
         assert calls == []
-        app.query_one("#release-install").press()
-        await pilot.pause(.2)
+        install.press()
+        await wait_for(lambda: app.screen is not initial and app.screen.query("#install-yes"))
         app.screen.query_one("#install-yes").press()
-        await pilot.pause(.25)
+        await wait_for(lambda: not app.screen.query_one("#install-yes").display)
         assert calls == ["v3.0.0"]
-        assert not app.screen.query_one("#install-yes").display
+        assert "Очередь занята" in str(app.screen.query_one("#install-progress").render())
         await pilot.press("escape")
+        await wait_for(lambda: app.screen is initial)
 
 
 def test_image_must_match_release_digest_before_open(tmp_path, monkeypatch):
