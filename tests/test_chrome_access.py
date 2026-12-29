@@ -118,6 +118,8 @@ def test_picker_rechecks_access_in_fresh_process_only_on_success(bound, monkeypa
 def test_mac_bookmark_round_trip_on_synthetic_folder(bound):
     import ctypes as c
     import os
+    bound = bound / "Тестовый профиль"
+    bound.mkdir()
     with access._foundation() as send:
         name = c.c_void_p(send("NSString", "stringWithUTF8String:", c.c_char_p(os.fsencode(bound))))
         url = send("NSURL", "fileURLWithPath:isDirectory:", name, c.c_bool(True))
@@ -126,3 +128,13 @@ def test_mac_bookmark_round_trip_on_synthetic_folder(bound):
         assert access._readable(bound)
     with pytest.raises(ValueError), access._resolve(bound.parent, data):
         pytest.fail("bookmark granted a different folder")
+
+
+def test_similarly_named_folders_and_aliases_are_rejected(bound):
+    other = bound.with_name(bound.name + " 2")
+    other.mkdir()
+    alias = bound.with_name("alias")
+    alias.symlink_to(bound, target_is_directory=True)
+    assert access._same_folder(bound, bound)
+    assert not access._same_folder(other, bound)
+    assert not access._same_folder(alias, bound)

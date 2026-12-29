@@ -184,6 +184,18 @@ def _path(send, url):
     return Path(os.fsdecode(raw))
 
 
+def _same_folder(path, folder):
+    # NSURL can decompose letters in a macOS home directory. Only accept a
+    # different spelling if it is canonically equivalent AND the same inode.
+    import unicodedata
+    if path.resolve() != path or folder.resolve() != folder:
+        return False
+    return path == folder or (
+        unicodedata.normalize("NFC", str(path)) == unicodedata.normalize("NFC", str(folder))
+        and path.samefile(folder)
+    )
+
+
 def _choose(folder):
     import ctypes as c
     c.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
@@ -207,9 +219,9 @@ def _choose(folder):
             return None
         selected = send(dialog, "URL")
         path = _path(send, selected)
-        if path != folder or path.resolve() != folder:
+        if not _same_folder(path, folder):
             return path, b""
-        return path, _bookmark(send, selected)
+        return folder, _bookmark(send, selected)
 
 
 def _bookmark(send, url):
@@ -233,7 +245,7 @@ def _resolve(folder, data):
         url = send("NSURL", "URLByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:",
                    c.c_void_p(blob), c.c_ulong((1 << 10) | (1 << 9) | (1 << 8)),
                    c.c_void_p(), c.pointer(stale), c.c_void_p())
-        if (stale.value or _path(send, url) != folder or folder.resolve() != folder
+        if (stale.value or not _same_folder(_path(send, url), folder)
                 or not send(url, "startAccessingSecurityScopedResource", result=c.c_bool)):
             raise ValueError("denied or moved")
         try:
