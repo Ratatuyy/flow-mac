@@ -22,6 +22,7 @@ class DriveRanges:
         self.size = info['Size']
         self.refresh_lock = threading.Lock()
         self.on_bytes = None
+        self.preview_client = None
 
     def close(self):
         self.drive.close()
@@ -47,12 +48,13 @@ class DriveRanges:
             request_end = min(end, offset + WINDOW - 1)
             used_token = self.drive.token
             try:
-                with self.drive.client.stream('GET', self.url, params={'alt': 'media'},
+                with (self.preview_client or self.drive.client).stream('GET', self.url, params={'alt': 'media'},
                         headers={'Authorization': 'Bearer ' + used_token, 'Range': f'bytes={offset}-{request_end}',
-                                 # A reused Drive media connection can become much slower
-                                 # than a new one. Retire it after this bounded range;
-                                 # metadata and resumable uploads keep their own pools.
-                                 'Connection': 'close', 'Accept-Encoding': 'identity'}, timeout=min(15, remaining)) as response:
+                                 # Long media transfers retire slow connections after each range.
+                                 # Tiny previews use a dedicated, bounded keep-alive pool.
+                                 'Connection': 'keep-alive' if self.preview_client else 'close',
+                                 'Accept-Encoding': 'identity'},
+                        timeout=min(5 if self.preview_client else 15, remaining)) as response:
                     if response.status_code == 401:
                         with self.refresh_lock:
                             if self.drive.token == used_token:

@@ -98,24 +98,28 @@ def test_frame_key_bound_to_video_budget_and_live_access(watching, library):
     assert client.post("/api/frame", params={**params, "token": "bad"}, json=data).status_code == 403
     assert client.post("/api/frame", json=data).status_code == 400
     old = issue()
+    assert client.post("/api/frame-sample", params=params, json=dict(data, lane=1)).status_code == 400
+    assert server.frames.lanes[0].index is None
     current = issue()
     assert read(old).status_code == 403
     assert read(current).content == library.payload[4:12]
-    assert server.frame.remaining == 12 * 1024**2 - 8
-    server.frame.remaining = 0
+    frame = server.frames.lanes[0]
+    assert frame.remaining == 12 * 1024**2 - 8
+    frame.remaining = 0
     assert read(current).status_code == 403
     current = issue()
+    frame = server.frames.lanes[0]
     header = client.get("/frame-media", params={"key": current}, headers={"Range": "bytes=0-127"})
     assert header.content == library.payload[:128]
     assert read(current).content == library.payload[4:12]
     assert library.ranges == [(4, 11), (0, 127)]  # seek within the same header
-    assert server.frame.remaining == 12 * 1024**2 - 136
+    assert frame.remaining == 12 * 1024**2 - 136
     library.movie["capabilities"]["canDownload"] = False
     assert not read(current).is_success
     assert library.ranges == [(4, 11), (0, 127)]
-    server.frame.deadline = 0
+    frame.deadline = 0
     server.service_actions()
-    assert not server.frame.header
+    assert not frame.header
     assert read(current).status_code == 403
 
 

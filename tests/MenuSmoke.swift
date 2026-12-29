@@ -282,10 +282,10 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     }
     guard let image = frame(jpeg) else { preconditionFailure("Valid JPEG dropped") }
     precondition(frame("") == nil && frame("invalid") == nil)
-    var requests: [(id: String, time: Double?)] = []
-    hub.frameFixture = { id, screen, time in
+    var requests: [(id: String, time: Double?, lane: Int)] = []
+    hub.frameFixture = { id, screen, time, lane in
         precondition(screen == "scrub")
-        requests.append((id, time))
+        requests.append((id, time, lane))
     }
     defer { hub.movieFrames.clear(); hub.frameFixture = nil }
     let state = """
@@ -360,6 +360,62 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(requests.count == 7 && requests[6].id == requests[5].id && requests[6].time == nil)
     hub.movieFrames.receive(requests[5].id, image)
     precondition(hub.movieFrames.image == nil, "A cancelled cloud frame leaked into the next screen")
+    precondition(requests.allSatisfy { $0.lane == 0 }, "Unexpected speculative frame on a single hover")
+
+    // Simulate a 50 Hz sweep, with both Drive reads outstanding for its duration.
+    requests.removeAll()
+    func sweep(_ seconds: Double, _ now: Double) {
+        hub.movieFrames.aim(at: seconds, screen: "scrub", source: "drive", duration: 120, now: now)
+    }
+    for i in 0...30 {
+        sweep(10 + Double(i) * 1.2, Double(i) * 0.02)
+        if i < 5 { precondition(requests.isEmpty, "A passing pointer started a Drive read") }
+        if i < 17 { precondition(requests.count <= 1, "Drive probes were not throttled") }
+    }
+    precondition(requests.map(\.lane) == [1, 2], "Overlapping probes or no frames during a continuous sweep")
+    let first = requests[0], second = requests[1]
+    precondition(first.time! > 16 && second.time! > first.time! && second.time! < 120)
+    sweep(first.time!, 0.62)
+    hub.movieFrames.receive(first.id, image)
+    precondition(hub.movieFrames.image === image)
+    try? await Task.sleep(nanoseconds: 180_000_000)
+    precondition(requests.count == 3 && requests[2].lane == 0 && requests[2].time == first.time,
+                 "A fast keyframe was mistaken for an exact frame")
+    let exact = bitmap.cgImage!
+    hub.movieFrames.receive(requests[2].id, exact)
+    sweep(second.time!, 0.9)
+    try? await Task.sleep(nanoseconds: 180_000_000)
+    precondition(requests.count == 4 && requests[3].lane == 0 && requests[3].time == second.time)
+    hub.movieFrames.receive(requests[3].id, exact)
+    hub.movieFrames.receive(second.id, image)
+    precondition(hub.movieFrames.image === exact, "A late probe superseded the settled frame")
+
+    for i in 0...14 { sweep(second.time! - Double(i), 1.2 + Double(i) * 0.02) }
+    precondition(requests.count == 5 && requests[4].lane == 1 && requests[4].time! < first.time!,
+                 "Drive prediction did not reverse with the pointer")
+    sweep(first.time!, 1.5)
+    try? await Task.sleep(nanoseconds: 170_000_000)
+    precondition(requests.count == 5 && hub.movieFrames.image === exact, "Return sweep missed the exact cache")
+    hub.movieFrames.leave("scrub")
+    precondition(requests.count == 6 && requests[5].id == requests[4].id &&
+                 requests[5].lane == requests[4].lane && requests[5].time == nil)
+    hub.movieFrames.receive(requests[4].id, image)
+    sweep(first.time!, 2)
+    precondition(hub.movieFrames.image == nil, "Hover reused a cancelled or previously cached Drive frame")
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    hub.movieFrames.receive(requests.last!.id, exact)
+    let still = requests.count
+    try? await Task.sleep(nanoseconds: 460_000_000)
+    precondition(requests.count == still + 2 && requests.suffix(2).map(\.lane) == [1, 2])
+    let left = requests[still], right = requests[still + 1]
+    sweep(left.time!, 3)
+    hub.movieFrames.receive(left.id, image)
+    precondition(hub.movieFrames.image === image)
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    precondition(requests.last?.lane == 0)
+    hub.movieFrames.receive(requests.last!.id, nil)
+    hub.movieFrames.receive(right.id, image)
+    precondition(hub.movieFrames.image == nil, "Failed exact seek left an approximate frame on screen")
 }
 
 @MainActor private func verifyHistory(_ panel: NSPanel, model: Model) async {

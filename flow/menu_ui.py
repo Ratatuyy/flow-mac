@@ -1143,7 +1143,7 @@ async def serve(app, stream, send):
                     # or a tab change) before acknowledging a native edit.
                     interactive_until = time.monotonic() + .5
                     await asyncio.sleep(.012 if request.get("op") in ("press", "choose", "check", "drop") else 0)
-            if frames.task and not frames.visible():
+            if frames.screen is not None and not frames.visible():
                 await frames.stop()
             # This independent message cannot acknowledge a form edit or
             # change the current tab. It also works with the panel closed.

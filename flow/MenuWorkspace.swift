@@ -264,19 +264,19 @@ enum WorkspaceEvent: Decodable {
     var progressChanged: () -> Void = {}
     private let writes = DispatchQueue(label: "flow.menu.actions")
     #if FLOW_SMOKE
-    var frameFixture: ((String, String, Double?) -> Void)?
+    var frameFixture: ((String, String, Double?, Int) -> Void)?
     #endif
     // Frame requests are transient, independent of form edits and their acknowledgements.
-    lazy var movieFrames = MovieFrames { [weak self] id, screen, seconds in
+    lazy var movieFrames = MovieFrames { [weak self] id, screen, seconds, lane in
         guard let self else { return }
         #if FLOW_SMOKE
         if let frameFixture = self.frameFixture {
-            frameFixture(id, screen, seconds)
+            frameFixture(id, screen, seconds, lane)
             return
         }
         #endif
         guard let input = self.input else { return }
-        let request: [String: Any] = ["op": "watch-frame", "id": id, "screen": screen,
+        let request: [String: Any] = ["op": "watch-frame", "id": id, "screen": screen, "lane": lane,
                                       "value": seconds.map { $0 as Any } ?? NSNull()]
         guard var line = try? JSONSerialization.data(withJSONObject: request) else { return }
         line.append(10)
@@ -2882,34 +2882,74 @@ private struct TimelineFill: View, Animatable {
     }
 }
 
-// One outstanding decode. Local scrubbing samples the latest pointer position
-// without queuing intervening seeks. Drive waits for a short pause first.
+// Lane 0 always belongs to the requested position. While moving over a video
+// on the user's Drive, two extra lanes can sample keyframes along the gesture.
 @MainActor final class MovieFrames: ObservableObject {
     private struct Sample {
         let time: Double
         let image: CGImage
+        let approximate: Bool
+    }
+    private struct Request {
+        let id = UUID().uuidString
+        let time: Double
+    }
+    private struct Sweep {
+        var start = 0.0
+        var previous = -Double.infinity
+        var speed = 0.0
+        var lastProbe = -Double.infinity
+        var count = 0
+
+        mutating func track(_ seconds: Double, from previousTime: Double?, duration: Double, now: Double) -> Double? {
+            let dt = now - previous
+            previous = now
+            guard let previousTime, dt < 0.10 else {
+                start = now
+                speed = 0
+                count = 0
+                return nil
+            }
+            let velocity = (seconds - previousTime) / max(dt, 1.0 / 120)
+            // Stop predicting in the old direction as soon as the pointer turns.
+            let weight = speed * velocity <= 0 ? 1 : min(1, dt / 0.09)
+            speed += (velocity - speed) * weight
+            guard now - start >= 0.095, now - lastProbe >= 0.23, count < 20 else { return nil }
+            // Aim ahead by roughly one warm Drive read. Taper the lead near
+            // either end so the targets don't all pile up at the same frame.
+            let room = speed > 0 ? duration - 0.1 - seconds : seconds
+            let lead = min(abs(speed) * 0.78, duration * 0.36, room * 0.65)
+            guard lead > duration * 0.01 else { return nil }
+            return seconds + (speed > 0 ? lead : -lead)
+        }
     }
     @Published private var sample: Sample?
     var image: CGImage? { sample?.image }
-    private let send: (String, String, Double?) -> Void
+    private let send: (String, String, Double?, Int) -> Void
     private var screen = ""
     private var target: Double?
-    private var request: (id: String, time: Double)?
+    private var pending: [Int: Request] = [:]
+    private var sweep = Sweep()
     private var timer: Task<Void, Never>?
     private var source = ""
     private var local: Bool { source == "local" }
     private var recent: [Sample] = []
     private var lastStart = -Double.infinity
     private var neighborhood: Double = 0
+    private var failed = false
+    private var duration = 0.0
+    private var neighbors: Task<Void, Never>?
+    private var firstStop = true
 
-    init(send: @escaping (String, String, Double?) -> Void) { self.send = send }
+    init(send: @escaping (String, String, Double?, Int) -> Void) { self.send = send }
 
     func distant(from seconds: Double) -> Bool {
         guard let sample else { return false }
         return abs(sample.time - seconds) > neighborhood
     }
 
-    func aim(at seconds: Double, screen: String, source: String, duration: Double) {
+    func aim(at seconds: Double, screen: String, source: String, duration: Double,
+             now: Double = ProcessInfo.processInfo.systemUptime) {
         guard seconds.isFinite, seconds >= 0 else { return }
         if screen != self.screen || source != self.source {
             clear()
@@ -2918,21 +2958,32 @@ private struct TimelineFill: View, Animatable {
         }
         // Allow for pointer travel during one local decode. A jump across the movie must
         // never publish a late thumbnail from a distant part of the file.
-        neighborhood = max(0.25, duration / (local ? 12 : 25))
+        neighborhood = max(0.25, duration * (local ? 1.0 / 12 : source == "drive" ? 0.06 : 0.04))
         let matches: (Double) -> Bool = { abs($0 - seconds) < 1.0 / 60 }
         if let target, matches(target) { return }
+        let previous = target
+        neighbors?.cancel()
+        neighbors = nil
+        self.duration = duration
         target = seconds
+        failed = false
         if !local {
             timer?.cancel()
             timer = nil
         }
-        if let request, matches(request.time) { return }
-        if let sample, matches(sample.time) {
-            cancel()
+        if source == "drive" {
+            if let ahead = sweep.track(seconds, from: previous, duration: duration, now: now) {
+                probe(ahead, duration: duration)
+            }
+            showNearest(to: seconds)
+        }
+        if let request = pending[0], matches(request.time) { return }
+        if let sample, !sample.approximate, matches(sample.time) {
+            cancelExact()
             return
         }
-        if let index = recent.lastIndex(where: { matches($0.time) }) {
-            cancel()
+        if let index = recent.lastIndex(where: { !$0.approximate && matches($0.time) }) {
+            cancelExact()
             let hit = recent.remove(at: index)
             recent.append(hit)
             sample = hit
@@ -2941,52 +2992,110 @@ private struct TimelineFill: View, Animatable {
         schedule()
     }
 
+    private func probe(_ time: Double, duration: Double) {
+        guard let target, let lane = (1...2).first(where: { pending[$0] == nil }) else { return }
+        // Sample distinct parts of a fast sweep. As the pointer slows at an
+        // edge, fill a gap on the path instead of refetching the same scene.
+        let spacing = max(0.05, min(duration * 0.055, abs(sweep.speed) * 0.22))
+        let candidates = [time, (time + target) / 2, target]
+        guard let point = candidates.first(where: { point in
+            !pending.values.contains { abs($0.time - point) < spacing } &&
+            !recent.contains { abs($0.time - point) < spacing }
+        }) else { return }
+        firstStop = false
+        sweep.lastProbe = sweep.previous
+        sweep.count += 1
+        start(point, lane: lane)
+    }
+
+    // Only after the first successful still and a deliberate hold. At the
+    // edges, both neighbors can be on the longer side of the timeline.
+    private func warmNeighbors(at time: Double) {
+        guard firstStop, duration >= 30 else { return }
+        firstStop = false
+        neighbors = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            guard let self, !Task.isCancelled, self.target == time else { return }
+            let step = self.duration * 0.105
+            let positions = time < 2 * step ? [time + step, time + 2 * step] :
+                time > self.duration - 2 * step ? [time - step, time - 2 * step] : [time - step, time + step]
+            for (offset, position) in positions.enumerated() {
+                self.start(position, lane: offset + 1)
+            }
+        }
+    }
+
+    // Prefer the closest frame, not the most recently delivered one. If the
+    // pointer has stopped, a late keyframe must never replace an exact hit.
+    private func showNearest(to seconds: Double) {
+        if failed { return }
+        if let sample, !sample.approximate, abs(sample.time - seconds) < 1.0 / 60 { return }
+        guard let nearest = recent.min(by: { abs($0.time - seconds) < abs($1.time - seconds) }),
+              abs(nearest.time - seconds) <= neighborhood else { return }
+        if let sample, abs(sample.time - seconds) <= abs(nearest.time - seconds) { return }
+        sample = nearest
+    }
+
+    private func start(_ time: Double, lane: Int) {
+        let request = Request(time: time)
+        pending[lane] = request
+        send(request.id, screen, time, lane)
+    }
+
     private func schedule() {
-        guard timer == nil, !local || request == nil else { return }
+        guard timer == nil, !local || pending[0] == nil else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - lastStart
-        let delay = local ? max(lastStart.isFinite ? 0 : 0.012, 1.0 / 18 - elapsed) : 0.165
+        let delay = local ? max(lastStart.isFinite ? 0 : 0.012, 1.0 / 18 - elapsed) : (source == "drive" ? 0.1 : 0.165)
         timer = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) } catch { return }
             guard let self, let time = self.target, !Task.isCancelled else { return }
             self.timer = nil
             // During the dwell, moving back to the in-flight Drive frame can
             // reuse it. Only cancel when the replacement is actually needed.
-            if let old = self.request { self.send(old.id, self.screen, nil) }
-            let id = UUID().uuidString
-            self.request = (id, time)
+            if let old = self.pending[0] { self.send(old.id, self.screen, nil, 0) }
             self.lastStart = ProcessInfo.processInfo.systemUptime
-            self.send(id, self.screen, time)
+            self.start(time, lane: 0)
         }
     }
 
     func receive(_ id: String, _ result: CGImage?) {
-        guard let pending = request, pending.id == id, let target else { return }
-        request = nil
-        let distance = abs(target - pending.time)
-        let exact = distance < 1.0 / 60
+        guard let (lane, request) = pending.first(where: { $0.value.id == id }), let target else { return }
+        pending[lane] = nil
+        let distance = abs(target - request.time)
+        let exact = lane == 0 && distance < 1.0 / 60
         if let result {
-            let frame = Sample(time: pending.time, image: result)
+            let frame = Sample(time: request.time, image: result, approximate: lane != 0)
             if local || source == "drive" {
-                if recent.count >= (local ? 24 : 6) { recent.removeFirst() }
+                if recent.count >= 24 { recent.removeFirst() }
                 recent.append(frame)
             }
+            if exact && source == "drive" { warmNeighbors(at: target) }
             if exact || (local && distance <= neighborhood) { sample = frame }
+            else if source == "drive" { showNearest(to: target) }
         } else if exact {
+            // If the exact frame is unavailable, an old keyframe must not
+            // suddenly appear to be the final result for this timestamp.
+            failed = true
             sample = nil
         }
         if !exact && local { schedule() }
     }
 
-    private func cancel() {
+    private func cancelExact() {
         timer?.cancel()
         timer = nil
-        if let request { send(request.id, screen, nil) }
-        request = nil
+        if let request = pending.removeValue(forKey: 0) { send(request.id, screen, nil, 0) }
     }
 
     func leave(_ screen: String) {
         guard self.screen == screen else { return }
-        cancel()
+        cancelExact()
+        for (lane, request) in pending { send(request.id, screen, nil, lane) }
+        pending.removeAll()
+        neighbors?.cancel()
+        neighbors = nil
+        firstStop = true
+        sweep = Sweep()
         target = nil
         if !local { recent.removeAll() }
         if sample != nil { sample = nil }

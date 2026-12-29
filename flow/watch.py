@@ -188,13 +188,14 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if parsed.path == "/frame-media" and self.command in ("GET", "HEAD"):
             from .watch_library import share_params
-            frame = getattr(self.server, "frame", None)
-            if not frame or not frame.accept(query.get("key", [""])[0]):
+            frame = self.server.frames.lookup(query.get("key", [""])[0])
+            if not frame:
                 self.reply(403, {})
                 return None
             # The scoped key grants only this lease, never arbitrary paths
             # or a caller-supplied share, root or prepared cache key.
             self.frame = frame
+            self.frame_sequence = frame.sequence
             self.root = frame.root
             self.share_args = share_params(frame.root)
             return parsed, query
@@ -324,16 +325,17 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             elif parsed.path == "/frame-media":
-                if not self.server.frame_slots.acquire(timeout=.25):
+                slots = self.server.probe_slots if self.frame.lane else self.server.frame_slots
+                if not slots.acquire(timeout=.25):
                     self.reply(429, {})
                     return
                 try:
-                    if self.server.frame is not self.frame or time.monotonic() >= self.frame.deadline:
+                    if not self.server.frames.active(self.frame):
                         self.reply(404, {})
                         return
                     self.media(self.frame.rel, frame=self.frame)
                 finally:
-                    self.server.frame_slots.release()
+                    slots.release()
             elif parsed.path == "/media":
                 self.media(
                     safe_relative(q.get("path", [""])[0]), prefill=(16 if q.get("prebuffer") == ["1"] else 1) * 1024**2,
@@ -409,7 +411,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data = json.loads(self.rfile.read(length))
-            if parsed.path == "/api/frame":
+            if parsed.path in ("/api/frame", "/api/frame-sample"):
                 from .safety import remote
                 from .watch_frames import FrameLease
                 from .watch_library import VIDEO
@@ -419,8 +421,14 @@ class Handler(BaseHTTPRequestHandler):
                         or data["size"] <= 0):
                     self.reply(400, {})
                     return
-                frame = FrameLease(self.root, rel, data["size"], data.get("id"))
-                self.server.frame = frame
+                lane = data.get("lane", 0)
+                sample = parsed.path == "/api/frame-sample"
+                if (type(lane) is not int or lane not in (0, 1, 2) or bool(lane) != sample
+                        or (sample and (self.share_args or not isinstance(data.get("id"), str) or not data["id"]))):
+                    self.reply(400, {})
+                    return
+                frame = FrameLease(self.root, rel, data["size"], data.get("id"), lane)
+                self.server.frames.issue(frame)
                 self.reply(200, {"key": frame.key})
             elif parsed.path == "/api/browser-sample":
                 rel = safe_relative(str(data["path"]))
@@ -812,7 +820,9 @@ class WatchServer(ThreadingHTTPServer):
         self.prepared = WatchCache()
         from .playback_stats import PlaybackStats
         self.playback = PlaybackStats()
-        self.frame = None
+        from .watch_frames import FramePool
+        self.frames = FramePool()
+        self.probe_slots = threading.BoundedSemaphore(4)
         self.frame_slots = threading.BoundedSemaphore(2)
         self.info_slot = threading.BoundedSemaphore(1)
         from .folder_totals import FolderTotals
@@ -822,15 +832,14 @@ class WatchServer(ThreadingHTTPServer):
         self.last_expire = 0
 
     def service_actions(self):
-        frame = self.frame
-        if frame and time.monotonic() >= frame.deadline and frame.header:
-            with frame.lock:
-                frame.header = b""
+        self.frames.expire()
         if time.monotonic() - self.last_expire > 15:
             self.browser.expire()
             self.last_expire = time.monotonic()
 
     def server_close(self):
+        if hasattr(self, 'frames'):
+            self.frames.client.close()
         if hasattr(self, 'folder_totals'):
             self.folder_totals.close()
         if hasattr(self, 'browser'):

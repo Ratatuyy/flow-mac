@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import os
 import re
 import secrets
@@ -16,6 +17,62 @@ from .config import tool
 from .watch_library import local_item, media_kind, share_params
 
 HEADER_SIZE = 256 * 1024
+INDEX_LIMIT = 8 * 1024**2
+
+
+def mp4_header(data):
+    """Estimate how much of a front-loaded MP4 index ffmpeg will need next."""
+    if data[4:8] != b"ftyp":
+        return 0
+    pos = 0
+    for _ in range(8):
+        if pos + 8 > len(data):
+            break
+        length = int.from_bytes(data[pos:pos + 4], "big")
+        if length < 8 or pos + length > INDEX_LIMIT:
+            break
+        if data[pos + 4:pos + 8] == b"moov":
+            return pos + length
+        pos += length
+    return 0
+
+
+class FrameIndex:
+    """One file's demuxer probes in RAM. Never a persistent movie or shared-link cache."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.identity = None
+        self.head, self.tail = bytearray(), bytearray()
+        self.offset = 0
+
+    def read(self, identity, start, count):
+        with self.lock:
+            if identity != self.identity:
+                return b""
+            if start < len(self.head):
+                return self.head[start:start + count]
+            if start >= self.offset:
+                pos = start - self.offset
+                return self.tail[pos:pos + count]
+            return b""
+
+    def extend(self, identity, start, block, size):
+        # MP4 sample tables and Matroska cues often live at the end.
+        # Bound both ends, including long HD movies with large sample tables.
+        limit = INDEX_LIMIT
+        with self.lock:
+            if identity != self.identity:
+                self.identity = identity
+                self.head, self.tail = bytearray(), bytearray()
+                self.offset = size
+            if start < limit and start <= len(self.head):
+                self.head += block[len(self.head) - start:limit - start]
+            elif start >= size - limit:
+                if start < self.offset:
+                    self.offset, self.tail = start, bytearray()
+                pos = start - self.offset
+                if pos <= len(self.tail):
+                    self.tail += block[len(self.tail) - pos:limit - pos]
 
 
 class FrameLease:
@@ -24,12 +81,18 @@ class FrameLease:
     A decoder usually seeks to the header, the index and then a keyframe.
     Account for all its HTTP ranges together, including overlapping reads.
     """
-    def __init__(self, root, rel, size, file_id):
+    def __init__(self, root, rel, size, file_id, lane=0):
         self.root, self.rel = root, rel
         self.size, self.file_id = size, file_id
+        self.lane = lane
+        self.index = None
         self.key = secrets.token_hex(24)
         self.deadline = time.monotonic() + 8
         self.remaining = 12 * 1024**2
+        self.network_budget = (3 if lane else 12) * 1024**2
+        # ffmpeg may keep the previous socket open until the next seek
+        # responds. Stop feeding it when the new request is accepted.
+        self.sequence = 0
         self.requests = 8
         self.header = b""
         self.identity = None
@@ -41,11 +104,15 @@ class FrameLease:
                     or time.monotonic() >= self.deadline or not self.requests or not self.remaining):
                 return False
             self.requests -= 1
+            self.sequence += 1
             return True
 
-    def take(self, count):
+    def take(self, count, *, network=False):
         with self.lock:
             amount = min(self.remaining, count)
+            if network:
+                amount = min(amount, self.network_budget)
+                self.network_budget -= amount
             self.remaining -= amount
             return amount
 
@@ -58,13 +125,51 @@ class FrameLease:
                 self.header += block[:HEADER_SIZE - start]
 
 
+class FramePool:
+    """One exact seek and two bounded in-motion probes for the same private file."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.lanes = {}
+        self.client = httpx.Client(trust_env=False, follow_redirects=False,
+                                   limits=httpx.Limits(max_connections=6, max_keepalive_connections=3))
+
+    def issue(self, frame):
+        with self.lock:
+            same = next((old for old in self.lanes.values()
+                         if old.deadline > time.monotonic() and old.file_id and
+                         (old.root, old.rel, old.size, old.file_id) ==
+                         (frame.root, frame.rel, frame.size, frame.file_id)), None)
+            owned = frame.file_id and not share_params(frame.root)
+            if not (same and owned):
+                self.lanes.clear()
+            if owned:
+                frame.index = same.index if same else FrameIndex()
+            self.lanes[frame.lane] = frame
+
+    def lookup(self, key):
+        with self.lock:
+            return next((frame for frame in self.lanes.values() if frame.accept(key)), None)
+
+    def active(self, frame):
+        with self.lock:
+            return self.lanes.get(frame.lane) is frame and time.monotonic() < frame.deadline
+
+    def expire(self):
+        with self.lock:
+            for lane, frame in list(self.lanes.items()):
+                if time.monotonic() >= frame.deadline:
+                    with frame.lock:
+                        frame.header = b""
+                    del self.lanes[lane]
+
+
 def frame_blocks(handler, frame, path, info, access, local, start, count):
     """Follow decoder seeks sequentially. Drop a superseded fetch even during a Drive retry."""
     from .drive_stream import drive_ranges, shared_ranges
 
     class Stop:
         def is_set(self):
-            return (time.monotonic() >= frame.deadline or handler.server.frame is not frame
+            return (not handler.server.frames.active(frame) or handler.frame_sequence != frame.sequence
                     or handler.disconnected())
 
         def wait(self, seconds):
@@ -86,39 +191,61 @@ def frame_blocks(handler, frame, path, info, access, local, start, count):
                 yield block
                 count -= len(block)
         return
-    # Shared access was rechecked for this HTTP request, including a hit.
-    identity = (info.get("ID"), info.get("ModTime"))
-    with frame.lock:
-        header = frame.header if frame.identity == identity else b""
-    if start < len(header):
-        amount = frame.take(min(count, len(header) - start))
-        if not amount:
-            return
-        yield header[start:start + amount]
-        start += amount
-        count -= amount
-        if not count or stop.wait(.008):
-            return
     source = shared_ranges(info, access) if access else drive_ranges(path, info)
-    if source:
-        try:
-            # Reserve each range before requesting it. The initial probe is
-            # often abandoned as soon as ffmpeg finds the container index.
-            chunk = HEADER_SIZE if not start else 1024**2
-            while not stop.is_set() and (amount := frame.take(min(count, chunk))):
-                for block in source.iter_range(start, amount, stop):
-                    if start < HEADER_SIZE:
-                        frame.remember(identity, start, block)
-                    yield block
-                    start += len(block)
-                    count -= len(block)
-                # Let a decoder that just read the index close its socket
-                # before committing to the first large media request.
-                if chunk == HEADER_SIZE and count and stop.wait(.008):
+    if not source:
+        return
+    try:
+        identity = (info.get("ID"), info.get("ModTime"))
+        index = frame.index
+        if index and identity[1] and not access and getattr(source, "drive", None):
+            # Read the current account for each seek before reusing private bytes.
+            # Only the connection pool lives longer than a file. Never store auth
+            # or shared resource headers on that pool.
+            identity += (source.drive.account, hashlib.sha256(source.drive.token.encode()).digest())
+            source.preview_client = handler.server.frames.client
+            cached = index.read(identity, start, count)
+        else:
+            # Shared access was rechecked for this request, even for a hit.
+            index = None
+            with frame.lock:
+                cached = frame.header[start:start+count] if frame.identity == identity else b""
+        header_end = mp4_header(cached) if not start and index else 0
+        if cached:
+            for offset in range(0, len(cached), 64 * 1024):
+                if stop.is_set():
                     return
-                chunk = min(chunk * 4, 2 * 1024**2)
-        finally:
-            source.close()
+                amount = frame.take(min(64 * 1024, len(cached) - offset))
+                if not amount:
+                    return
+                yield cached[offset:offset + amount]
+                start += amount
+                count -= amount
+            if not count or stop.wait(.065):
+                return
+        # A tiny post-probe wait avoids wasting a round trip if ffmpeg has
+        # already sought elsewhere or has enough bytes to decode the frame.
+        chunk = HEADER_SIZE if not start else (768 * 1024 if frame.lane else 2 * 1024**2)
+        while not stop.is_set():
+            # A single read for the rest of moov avoids repeated round trips.
+            wanted = header_end + HEADER_SIZE - start if start < header_end else chunk
+            amount = frame.take(min(count, wanted), network=True)
+            if not amount:
+                return
+            for block in source.iter_range(start, amount, stop):
+                if not start and index:
+                    header_end = mp4_header(block)
+                if index:
+                    index.extend(identity, start, block, frame.size)
+                elif start < HEADER_SIZE:
+                    frame.remember(identity, start, block)
+                yield block
+                start += len(block)
+                count -= len(block)
+            if count and stop.wait(.065):
+                return
+            chunk = min(chunk * 4, 2 * 1024**2)
+    finally:
+        source.close()
 
 
 def frame_source(screen):
@@ -143,7 +270,7 @@ def _file(root, entry):
     return None
 
 
-async def _url(root, entry):
+async def _url(root, entry, lane=0):
     from .watch import address
 
     # A previous Watch process may still be playing. Do not restart it or
@@ -153,8 +280,11 @@ async def _url(root, entry):
         return None
     async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
         result = await client.post(
-            base + "/api/frame", params={"token": query.removeprefix("token="), **share_params(root)},
-            json={"path": entry["rel"], "root": root, "size": entry["Size"], "id": entry.get("ID")})
+            # Older servers understand only exact seeks. A separate route
+            # means a probe cannot invalidate their active decoder.
+            base + ("/api/frame-sample" if lane else "/api/frame"),
+            params={"token": query.removeprefix("token="), **share_params(root)},
+            json={"path": entry["rel"], "root": root, "size": entry["Size"], "id": entry.get("ID"), "lane": lane})
         if result.is_success:
             key = result.json().get("key")
             if isinstance(key, str) and re.fullmatch("[0-9a-f]{48}", key):
@@ -162,21 +292,23 @@ async def _url(root, entry):
     return None
 
 
-async def extract(root, entry, local, seconds):
+async def extract(root, entry, local, seconds, *, lane=0):
     async with asyncio.timeout(3 if local else 8):
         ffmpeg = tool("ffmpeg")
-        source = await asyncio.to_thread(_file, root, entry) if local else await _url(root, entry)
+        source = await asyncio.to_thread(_file, root, entry) if local else await _url(root, entry, lane)
         if not source:
             return b""
         # Allow containers, not playlists or external references. Never
         # combine local-file and network access in one decoder.
         args = [
-            ffmpeg, "-nostdin", "-v", "error", "-filter_threads", "1", "-threads", "3",
+            ffmpeg, "-nostdin", "-v", "error", "-filter_threads", "1", "-threads", "1" if lane else "3",
             "-protocol_whitelist", "file" if local else "http,tcp",
             "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts",
-            "-probesize", "262144", "-analyzeduration", "500000",
+            "-probesize", "262144" if local else "65536", "-analyzeduration", "500000" if local else "50000",
+            *(["-noaccurate_seek"] if lane else []),
             "-ss", f"{seconds:.3f}", "-i", "/dev/fd/0" if local else source, "-map", "0:V:0", "-an", "-sn", "-dn",
             "-frames:v", "1", "-vf", "scale=320:180:force_original_aspect_ratio=decrease:flags=fast_bilinear",
+            *(["-fps_mode", "passthrough"] if lane else []),
             "-threads", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"]
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy") and k != "FFREPORT"}
         try:
@@ -201,54 +333,69 @@ async def extract(root, entry, local, seconds):
 
 
 class FrameRequests:
-    """A single cancellable operation on the private menu pipe, independent of edit ACKs."""
+    """The current sheet owns every in-flight seek. Edits never wait on a frame."""
     def __init__(self, app, send):
         self.app, self.send = app, send
-        self.task = self.key = self.screen = None
+        self.tasks = {}
+        self.screen = None
 
     def visible(self):
         app = self.app
         return (app.visible_panel and app.screen_stack and app.screen is self.screen
                 and self.screen.is_mounted and not app.picker)
 
-    async def stop(self):
-        if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
-            self.task = self.key = self.screen = None
+    async def stop(self, lane=None):
+        pending = []
+        for slot in list(self.tasks):
+            if lane is None or lane == slot:
+                _, task = self.tasks.pop(slot)
+                task.cancel()
+                pending.append(task)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        if lane is None:
+            self.screen = None
 
     async def submit(self, request):
         from .watch_view import WatchActions
 
         key, seconds = request.get("id"), request.get("value")
+        lane = request.get("lane", 0)
         if not isinstance(key, str) or not re.fullmatch("[a-zA-Z0-9-]{1,64}", key):
             return
+        if type(lane) is not int or lane not in (0, 1, 2):
+            self.send(dict(thumbnail=key, jpeg=""))
+            return
         if seconds is None:
-            if key == self.key:
-                await self.stop()
+            if lane in self.tasks and self.tasks[lane][0] == key:
+                await self.stop(lane)
             return
         app = self.app
         screen = app.screen if app.screen_stack else None
         if (isinstance(screen, WatchActions) and request.get("screen") == app.handle(screen)
-                and frame_source(screen) and type(seconds) in (int, float) and 0 <= seconds <= 7 * 86400):
+                and (source := frame_source(screen)) and (not lane or source == "drive")
+                and type(seconds) in (int, float) and 0 <= seconds <= 7 * 86400):
             duration = ((screen.playback or {}).get("player", {}).get("duration")
                         or (screen.entry.get("Info") or {}).get("duration"))
             if type(duration) in (int, float) and duration > 0 and seconds <= duration:
-                await self.stop()
-                self.key, self.screen = key, screen
+                await self.stop(lane if screen is self.screen else None)
+                self.screen = screen
                 if self.visible():
                     owner = screen.session or screen.browser
                     at = min(seconds, max(0, duration - .1))
-                    self.task = asyncio.create_task(self.load(owner.root, screen.entry, owner.local, at))
+                    task = asyncio.create_task(self.load(key, lane, owner.root, screen.entry, owner.local, at))
+                    self.tasks[lane] = (key, task)
                     return
         self.send(dict(thumbnail=key, jpeg=""))
 
-    async def load(self, root, entry, local, seconds):
+    async def load(self, key, lane, root, entry, local, seconds):
         try:
-            data = await extract(root, entry, local, seconds)
+            extra = {"lane": lane} if lane else {}
+            data = await extract(root, entry, local, seconds, **extra)
         except Exception:
-            # Optional preview only. The existing time label still works if
-            # a codec, network or permission is unavailable. Never log URLs.
+            # Optional preview only. Never log paths or URLs.
             data = b""
-        if self.visible():
-            self.send(dict(thumbnail=self.key, jpeg=base64.b64encode(data).decode("ascii")))
+        if self.tasks.get(lane) == (key, asyncio.current_task()):
+            del self.tasks[lane]
+            if self.visible():
+                self.send(dict(thumbnail=key, jpeg=base64.b64encode(data).decode("ascii")))
