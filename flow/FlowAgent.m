@@ -66,6 +66,10 @@ int main(int argc, const char *argv[]) {
         if (![[launcher stringByResolvingSymlinksInPath] isEqualToString:@FLOW_ENV "/bin/flow"]) return 78;
     }
     if (argc == 2) {
+        if (strcmp(argv[1], "--choose-chrome-folder") == 0)
+            return runFlow("from flow.chrome_access import helper\nraise SystemExit(helper(choose=True))\n");
+        if (strcmp(argv[1], "--check-chrome-folder") == 0)
+            return runFlow("from flow.chrome_access import helper\nraise SystemExit(helper(choose=False))\n");
         if (strcmp(argv[1], "--worker") == 0)
             return runFlow("from flow.worker import worker\nworker()\n");
         if (strcmp(argv[1], "--menu") == 0)

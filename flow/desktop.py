@@ -150,6 +150,11 @@ def launch():
             subprocess.run(["/usr/bin/osascript", "-e", 'on run argv\ndisplay alert "Flow" message (item 1 of argv)\nend run', msg])
             raise SystemExit(1) from None
         return
+    if args in (["--choose-chrome-folder"], ["--check-chrome-folder"]):
+        if current_target(*location()) != exe:
+            raise SystemExit(78)
+        from .chrome_access import helper
+        raise SystemExit(helper(choose=args == ["--choose-chrome-folder"]))
     if args in (["--workspace"], ["--prepare"], ["--menu"], ["--worker"]):
         if current_target(*location()) != exe:
             raise SystemExit(78)

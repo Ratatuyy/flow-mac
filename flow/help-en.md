@@ -149,11 +149,11 @@ Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Ru
 
 ## If YouTube asks you to sign in
 
-Turn on **Use Chrome sign-in first** in **Settings → Diagnostics** to use the dedicated profile straight away for watching and downloading individual YouTube videos over HTTPS. You can quit Chrome after signing in. Full Disk Access is not required. If YouTube expires your session or requests verification, reopen the profile.
+Turn on **Use Chrome sign-in first** in **Settings → Diagnostics** to use the dedicated profile straight away for watching and downloading individual YouTube videos over HTTPS. You can quit Chrome after signing in. If macOS blocks background access, save your Chrome selection and click **Allow Chrome profile access…** in Diagnostics. Select only the suggested “Flow YouTube-…” folder, then click **Check YouTube access**. Cancelling leaves permissions unchanged. macOS may require you to select the folder again after an update. If YouTube expires your session or requests verification, reopen the profile.
 
 Sign-in is optional. With this option off, Flow tries signed out first and can retry using the chosen browser when YouTube requests sign-in. Background size estimates always run signed out. Flow keeps the same account once the transfer starts.
 
-**Chrome without Full Disk Access**
+**Dedicated Chrome profile**
 
 1. Click **Sign in to YouTube…** in Quick setup or **Settings → Diagnostics**. If YouTube requires sign-in during a download, you can start directly from the error message. If Chrome is missing, **Download Chrome ↗** opens the [official website](https://www.google.com/chrome/). Install it, return to Flow and click again.
 2. Sign in to the YouTube website in the separate window, leave Chrome sync off and close the window. Click **Save** in Diagnostics. In Quick setup, select **Use this Chrome profile** and click **Done** at the end.

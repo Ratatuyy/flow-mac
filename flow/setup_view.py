@@ -158,7 +158,7 @@ class QuickSetup(ModalScreen):
                         yield Button(_t("Открыть Homebrew ↗"), id="setup-brew", variant="primary")
                     yield VideoUpdater("setup-video")
                     with Vertical(id="setup-help"):
-                        yield Static(_t("Для роликов YouTube можно сразу использовать вход через Chrome. "
+                        yield Static(_t("YouTube работает и без входа. Можно сразу использовать профиль Chrome. "
                                         "После входа Chrome можно закрыть."), id="setup-youtube-note")
                         yield Button(chrome_action(), id="setup-youtube-login", classes="text-action")
                         label = (_t("Использовать Chrome вместо Safari") if self.cfg["youtube_safari"]

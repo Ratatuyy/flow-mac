@@ -240,14 +240,16 @@ def cookie_options(path="", *, source="", expected=None):
     if expected and browser != expected:
         raise FlowError(_t("Способ входа в YouTube изменился. Повторите попытку."))
     if browser == "chrome":
+        from . import chrome_access
         from .youtube_profile import profile
         try:
             user = profile()
         except FlowError as exc:
             raise BrowserUnavailable(str(exc)) from None
         try:
-            yield [*PUBLIC_YOUTUBE, "--cookies-from-browser",
-                   "chrome:" + str(user), "--no-write-info-json", "--no-embed-info-json"]
+            with chrome_access.read_access(user):
+                yield [*PUBLIC_YOUTUBE, "--cookies-from-browser",
+                       "chrome:" + str(user), "--no-write-info-json", "--no-embed-info-json"]
         except FlowError as exc:
             if type(exc) not in (FlowError, MediaStarted):
                 raise
@@ -268,7 +270,15 @@ def cookie_options(path="", *, source="", expected=None):
                 raise BrowserUnavailable(_t("Профиль Chrome для Flow занят.")) from None
             if "not a bot" in text or "captcha" in text:
                 raise FlowError(_t("YouTube просит подтвердить, что вы не робот в Chrome для Flow.")) from None
-            if any(key in text for key in ("sign in", "login required", "keychain", "chrome safe storage",
+            if "keychain" in text or "chrome safe storage" in text:
+                raise FlowError(_t("Связка ключей macOS недоступна для Chrome.")) from None
+            # macOS can let the worker stat the store, but deny yt-dlp a
+            # directory listing. Its "could not find" then means no read access.
+            denied = "permission denied" in text or "operation not permitted" in text
+            if (reason == chrome_access.blocked_message() or "could not find chrome cookies database" in text
+                    or (denied and (str(user).lower() in text or "chrome cookies database" in text))):
+                raise BrowserUnavailable(chrome_access.blocked_message()) from None
+            if any(key in text for key in ("sign in", "login required", "chrome cookies database",
                                            "cookie database", "load cookies", "extract cookies",
                                            "decrypt cookies", str(user).lower())):
                 raise FlowError(_t("Проверьте вход в YouTube в отдельном окне Chrome для Flow.")) from None

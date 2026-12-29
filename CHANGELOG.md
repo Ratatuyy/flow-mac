@@ -7,12 +7,14 @@
 
 ## 1.36.1 — 2026-12-29
 
+- Если фоновая служба не видит папку Chrome, Flow отдельно объясняет проблему с разрешением. В «Диагностике» можно выбрать только папку профиля Flow.
 - Для просмотра и загрузки отдельных роликов YouTube можно сразу использовать подключённый профиль Chrome. После входа закройте Chrome. Для уже подключённых профилей включите «Сразу использовать вход Chrome» в «Настройки → Диагностика».
 - Исправлена ложная просьба войти заново при сбое загрузки. При обрыве соединения до начала просмотра Flow может один раз повторить запрос сведений о видео.
 - Новые записи каталога и очереди для отдельных роликов YouTube больше не содержат временные ссылки на потоки.
 
 **English**
 
+- Flow distinguishes blocked folder access from expired sign-in. Diagnostics lets you select just the dedicated Chrome profile folder.
 - Flow can use the dedicated Chrome profile on the first request for individual YouTube videos. Existing users can enable **Use Chrome sign-in first** in **Settings → Diagnostics**. Chrome can stay closed after sign-in.
 - Fixed misleading sign-in errors during downloads. An interrupted video lookup before playback can retry once.
 - New catalog and queue entries for individual YouTube videos exclude temporary stream links.

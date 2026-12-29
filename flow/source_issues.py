@@ -94,6 +94,20 @@ def explain(message, source=""):
     if youtube and "http error 403" in text:
         return info(("YouTube отклонил запрос", "Проверьте, открывается ли ролик в браузере. Если да, проверьте обновления yt-dlp и Deno, затем повторите попытку."),
                     ("YouTube declined the request", "Check that the video plays in your browser. If it does, check for yt-dlp and Deno updates and try again."), "updates")
+    if ("macos не разрешила flow читать профиль chrome" in text
+            or "macos did not allow flow to read the chrome profile" in text
+            or "нет доступа к профилю chrome" in text or "chrome profile access denied" in text
+            or "could not find chrome cookies database" in text):
+        return info(("Нет доступа к профилю Chrome",
+                     "В «Настройки → Диагностика» нажмите «Разрешить доступ к профилю Chrome…». Выберите только папку «Flow YouTube-…» и повторите попытку."),
+                    ("Chrome profile access denied",
+                     "In Settings → Diagnostics click “Allow Chrome profile access…”. Select only the “Flow YouTube-…” folder and try again."),
+                    "tools") | {"browser": "Chrome", "recovery": "chrome-folder"}
+    if "связка ключей macos недоступна для chrome" in text or "macos keychain is unavailable for chrome" in text:
+        return info(("Связка ключей macOS недоступна для Chrome",
+                     "Убедитесь, что связка ключей для входа разблокирована, и проверьте подключение в диагностике."),
+                    ("Chrome cannot access the macOS keychain",
+                     "Make sure your login keychain is unlocked and check the connection in Diagnostics."), "tools") | {"browser": "Chrome"}
     if "старый профиль chrome для flow" in text or "previous chrome profile for flow" in text:
         return info(("Нужен новый профиль Chrome для Flow",
                      "В «Настройки → Диагностика» нажмите «Войти в YouTube…». Войдите в новом окне, закройте его и нажмите «Сохранить». Старый профиль останется на Mac."),

@@ -110,6 +110,7 @@ class Preferences(Vertical):
         self.strip_busy = False
         self.strip_trim_pending = False
         self.youtube_busy = False
+        self.chrome_folder_busy = False
         self.youtube_revision = 0
 
     def compose(self):
@@ -168,6 +169,8 @@ class Preferences(Vertical):
                             if key == "youtube_chrome_first":
                                 yield Button(chrome_action(), id="youtube-login", classes="text-action")
                                 yield Button(_t("Сменить аккаунт YouTube…"), id="youtube-account", classes="text-action")
+                                yield Button(_t("Разрешить доступ к профилю Chrome…"), id="youtube-folder", classes="text-action")
+                                yield Static(_t("Если macOS блокирует профиль, выберите только папку «Flow YouTube-…». Чтобы ничего не менять, нажмите «Отменить»."), id="youtube-folder-note", classes="muted")
                                 yield Static("", id="youtube-session-note")
                                 yield Static(CHROME_HINT, classes="muted", id="youtube-chrome-note")
                             if key == "youtube_safari":
@@ -409,8 +412,48 @@ class Preferences(Vertical):
         if not chosen:
             first.value = False
         self.query_one("#youtube-account").display = chosen and youtube_profile.chrome() is not None
+        self.show_chrome_folder()
         if not chosen:
             self.query_one("#youtube-session-note", Static).update("")
+
+    def show_chrome_folder(self):
+        from . import chrome_access
+
+        visible = (self.original["youtube_chrome_flow"] and self.query_one("#setting-youtube_chrome_flow", Switch).value
+                   and not self.query_one("#setting-youtube_safari", Switch).value and chrome_access.offered())
+        self.query_one("#youtube-folder").display = self.query_one("#youtube-folder-note").display = visible
+        return visible
+
+    @on(Button.Pressed, "#youtube-folder")
+    def request_chrome_folder(self, event):
+        event.stop()
+        if self.chrome_folder_busy or self.youtube_busy or self.youtube_unsaved() or not self.show_chrome_folder():
+            return
+        self.chrome_folder_busy = True
+        self.reset_youtube_check()
+        self.query_one("#youtube-session-note", Static).update("")
+        self._request_chrome_folder(self.youtube_revision)
+
+    @work(thread=True, group="chrome-folder")
+    def _request_chrome_folder(self, revision):
+        from . import chrome_access
+
+        try:
+            message = chrome_access.request()
+        except FlowError as exc:
+            message = redacted(str(exc))
+        except Exception:
+            message = _t("Не удалось открыть доступ к профилю Chrome.")
+        if self.is_mounted and self.app.is_running:
+            self.app.call_from_thread(self._chrome_folder_done, revision, message)
+
+    def _chrome_folder_done(self, revision, message):
+        self.chrome_folder_busy = False
+        if not self.is_mounted or not self.query("#youtube-folder"):
+            return
+        self.show_youtube_check("")
+        if revision == self.youtube_revision and self.show_chrome_folder():
+            self.query_one("#youtube-session-note", Static).update(Text(message))
 
     @on(Button.Pressed, "#youtube-account")
     @on(Button.Pressed, "#youtube-login")
@@ -460,7 +503,8 @@ class Preferences(Vertical):
 
     def show_youtube_check(self, result):
         pending = self.youtube_unsaved()
-        self.query_one("#youtube-check").disabled = pending or self.youtube_busy
+        busy = pending or self.youtube_busy or self.chrome_folder_busy
+        self.query_one("#youtube-check").disabled = self.query_one("#youtube-folder").disabled = busy
         if pending:
             result = _t("Перед проверкой сохраните или отмените изменение способа входа.")
         elif self.youtube_busy:
@@ -470,7 +514,7 @@ class Preferences(Vertical):
     @on(Button.Pressed, "#youtube-check")
     def check_youtube(self, event):
         event.stop()
-        if self.youtube_busy or self.youtube_unsaved():
+        if self.youtube_busy or self.chrome_folder_busy or self.youtube_unsaved():
             return
         self.youtube_busy = True
         self.show_youtube_check("")
@@ -574,6 +618,7 @@ class Preferences(Vertical):
             self.mark_theme()
         if any(key in saved for key in YOUTUBE_OPTIONS):
             self.query_one("#youtube-session-note", Static).update("")
+            self.show_chrome_folder()
             self.reset_youtube_check()
         self.feedback()
 

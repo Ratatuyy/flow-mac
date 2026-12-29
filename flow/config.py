@@ -95,6 +95,9 @@ def save_config(values: dict) -> None:
         if not current["youtube_chrome_flow"] and "youtube_chrome_first" not in values:
             current["youtube_chrome_first"] = False
         validate_config(current)
+        if values.get("youtube_chrome_flow") is False:
+            from .chrome_access import forget
+            forget()
         Database().set_setting("config", current)
 
 
