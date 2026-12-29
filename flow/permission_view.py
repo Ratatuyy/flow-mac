@@ -1,4 +1,4 @@
-"""Optional Safari guidance for setup and for both settings surfaces."""
+"""Optional browser sign-in shared by quick setup and preferences."""
 from __future__ import annotations
 
 import subprocess
@@ -7,21 +7,44 @@ from rich.text import Text
 from textual import on, work
 from textual.widgets import Button, Collapsible, Static
 
-from . import mac_agent
+from . import mac_agent, youtube_profile
 from .i18n import translate as _t
+from .safety import FlowError
+
+
+YOUTUBE_HINT = _t("Сначала Flow пробует открыть видео без входа. Для входа через Chrome полный доступ к диску не нужен.")
+CHROME_HINT = _t("Flow повторно использует вход, пока он действует. Открывайте в этом профиле только YouTube. Загрузчик читает его cookies. YouTube может ограничить аккаунт.")
+
+
+def chrome_action():
+    return _t("Войти в YouTube…") if youtube_profile.chrome() else _t("Скачать Chrome ↗")
+
+
+def launch_chrome(button):
+    """An opened window does not establish that the account is signed in."""
+    installed = youtube_profile.chrome() is not None
+    try:
+        youtube_profile.open_signin()
+    except (OSError, FlowError):
+        return _t("Не удалось открыть отдельный профиль Chrome для Flow.")
+    if not installed:
+        button.label = _t("Проверить Chrome и войти…")
+        return _t("Установите Chrome и нажмите здесь ещё раз.")
+    button.label = _t("Войти в YouTube…")
+    return ""
 
 
 class SafariAccess(Collapsible):
-    def __init__(self, prefix="prefs"):
-        self.prefix = prefix + "-access"
-        content = [Static(_t("Для обычных загрузок этот шаг можно пропустить. Если YouTube требует вход, включите «Вход в YouTube через Safari» в диагностике и сохраните настройки."))]
+    def __init__(self):
+        self.prefix = "prefs-access"
+        content = [Static(_t("Сохраните выбор в Flow. Разрешение потребуется, только если macOS закроет доступ к данным Safari."))]
         self.bundle = mac_agent.installed_bundle()
         if self.bundle:
             content.extend([
-                Static(_t("Перетащите значок Flow в «Полный доступ к диску» и включите Flow. Python добавлять не нужно.")),
+                Static(_t("Перетащите значок текущей версии Flow из открывшегося окна в «Полный доступ к диску» и включите Flow. Не добавляйте Python или Терминал.")),
                 Static(_t("Полный доступ к диску шире доступа к Safari. Он распространяется на личные данные других программ и процессы, которые запускает Flow. Включайте его только если доверяете сборке.")),
                 Button(_t("Показать Flow и открыть настройки доступа"), id=self.prefix + "-privacy", classes="text-action"),
-                Static(_t("После изменения разрешений перезапустите Flow, когда очередь свободна. Проверьте ссылку в строке меню через «Размер и сведения». После обновления macOS может запросить разрешение снова.")),
+                Static(_t("После изменения разрешений нажмите «Проверить доступ к YouTube». После обновления Flow macOS может снова запросить разрешение.")),
             ])
         else:
             content.append(Static(_t("Отдельная Flow.app в этой установке недоступна. Не выдавайте доступ Python. Для сборки на Mac установите Command Line Tools и повторите установку Flow.")))

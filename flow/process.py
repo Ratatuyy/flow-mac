@@ -7,8 +7,11 @@ import signal
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from .safety import FlowError, Interrupted, redacted
 from .i18n import translate as _t
+from .source_issues import youtube_auth_required, youtube_video_id
 
 
 class ToolTimeout(FlowError, TimeoutError):
@@ -19,19 +22,63 @@ class BrowserUnavailable(FlowError):
     """Browser data was inaccessible before the downloader made its request."""
 
 
-def video_request(source, options, request):
+class MediaStarted(FlowError):
+    """Never change the account or repeat a partially completed transfer."""
+
+
+PUBLIC_YOUTUBE = ("--no-plugin-dirs", "--use-extractors", "youtube.*")
+_authenticated = ContextVar("youtube_in_this_job", default=None)
+
+
+@contextmanager
+def video_session():
+    """Remember only which method worked during this job, never the session itself."""
+    token = _authenticated.set(set())
     try:
-        with cookie_options(options.get("cookie_file", ""), source=source) as args:
+        yield
+    finally:
+        _authenticated.reset(token)
+
+
+def youtube_browser(source):
+    from .config import config
+
+    if not source.startswith("https://") or not youtube_video_id(source):
+        return None
+    cfg = config()
+    if cfg.get("youtube_chrome_flow") is True:
+        return "chrome"
+    if cfg.get("youtube_safari") is True:
+        return "safari"
+    return None
+
+
+def video_request(source, options, request, *, public_only=False):
+    """One policy for analysis, format selection, playback preparation and downloads."""
+    if public_only:
+        return request(list(PUBLIC_YOUTUBE))
+
+    browser = youtube_browser(source)
+    if not browser:
+        # Preserve explicit file-based authentication. A queued snapshot
+        # must never re-enable a browser the user has since deselected.
+        with cookie_options(options.get("cookie_file", "")) as args:
             return request(args)
-    except BrowserUnavailable as blocked:
-        # Only fall back when the browser store was inaccessible. Never retry
-        # a YouTube challenge, a format rejection or a failed media transfer.
+
+    session = _authenticated.get()
+    key = (youtube_video_id(source), browser)
+    if session is None or key not in session:
         try:
-            return request(["--no-plugin-dirs", "--use-extractors", "youtube.*"])
+            return request(list(PUBLIC_YOUTUBE))
         except FlowError as exc:
-            if any(s in str(exc).lower() for s in ("not a bot", "sign in", "login required")):
-                raise blocked from None
-            raise
+            if type(exc) is not FlowError or not youtube_auth_required(exc):
+                raise
+    # Re-read consent even when another part of this same video needed sign-in.
+    with cookie_options(source=source, expected=browser) as args:
+        result = request(args)
+    if session is not None:
+        session.add(key)
+    return result
 
 
 def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
@@ -153,31 +200,24 @@ def monitored(args, guard, progress=None, timeout=86400):
         thread.join(timeout=2)
 
 
-from contextlib import contextmanager
-
-
 @contextmanager
-def cookie_options(path="", *, source=""):
+def cookie_options(path="", *, source="", expected=None):
     """yt-dlp may update its cookie jar; never hand it the user's original file."""
-    from .config import config
-    from .source_issues import youtube_video_id
-
-    # Read consent at each launch, including retries of previously queued jobs.
-    # A job snapshot can neither opt in nor keep access after revocation.
-    if source.startswith("https://") and youtube_video_id(source):
-        cfg = config()
-    else:
-        cfg = {}
-    if cfg.get("youtube_chrome_flow") is True:
+    browser = youtube_browser(source)
+    if expected and browser != expected:
+        raise FlowError(_t("Способ входа в YouTube изменился. Повторите попытку."))
+    if browser == "chrome":
         from .youtube_profile import profile
         user = profile()
         try:
-            yield ["--no-plugin-dirs", "--use-extractors", "youtube.*", "--cookies-from-browser",
+            yield [*PUBLIC_YOUTUBE, "--cookies-from-browser",
                    "chrome:" + str(user), "--no-write-info-json", "--no-embed-info-json"]
         except FlowError as exc:
             text = str(exc).lower()
             if "cannot use a string pattern on a bytes-like object" in text:
                 raise BrowserUnavailable(_t("Загрузчик не поддерживает данные входа этого Chrome.")) from None
+            if any(p in text for p in ("database is locked", "profile is locked", "database is busy")):
+                raise BrowserUnavailable(_t("Профиль Chrome для Flow занят.")) from None
             if "not a bot" in text or "captcha" in text:
                 raise FlowError(_t("YouTube просит подтвердить, что вы не робот в Chrome для Flow.")) from None
             if any(key in text for key in ("sign in", "login required", "cookie",
@@ -185,21 +225,20 @@ def cookie_options(path="", *, source=""):
                 raise FlowError(_t("Проверьте вход в YouTube в отдельном окне Chrome для Flow.")) from None
             raise
         return
-    if cfg.get("youtube_safari") is True:
+    if browser == "safari":
         try:
             # Do not combine browser login with --cookies (would export the jar).
-            yield ["--no-plugin-dirs", "--use-extractors", "youtube.*", "--cookies-from-browser", "safari",
+            yield [*PUBLIC_YOUTUBE, "--cookies-from-browser", "safari",
                    "--no-write-info-json", "--no-embed-info-json"]
         except FlowError as exc:
             text = str(exc).lower()
             store = "cookies.binarycookies" in text or ("safari" in text and "cookie" in text)
-            if store and ("no such file" in text or "could not find" in text) and not any(
-                    key in text for key in ("permission denied", "operation not permitted")):
-                raise BrowserUnavailable(_t("Данные входа Safari не найдены.")) from None
-            if store and any(
-                    s in text for s in ("permission denied", "operation not permitted", "could not find",
-                                        "could not copy", "no such file", "failed to load cookies")):
+            if store and any(key in text for key in ("permission denied", "operation not permitted")):
                 raise BrowserUnavailable(_t("Нет доступа к cookies Safari. Проверьте вход в обычном окне Safari и разрешения macOS.")) from None
+            if store and ("no such file" in text or "could not find" in text):
+                raise BrowserUnavailable(_t("Данные входа Safari не найдены.")) from None
+            if store and any(s in text for s in ("could not copy", "failed to load cookies", "invalid cookie")):
+                raise BrowserUnavailable(_t("Не удалось прочитать данные входа Safari.")) from None
             if "not a bot" in text or "captcha" in text:
                 raise FlowError(_t("YouTube просит подтвердить, что вы не робот в Safari.")) from None
             if "sign in to confirm" in text or "login required" in text:

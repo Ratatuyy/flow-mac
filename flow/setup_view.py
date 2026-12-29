@@ -20,7 +20,7 @@ from .components import BREW_RELEASE, IINA_SITE, PACKAGES, brew_page, check_tool
 from .config import config, save_config, tool
 from .db import Database
 from .update_view import VideoUpdater
-from .permission_view import SafariAccess
+from .permission_view import CHROME_HINT, YOUTUBE_HINT, chrome_action, launch_chrome
 from .dialogs import choose_folder
 from .safety import FlowError, remote, volume_identity
 from .i18n import translate as _t, SWITCH, OTHER_LANGUAGE, set_language
@@ -170,8 +170,13 @@ class QuickSetup(ModalScreen):
                             yield Static(_t("Для видео с сайтов выберите yt-dlp, Deno и FFmpeg. Для Google Диска "
                                          "нужен rclone, для просмотра — IINA. Для торрентов нужен Transmission "
                                          "и сеть, где разрешён P2P. «Далее» пропускает установку."))
-                        yield Static(_t("YouTube обычно работает без входа. Для входа через Safari нужен доступ Flow к данным браузера."), id="setup-youtube-note", classes="muted")
-                        yield SafariAccess("setup")
+                        yield Static(YOUTUBE_HINT, id="setup-youtube-note", classes="muted")
+                        with Collapsible(title=_t("Вход в YouTube · по желанию"), id="setup-youtube"):
+                            yield Static(CHROME_HINT, classes="muted")
+                            yield Button(chrome_action(), id="setup-youtube-login", classes="text-action")
+                            label = (_t("Использовать Chrome вместо Safari") if self.cfg["youtube_safari"]
+                                     else _t("Использовать этот профиль Chrome"))
+                            yield Checkbox(label, value=self.cfg["youtube_chrome_flow"], id="setup-youtube-use")
                         with Collapsible(title=_t("Как установить вручную?"), id="setup-manual-help"):
                             yield Static(_t("Если macOS запросит инструменты "
                                          "разработчика, подтвердите установку. Затем нажмите «Проверить снова»."))
@@ -228,6 +233,7 @@ class QuickSetup(ModalScreen):
                 yield Button(_t("Далее →"), id="setup-next", variant="primary")
 
     def on_mount(self):
+        self.query_one("#setup-youtube-use").display = False
         self.activity = self.set_interval(.2, self.draw_activity, pause=True)
         self.show_step()
         self.inspect_tools()
@@ -260,6 +266,7 @@ class QuickSetup(ModalScreen):
         self.query_one("#setup-result", Static).update(Text(
             _t("Сохранение  ·  ") + destination_label(self.folder) +
             _t("\nВидео  ·  только оригинал, сжатие выключено") +
+            (_t("\nYouTube  ·  профиль Chrome для Flow") if self.query_one("#setup-youtube-use", Checkbox).value else "") +
             (_t("\n✓  Google Диск подключён") if self.drive else _t("\nGoogle Диск  ·  подключение не проверялось"))))
         if self.drive and self.step == 2:
             self.show_connected()
@@ -402,6 +409,7 @@ class QuickSetup(ModalScreen):
         self.query_one("#setup-install").display = bool(missing and brew)
         self.query_one("#setup-brew").display = not brew and bool(missing)
         self.query_one("#setup-help").display = True
+        self.query_one("#setup-youtube-login", Button).label = chrome_action()
         self.query_one("#setup-brew-help").display = not missing
         self.query_one("#setup-choice-help").display = bool(missing)
         self.query_one("#setup-manual-help").display = bool(missing)
@@ -548,6 +556,12 @@ class QuickSetup(ModalScreen):
             self.app.exit("language-setup")
         elif action == "setup-cancel":
             self.action_skip()
+        elif action == "setup-youtube-login":
+            message = launch_chrome(event.button)
+            if not message:
+                self.query_one("#setup-youtube-use").display = True
+                message = _t("Войдите в YouTube и закройте окно Chrome. Отметьте профиль, чтобы сохранить выбор на шаге «Готово».")
+            self.status(message)
         elif action in ("setup-brew", "setup-iina"):
             url = brew_page() if action == "setup-brew" else IINA_SITE
             try:
@@ -647,6 +661,11 @@ class QuickSetup(ModalScreen):
     def finish(self):
         selected = self.query_one("#setup-volume", Select).value
         values = {}
+        chrome = self.query_one("#setup-youtube-use", Checkbox)
+        if chrome.display and chrome.value != self.cfg["youtube_chrome_flow"]:
+            values["youtube_chrome_flow"] = chrome.value
+            if chrome.value:
+                values["youtube_safari"] = False
         if getattr(self, "volumes_loaded", False):
             values["header_volume"] = "" if selected == "off" else selected
         if self.drive and not self.cfg["watch_root"].startswith(self.drive):

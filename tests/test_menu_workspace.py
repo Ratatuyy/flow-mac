@@ -914,12 +914,15 @@ async def test_safari_access_requires_explicit_save_and_can_be_revoked(app):
         await pilot.pause(.2)
         key = "setting-youtube_safari"
         assert not find(app.view(), key)["on"]
-        assert "Safari" in find(app.view(), "youtube-safari-note")["text"]
+        assert "без входа" in find(app.view(), "youtube-note")["text"]
+        assert not any(f["key"] in {"youtube-safari-note", "prefs-access"} for f in app.view()["fields"])
         await act(app, pilot, key, "check", True)
+        assert "Safari" in find(app.view(), "youtube-safari-note")["text"]
         assert config()["youtube_safari"] is False
         await act(app, pilot, "save-settings")
         assert config()["youtube_safari"] is True
         await act(app, pilot, key, "check", False)
+        assert not any(f["key"] == "prefs-access" for f in app.view()["fields"])
         await act(app, pilot, "save-settings")
         assert config()["youtube_safari"] is False
 
@@ -1020,6 +1023,7 @@ async def test_menu_sign_in_explicit_save_and_video_updates(app, monkeypatch):
         await act(app, pilot, "youtube-login")
         assert not config()["youtube_chrome_flow"]
         assert not find(app.view(), "setting-youtube_safari")["on"]
+        assert not any(f["key"] == "prefs-access" for f in app.view()["fields"])
         await act(app, pilot, "save-settings")
         assert config()["youtube_chrome_flow"] and not config()["youtube_safari"]
         assert app.apply(dict(op="tab", value="settings", id="updates"))
@@ -1032,6 +1036,127 @@ async def test_menu_sign_in_explicit_save_and_video_updates(app, monkeypatch):
         assert "2.0" in find(app.view(), "video-versions")["text"]
         await act(app, pilot, "video-upgrade")
         assert calls == ["login", [item]]
+
+
+@pytest.mark.parametrize("select,finish", [(False, True), (True, False), (True, True)])
+async def test_quick_setup_chrome_needs_both_consent_and_done(app, monkeypatch, select, finish):
+    from flow import setup_view, youtube_profile
+    calls = []
+    save_config({"youtube_safari": True})
+    monkeypatch.setattr(setup_view, "check_tools", lambda: dict.fromkeys(["brew", *setup_view.PACKAGES], "ok"))
+    monkeypatch.setattr(setup_view, "drive_names", lambda: [])
+    monkeypatch.setattr(setup_view, "mounted_volumes", lambda: [])
+    monkeypatch.setattr(youtube_profile, "chrome", lambda: "Chrome.app")
+    monkeypatch.setattr(youtube_profile, "open_signin", lambda: calls.append("login"))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await tab(app, pilot, "settings")
+        await act(app, pilot, "setup-open")
+        async with asyncio.timeout(5):
+            while not any(f["key"] == "setup-youtube" for f in app.view()["fields"]):
+                await pilot.pause(.04)
+        view = await act(app, pilot, "setup-youtube", "check", True)
+        assert not calls and not any(f["key"] == "setup-youtube-use" for f in view["fields"])
+        view = await act(app, pilot, "setup-youtube-login")
+        assert calls == ["login"] and not find(view, "setup-youtube-use")["on"]
+        assert "Safari" in find(view, "setup-youtube-use")["text"]
+        if select:
+            await act(app, pilot, "setup-youtube-use", "check", True)
+        for _ in range(3):
+            view = await act(app, pilot, "setup-next")
+        assert ("Chrome" in find(view, "setup-result")["text"]) is select
+        assert config()["youtube_safari"] and not config()["youtube_chrome_flow"]
+        await act(app, pilot, "setup-next" if finish else "setup-cancel")
+        assert config()["youtube_safari"] is not (select and finish)
+        assert config()["youtube_chrome_flow"] is (select and finish)
+
+
+async def test_menu_chrome_download_does_not_change_browser(app, monkeypatch):
+    from flow import youtube_profile
+    calls = []
+    monkeypatch.setattr(youtube_profile, "chrome", lambda: None)
+    monkeypatch.setattr(youtube_profile, "open_signin", lambda: calls.append("website"))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert app.apply(dict(op="tab", value="settings", id="tools"))
+        await pilot.pause(.2)
+        assert "Скачать Chrome" in find(app.view(), "youtube-login")["text"]
+        await act(app, pilot, "setting-youtube_safari", "check", True)
+        view = await act(app, pilot, "youtube-login")
+        assert calls == ["website"]
+        assert find(view, "setting-youtube_safari")["on"]
+        assert not find(view, "setting-youtube_chrome_flow")["on"]
+        assert "Установите Chrome" in find(view, "prefs-error")["text"]
+
+
+async def test_youtube_check_requires_save_and_ignores_stale_result(app, monkeypatch):
+    from flow import youtube_profile
+
+    gate, entered = threading.Event(), threading.Event()
+    calls = []
+
+    def check():
+        calls.append(threading.get_ident())
+        entered.set()
+        gate.wait(5)
+        return "YouTube доступен"
+
+    monkeypatch.setattr(youtube_profile, "check_access", check)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert app.apply(dict(op="tab", value="settings", id="tools"))
+        await pilot.pause(.2)
+        assert not calls and not find(app.view(), "youtube-check")["disabled"]
+        assert "cookies" in find(app.view(), "youtube-check-note")["text"]
+        view = await act(app, pilot, "setting-youtube_chrome_flow", "check", True)
+        assert find(view, "youtube-check")["disabled"]
+        assert "сохраните" in find(view, "youtube-check-result")["text"]
+        view = await act(app, pilot, "save-settings")
+        assert not calls and not find(view, "youtube-check")["disabled"]
+        try:
+            view = await act(app, pilot, "youtube-check")
+            assert await asyncio.to_thread(entered.wait, 2)
+            assert len(calls) == 1 and calls[0] != threading.get_ident()
+            assert find(view, "youtube-check")["disabled"]
+            assert "Проверяем" in find(view, "youtube-check-result")["text"]
+            app.query_one("#youtube-check").press()
+            await act(app, pilot, "setting-youtube_safari", "check", True)
+            await act(app, pilot, "prefs-undo")
+        finally:
+            gate.set()
+        async with asyncio.timeout(4):
+            while find(app.view(), "youtube-check")["disabled"]:
+                await pilot.pause(.03)
+        assert len(calls) == 1 and "YouTube доступен" not in str(app.view())
+        view = await act(app, pilot, "youtube-check")
+        async with asyncio.timeout(4):
+            while find(view, "youtube-check")["disabled"]:
+                await pilot.pause(.03)
+                view = app.view()
+        assert len(calls) == 2 and find(view, "youtube-check-result")["text"] == "YouTube доступен"
+
+
+async def test_youtube_check_without_browser_reports_only_safe_errors(app, monkeypatch):
+    from flow import youtube_profile
+    from flow.safety import FlowError
+
+    errors = [FlowError("Проверьте сеть. https://example.invalid/secret Cookie: secret"), OSError("secret")]
+
+    def fail():
+        raise errors.pop(0)
+
+    monkeypatch.setattr(youtube_profile, "check_access", fail)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        assert app.apply(dict(op="tab", value="settings", id="tools"))
+        await pilot.pause(.2)
+        for expected in ("Проверьте сеть", "Не удалось проверить доступ"):
+            await act(app, pilot, "youtube-check")
+            async with asyncio.timeout(4):
+                while find(app.view(), "youtube-check")["disabled"]:
+                    await pilot.pause(.03)
+            assert expected in find(app.view(), "youtube-check-result")["text"]
+            assert "secret" not in str(app.view())
+        assert not errors and not config()["youtube_safari"] and not config()["youtube_chrome_flow"]
 
 
 async def test_size_failure_surfaces_in_menu_and_stays_out_of_media(app, tmp_path, monkeypatch):
@@ -1067,6 +1192,7 @@ async def test_safari_permissions_menu_only_opens_explicit_actions(app, monkeypa
         await pilot.pause()
         assert app.apply(dict(op="tab", value="settings", id="tools"))
         await pilot.pause(.2)
+        await act(app, pilot, "setting-youtube_safari", "check", True)
         assert not find(app.view(), "prefs-access")["on"]
         await act(app, pilot, "prefs-access", "check", True)
         assert calls == []
@@ -1806,7 +1932,9 @@ async def test_watch_link_terminal_restores_deleted_child_and_opens_file(app, tm
                 await pilot.pause(.03)
         assert last_location() == ("custom", str(tmp_path), "")
         terminal.query_one("#watch-source-picker", Select).value = "shared"
-        await pilot.pause(.15)
+        async with asyncio.timeout(6):
+            while not terminal.screen.query("#watch-link") or not terminal.screen.query_one("#watch-link").has_focus:
+                await pilot.pause(.03)
         terminal.screen.query_one("#watch-link", Input).value = "https://drive.google.com/open?id=item"
         await pilot.press("enter")
         async with asyncio.timeout(6):

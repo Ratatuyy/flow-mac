@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import httpx
 from .config import tool
-from .process import monitored, run, terminate, video_request
+from .process import MediaStarted, monitored, run, terminate, video_request, video_session
 from .safety import FlowError, filename, remote, url
 from .storage import stat_file
 from .i18n import translate as _t
@@ -57,7 +57,8 @@ def video(source, stage, options, guard, progress):
         high = max(high, min(0.999, value))
         progress(high, speed, eta, state, **fields)
 
-    return _video(source, stage, options, guard, report)
+    with video_session():
+        return _video(source, stage, options, guard, report)
 
 
 def _video(source, stage, options, guard, progress):
@@ -256,7 +257,12 @@ def _download_video(source, stage, options, guard, progress, *, intermediate=Fal
                 "download:FLOW:%(progress.{filename,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta,status})j"
             )
         command[-2:-2] = cookie_args
-        monitored(command, guard, on_line)
+        try:
+            monitored(command, guard, on_line)
+        except FlowError as error:
+            if parts and type(error) is FlowError:
+                raise MediaStarted(str(error)) from None
+            raise
     video_request(source, options, fetch)
     candidates = [
         p

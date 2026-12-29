@@ -6,6 +6,7 @@ import time
 from .catalog import size_details
 from .config import config
 from .sizes import positive
+from .source_issues import youtube_video_id
 
 
 class QueueSizes:
@@ -33,8 +34,13 @@ class QueueSizes:
                 else:
                     size = tree_size(path, cancel=self.stop.is_set, include=transfer_file)
                 return {"bytes": size, "approximate": False}
-            return size_details({"webpage_url": job["source"]}, {**config(), **job["options"]},
-                                cancel=self.stop.is_set)
+            options = {**config(), **job["options"]}
+            if youtube_video_id(job["source"]):
+                # Background estimates must never open a browser store or use
+                # a cookie file, even after an explicit sign-in in the menu.
+                return size_details({"webpage_url": job["source"]}, options,
+                                    cancel=self.stop.is_set, public_only=True)
+            return size_details({"webpage_url": job["source"]}, options, cancel=self.stop.is_set)
         except Exception:
             return {"bytes": 0, "approximate": True}
 
@@ -53,6 +59,7 @@ class QueueSizes:
             if len(self.pending) >= 2:
                 break
             if (job["kind"] not in ("video", "upload") or job["state"] in ("done", "cancelled", "seeding")
+                    or (job["kind"] == "video" and youtube_video_id(job["source"]) and job["state"] != "queued")
                     or job["id"] in busy or positive(job["meta"].get("_size", {}).get("bytes"))
                     or time.time() - job["meta"].get("_size_checked", 0) < 300):
                 continue

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from xml.parsers.expat import ExpatError
 
 from . import __version__
 from .installation import InstallError, current_target, location
@@ -89,6 +90,39 @@ def shortcut():
     return Path.home() / "Applications/Flow.app"
 
 
+def _register_replacement(active, previous):
+    """Keep obsolete virtualenv bundles out of Launch Services. Never touch TCC."""
+    if not previous or previous.parts[-2:] != ("bin", "flow"):
+        return
+    old = previous.parent.parent / "Flow.app"
+    if old == active:
+        return
+    tool = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    try:
+        base, launcher = location()
+        versions = base / "versions"
+        if (active.parent.parent != versions or old.parent.parent != versions
+                or launcher.resolve(strict=True) != active.parent / "bin/flow"
+                or shortcut().resolve(strict=True) != active):
+            return
+        for bundle in (active, old):
+            if (bundle.resolve(strict=True) != bundle or bundle.stat().st_uid != os.getuid()
+                    or not (bundle / MAIN).is_file()):
+                return
+            try:
+                info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+            except (plistlib.InvalidFileException, ExpatError, ValueError, TypeError, OverflowError):
+                return
+            if (not isinstance(info, dict) or info.get("CFBundleIdentifier") != IDENTIFIER
+                    or info.get("CFBundleExecutable") != "Flow"):
+                return
+        _run(tool, "-f", str(active), timeout=4)
+        _run(tool, "-u", str(old), timeout=4)
+    except (OSError, RuntimeError, InstallError, ValueError, subprocess.SubprocessError):
+        # An unavailable Launch Services utility must not invalidate an installation.
+        return
+
+
 def link_application(target, previous):
     """Only update a link we own. Never replace an existing application."""
     if sys.platform != "darwin" or target != Path(sys.prefix) / "bin/flow":
@@ -105,6 +139,8 @@ def link_application(target, previous):
             if link.readlink() != bundle:
                 from .installation import switch_link
                 switch_link(link, bundle)
+        if link.is_symlink() and link.readlink() == bundle:
+            _register_replacement(bundle, previous)
     except OSError:
         # The optional shortcut must never prevent activation or roll back a working queue.
         return

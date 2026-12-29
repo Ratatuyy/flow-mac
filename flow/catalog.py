@@ -280,7 +280,7 @@ def analyze(source: str, *, cancel=None, preview=None):
     }
 
 
-def video_details(source, *, options=None, cancel=None):
+def video_details(source, *, options=None, cancel=None, public_only=False):
     from .engines import video_format_args
 
     def fetch(cookie_args):
@@ -301,11 +301,11 @@ def video_details(source, *, options=None, cancel=None):
             timeout=120,
             cancel=cancel,
         )
-    return video_request(source, config() if options is None else options, fetch)
+    return video_request(source, config() if options is None else options, fetch, public_only=public_only)
 
 
-def size_details(item, options, *, cancel=None):
-    data = video_details(item["webpage_url"], options=options, cancel=cancel)
+def size_details(item, options, *, cancel=None, public_only=False):
+    data = video_details(item["webpage_url"], options=options, cancel=cancel, public_only=public_only)
     return size_from_details(item, options, data)
 
 

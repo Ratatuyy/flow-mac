@@ -126,24 +126,23 @@ Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Ru
 
 ## If YouTube asks you to sign in
 
-Try **Size and details** without signing in. If prompted, open **Settings → Diagnostics**.
+Sign-in is off by default. For HTTPS links to individual YouTube videos, Flow first makes a request without using your account, even if you selected a browser. If YouTube requires sign-in or verification, Flow can retry once using [your chosen browser](https://github.com/yt-dlp/yt-dlp#filesystem-options). Flow keeps the same account once the transfer starts. Background size estimates for queued YouTube videos always run signed out.
 
-1. Click **Sign in to YouTube…**. If Chrome is missing, **Download Chrome** opens the [official website](https://www.google.com/chrome/). Install it, return to Flow and click again.
-2. Sign in to YouTube in the separate Chrome window for Flow. Close that window and click **Save** in Flow. Your usual Chrome profile stays separate. Keep this window for YouTube only.
-3. Retry **Size and details**. For a failed queue item, click **Resume**.
+**Chrome without Full Disk Access**
 
-Sign-in is off by default. For individual HTTPS YouTube video links, the downloader can [use the selected browser](https://github.com/yt-dlp/yt-dlp#filesystem-options). Safari is also available. It reads the shared Safari cookie store, including other sites. If macOS denies access, Flow tries the public video without signing in. Leave Safari privacy settings unchanged.
+1. In **Settings → Diagnostics**, click **Sign in to YouTube…**. If Chrome is missing, **Download Chrome** opens the [official website](https://www.google.com/chrome/). Install it, return to Flow and click again.
+2. Sign in using the separate Chrome window for Flow, close it and click **Save**. In Quick setup, expand **YouTube sign-in · optional**, sign in, select the profile and click **Done** at the end. Flow reuses the session while it remains valid. Keep this profile for YouTube only.
+3. In **Settings → Diagnostics**, click **Check YouTube access**. Flow requests details of a public test video using your saved sign-in method without downloading the video or using your cookies file. Access to a public video alone does not confirm sign-in or access to other videos.
+4. Retry **Size and details** or click **Resume** in the queue. If YouTube asks for verification, complete it in the same profile.
 
-If macOS denies access after you enable Safari sign-in, open **Settings → Diagnostics → How do I allow Safari access on Mac?**. The same guide is available during the first setup step.
+If yt-dlp is incompatible with your Chrome version, entering your password again won’t help. Check for component updates. You can use Safari while waiting for a compatible version.
 
-1. Click **Open Finder and privacy settings**. Finder will select the current Flow.app.
-2. If you trust this build, drag Flow.app into the Full Disk Access list and turn on Flow. You do not need to add Python or Terminal.
-3. When the queue is idle, restart the service with `flow service stop` followed by `flow service start`. Check **Size and details** from the Mac menu bar. Terminal can have different permissions.
+**Optional Safari sign-in**
 
-[Full Disk Access](https://support.apple.com/guide/mac-help/mchl211c911f/mac) covers other apps’ personal data and can extend to processes started by Flow. You can skip this step or revoke access in macOS settings. Ordinary downloads without Safari sign-in do not require it. Flow.app is built and signed locally during installation with Command Line Tools. After updates you may need to select the new app again.
+Sign in to YouTube in a regular Safari window. In **Settings → Diagnostics**, enable **Use Safari for YouTube sign-in** and save. The downloader reads Safari’s shared cookie store, including other sites. If macOS denies access, expand **How do I allow Safari access on Mac?** and click **Show Flow and open privacy settings**.
 
-Some Chrome versions on Mac are incompatible with yt-dlp. If Flow reports this error, check component updates instead of entering your password again. If there is no compatible version, try Safari. If both are unavailable, wait for a downloader fix.
+[Full Disk Access](https://support.apple.com/guide/mac-help/mchl211c911f/mac) covers other apps’ personal data and can extend to processes started by Flow. If you trust this build, drag the current Flow.app icon from the Flow window into the list and enable it. After an update you may need to remove the old entry and add the current build. Do not add Python or Terminal. Check access again in Flow.
 
-YouTube can reject requests or [restrict an account](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies). Never share cookies files. Turn off the switch and save to stop using your account on future launches. To sign out, use the YouTube website in that same Chrome window.
+YouTube can reject requests or [restrict an account](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies). Never share cookie files. Turn off the switch and save to stop using your account on future launches. To sign out, use the YouTube website in the same browser profile.
 
 Open **Settings → Updates → Check components**. If **Update components** appears, wait for downloads to finish, click it and retry the video. Homebrew upgrades apply across your Mac. For yt-dlp installed outside Homebrew, Flow can install a verified copy in its own directory. If a site has temporarily limited requests, wait before retrying.

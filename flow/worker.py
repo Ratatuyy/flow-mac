@@ -914,7 +914,6 @@ def _worker():
                 from .removal import drain
                 drain(db, {j["id"] for j in futures.values()})
                 cfg = config()
-                sizes.poll()
                 limit = max(1, min(4, int(cfg["parallelism"])))
                 if len(futures) < limit:
                     automatic_serial = any(not job.get("run_requested") and
@@ -926,6 +925,8 @@ def _worker():
                         i18n.LANGUAGE = i18n.saved_language()
                         futures[pool.submit(perform, job)] = job
                         continue
+                # Let the transfer claim its own row before starting speculative probes.
+                sizes.poll()
                 if futures or sizes.pending:
                     strips.pause()
                 else:

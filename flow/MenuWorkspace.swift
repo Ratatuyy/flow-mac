@@ -1436,7 +1436,8 @@ private struct ProblemNote: View {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
                     } else { diagnostics() }
                 }.buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
-            } else if info["recovery"] == "signin", let url = URL(string: "https://www.youtube.com/") {
+            } else if info["recovery"] == "signin", info["browser"] == "Safari",
+                      let url = URL(string: "https://www.youtube.com/") {
                 Button(en ? "Sign in on YouTube…" : "Войти на YouTube…") {
                     if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
                         NSWorkspace.shared.open([url], withApplicationAt: safari, configuration: .init())
@@ -2200,7 +2201,7 @@ private struct FormBody: View {
                 HStack(spacing: 8) { action(f, main: true).fixedSize(); action(check, main: true).fixedSize() }
                 VStack(alignment: .leading, spacing: 8) { action(f, main: true); action(check, main: true) }
             }
-        } else if ["setup-login", "setup-recheck", "setup-brew", "setup-access-privacy", "prefs-access-privacy"].contains(f.key) {
+        } else if ["setup-login", "setup-recheck", "setup-brew", "setup-youtube-login", "youtube-login", "prefs-access-privacy"].contains(f.key) {
             action(f, main: true)
         } else if f.key == "setup-step" {
             setupStep(f)
@@ -2682,7 +2683,7 @@ private extension FormBody {
         case "setting-movie_folders": return tr("Организация медиатеки", "Library organization")
         case "setting-background": return tr("Работа приложения", "App behavior")
         case "setting-notifications": return tr("Уведомления", "Notifications")
-        case "setting-youtube_chrome_flow": return tr("Вход в YouTube", "YouTube sign-in")
+        case "youtube-note": return tr("Вход в YouTube", "YouTube sign-in")
         case "doctor": return tr("Состояние Flow", "Flow health")
         case "setting-temp_dir": return tr("Временные файлы", "Temporary files")
         case "video-versions": return tr("Компоненты", "Components")
@@ -4125,6 +4126,48 @@ struct PackageRows: View {
     }
 }
 
+// A SwiftUI file drag may stage a second Flow.app under com.apple.SwiftUI.Drag-*.
+// System Settings needs the installed URL, even if a stale copy has the same bundle ID.
+@MainActor final class FlowAccessIcon: NSImageView, NSDraggingSource {
+    var application: URL?
+
+    static func reference(to application: URL) -> NSPasteboardItem {
+        let item = NSPasteboardItem()
+        item.setString(application.resolvingSymlinksInPath().absoluteString, forType: .fileURL)
+        return item
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {
+        guard let application, let image else { return }
+        let item = NSDraggingItem(pasteboardWriter: Self.reference(to: application))
+        item.setDraggingFrame(bounds, contents: image)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession,
+                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        [.copy, .link, .generic]
+    }
+}
+
+private struct FlowAccessDrag: NSViewRepresentable {
+    let application: URL
+
+    func makeNSView(context: Context) -> FlowAccessIcon {
+        let icon = FlowAccessIcon()
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.setAccessibilityLabel("Flow.app")
+        return icon
+    }
+
+    func updateNSView(_ view: FlowAccessIcon, context: Context) {
+        view.application = application
+        view.image = NSWorkspace.shared.icon(forFile: application.path)
+    }
+}
+
 @MainActor struct AccessGuide: View {
     let bundle: URL
     let en: Bool
@@ -4162,17 +4205,20 @@ struct PackageRows: View {
     var body: some View {
         VStack(spacing: 12) {
             Text(en ? "Sign in with Safari" : "Вход через Safari").font(.headline)
+            if let version = Bundle(url: bundle)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text("Flow " + version).font(.callout).foregroundStyle(.secondary)
+            }
             HStack(spacing: 10) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: bundle.path))
-                    .resizable().frame(width: 72, height: 72).contentShape(Rectangle())
-                    .onDrag { NSItemProvider(object: bundle as NSURL) }
-                    .accessibilityLabel("Flow.app")
+                FlowAccessDrag(application: bundle).frame(width: 72, height: 72)
                 Image(systemName: "chevron.right.2").font(.title2).foregroundStyle(.secondary)
                 Image(systemName: "lock.shield").font(.system(size: 39, weight: .light))
                     .foregroundStyle(.secondary).frame(width: 72)
             }
-            Text(en ? "Drag Flow into Full Disk Access, then switch it on."
-                    : "Перетащите Flow в «Полный доступ к диску» и включите его.")
+            Text(en ? "Drag only the Flow icon shown here into Full Disk Access, then enable Flow."
+                    : "Перетащите именно этот значок в «Полный доступ к диску» и включите Flow.")
+            Text(en ? "If an old Flow entry keeps switching off, remove that entry first."
+                    : "Если старая запись Flow выключается, сначала уберите её из списка кнопкой «−».")
+                .font(.callout)
             Text(en ? "This grants access beyond Safari. This step is optional."
                     : "Это даёт доступ и к другим данным Mac. Шаг необязательный.")
                 .font(.callout).foregroundStyle(.secondary)

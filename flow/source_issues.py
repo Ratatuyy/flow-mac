@@ -5,10 +5,43 @@ from urllib.parse import parse_qs, urlsplit
 from . import i18n
 from .safety import redacted
 
+_CHALLENGE = ("not a bot", "не робот", "пройдите проверку", "verify you are human", "verify you're human",
+              "verify you’re human")
+_SIGN_IN = ("login required", "sign-in required", "sign in required", "sign in to confirm", "sign in to watch",
+            "sign in to view", "sign in to access", "sign in if you", "please sign in", "you must be signed in", "age-restricted",
+            "requires sign-in", "требует вход", "требуется вход", "войдите в аккаунт", "подтвердите свой возраст")
+_MEMBERS = ("members-only", "members only", "join this channel", "channel's members", "только для спонсоров")
+_PRIVATE = ("private video", "частное видео", "закрытое видео")
+
+
+def _last_error(text):
+    # yt-dlp may prefix a failure with warnings, video names and progress output.
+    # An earlier line must never cause a retry with the user's account.
+    lines = text.splitlines()
+    for line in reversed(lines):
+        if line.lstrip().startswith("error:"):
+            return line
+    return lines[-1] if lines else ""
+
+
+def _challenge(text):
+    return any(p in text for p in _CHALLENGE) or bool(re.search(r"\b(?:re)?captcha\b", text))
+
+
+def youtube_auth_required(message):
+    """Only a clear access gate on a verified YouTube video warrants a signed-in attempt."""
+    error = _last_error(redacted(str(message)).strip().lower()).strip()
+    if error.startswith(("warning:", "[download]", "download:", "flow:")):
+        return False
+    if re.search(r"\b(?:403|429)\b", error) or any(p in error for p in (
+            "forbidden", "too many requests", "unable to download video data", "failed to download", "unable to upload")):
+        return False
+    return _challenge(error) or any(p in error for p in (*_SIGN_IN, *_MEMBERS))
+
 
 def temporary_failure(message):
     text = str(message).lower()
-    if any(p in text for p in ("sign in", "not a bot", "forbidden", "429", "login required", "private video")):
+    if _challenge(text) or any(p in text for p in ("sign in", "forbidden", "429", *_SIGN_IN, *_MEMBERS, *_PRIVATE)):
         return False
     return any(p in text for p in ("timed out", "connection reset", "temporary failure in name resolution",
                                    "connection aborted", "http error 502", "http error 503", "http error 504"))
@@ -49,46 +82,72 @@ def explain(message, source=""):
         return result
 
     video = youtube_video_id(source) if source else ""
+    youtube = bool(video) or "youtube" in text
+    if youtube:
+        text = _last_error(text)
+    if "http error 429" in text or "too many requests" in text:
+        return info(("Сайт временно ограничил запросы", "Подождите и повторите позже. Частые попытки могут продлить ограничение."),
+                    ("The site is limiting requests", "Wait before trying again. Repeated attempts can prolong the limit."))
+    if youtube and "http error 403" in text:
+        return info(("YouTube отклонил запрос", "Проверьте, открывается ли ролик в браузере. Если да, проверьте обновления yt-dlp и Deno, затем повторите попытку."),
+                    ("YouTube declined the request", "Check that the video plays in your browser. If it does, check for yt-dlp and Deno updates and try again."), "updates")
     if ("загрузчик не поддерживает данные входа" in text or "downloader cannot use sign-in data" in text
             or "cannot use a string pattern on a bytes-like object" in text):
         return info(("Загрузчик не смог использовать вход из Chrome",
-                     "Проверьте yt-dlp в «Настройки → Обновления». Если обновлений нет, в диагностике выберите Safari или отключите вход. Повторять вход в Chrome не нужно."),
+                     "Проверьте обновления yt-dlp в «Настройки → Обновления». Если обновлений нет, для роликов со входом можно выбрать Safari в «Диагностике»."),
                     ("Chrome sign-in is incompatible",
-                     "Signing in again won’t fix this. Check yt-dlp in Settings → Updates. If current, select a different sign-in method in Diagnostics."), "tools")
-    if video and any(p in text for p in ("not a bot", "не робот", "captcha")):
+                     "Check for yt-dlp updates in Settings → Updates. If already up to date, you can select Safari in Diagnostics for videos that require sign-in."), "tools")
+    challenge = _challenge(text)
+    if youtube and challenge:
         name = "Safari" if "safari" in text else "Chrome" if "chrome" in text else ""
-        return info(
-            ("YouTube просит пройти проверку" + (" · " + name if name else ""),
-             "Откройте ролик в том же браузере, который выбран для входа в Flow. Если появится проверка, пройдите её и повторите запрос. Отдельной ссылки на проверку нет. Если ролик уже играет, проверьте вход в диагностике. Файл cookies не нужен."),
-            ("YouTube wants to verify you’re human" + (" · " + name if name else ""),
-             "Open the video in the browser selected in Flow. Complete the check if shown, then retry. There is no separate challenge link. If the video already plays, check sign-in under Diagnostics. No cookies file needed."),
-            "tools") | {"recovery": "challenge", "browser": name}
+        if name == "Chrome":
+            ru = "В «Диагностике» нажмите «Войти в YouTube…». Откройте ролик в отдельном окне Chrome для Flow, пройдите проверку, если она появится, и закройте окно. Сохраните настройки и повторите попытку."
+            en = "In Diagnostics click “Sign in to YouTube…”. Open the video in the separate Chrome window for Flow, complete the check if shown and close the window. Save and retry."
+        elif name == "Safari":
+            ru = "Откройте ролик в обычном окне Safari, пройдите проверку, если она появится, и повторите попытку в Flow."
+            en = "Open the video in a regular Safari window, complete the check if shown and try again in Flow."
+        else:
+            ru = "Откройте ролик и пройдите проверку, если она появится. Если YouTube снова просит проверку, выберите «Настройки → Диагностика → Войти в YouTube…». Файл cookies не нужен."
+            en = "Open the video and complete the check if shown. If YouTube asks again, select “Sign in to YouTube…” in Settings → Diagnostics. No cookies file needed."
+        suffix = " · " + name if name else ""
+        return info(("YouTube просит пройти проверку" + suffix, ru),
+                    ("YouTube wants to verify you’re human" + suffix, en), "tools") | {
+                        "recovery": "challenge", "browser": name}
     if "данные входа safari не найдены" in text or "safari sign-in data not found" in text:
-        return info(("Данные входа Safari не найдены", "Откройте YouTube в обычном окне Safari и войдите. Если вход уже выполнен, проверьте разрешение Flow в диагностике."),
-                    ("Safari sign-in data not found", "Sign in to YouTube in a regular Safari window. If signed in, check Flow permissions under Diagnostics."), "tools") | {"recovery": "signin"}
+        return info(("Данные входа Safari не найдены", "Откройте YouTube в обычном окне Safari и войдите. Также можно выбрать отдельное окно Chrome в «Настройки → Диагностика»."),
+                    ("Safari sign-in data not found", "Sign in to YouTube in a regular Safari window. You can also use the separate Chrome window in Settings → Diagnostics."), "tools") | {"recovery": "signin", "browser": "Safari"}
+    if "не удалось прочитать данные входа safari" in text or "unable to read safari sign-in data" in text:
+        return info(("Не удалось прочитать данные входа Safari",
+                     "Проверьте обновления yt-dlp. Если ошибка повторяется, в «Настройки → Диагностика» нажмите «Войти в YouTube…» и войдите через отдельное окно Chrome."),
+                    ("Unable to read Safari sign-in data",
+                     "Check for yt-dlp updates. If this persists, click “Sign in to YouTube…” in Settings → Diagnostics and sign in with the separate Chrome window."), "tools")
+    if ("профиль chrome для flow занят" in text or "chrome profile for flow is busy" in text
+            or ("chrome" in text and any(p in text for p in ("database is locked", "profile is locked")))):
+        return info(("Профиль Chrome для Flow занят",
+                     "Закройте отдельное окно Chrome для Flow и повторите попытку через несколько секунд. Обычный браузер закрывать не нужно."),
+                    ("The Chrome profile for Flow is busy",
+                     "Close the separate Chrome window for Flow and retry in a few seconds. You can keep your regular browser open."), "tools") | {"browser": "Chrome"}
+    if "не удалось открыть отдельный профиль chrome" in text or "could not open the separate chrome profile" in text:
+        return info(("Не удалось открыть профиль Chrome",
+                     "Проверьте, что Google Chrome установлен в «Программах». Закройте отдельное окно Chrome для Flow и повторите вход через «Настройки → Диагностика»."),
+                    ("Could not open the Chrome profile",
+                     "Check that Google Chrome is in Applications. Close the separate Chrome window for Flow and try again in Settings → Diagnostics."), "tools") | {"browser": "Chrome"}
     if "chrome для flow" in text or "chrome window for flow" in text or "chrome profile for flow" in text:
         return info(("Проверьте вход через Chrome",
                      "В диагностике нажмите «Войти в YouTube…». Войдите в отдельном окне, закройте его и сохраните настройки. Если вход уже выполнен, повторите позже. YouTube может отклонить запрос даже после входа."),
                     ("Check Chrome sign-in",
-                     "In Diagnostics click “Sign in to YouTube…”. Sign in in the separate window, close it and save settings. If already signed in, try later. YouTube can still reject a request."), "tools")
+                     "In Diagnostics click “Sign in to YouTube…”. Sign in in the separate window, close it and save settings. If already signed in, try later. YouTube can still reject a request."), "tools") | {"browser": "Chrome"}
     if "нет доступа к cookies safari" in text or "cannot access safari cookies" in text:
         return info(("Не удалось прочитать cookies Safari",
-                     "Перетащите выделенную Flow.app в «Полный доступ к диску» и включите Flow. Это даёт широкий доступ к личным данным. Не добавляйте Python. Когда очередь свободна, перезапустите Flow."),
+                     "Чтобы войти через отдельное окно Chrome, выберите «Настройки → Диагностика → Войти в YouTube…». Для Safari добавьте только текущую Flow.app в «Полный доступ к диску». Это открывает доступ и к другим личным данным."),
                     ("Safari cookies unavailable",
-                     "Drag the selected Flow.app to Full Disk Access and enable Flow. This grants broad access to personal data. Do not add Python. Restart Flow when the queue is idle."), "tools") | {"recovery": "privacy"}
+                     "To use a separate Chrome window, select “Sign in to YouTube…” in Settings → Diagnostics. For Safari, add only the current Flow.app to Full Disk Access. This also allows access to other personal data."), "tools") | {"recovery": "privacy"}
     if "youtube не принял вход из safari" in text or "youtube did not accept the safari session" in text:
         return info(("YouTube не принял вход из Safari",
                      "В обычном окне Safari откройте YouTube и проверьте, что виден ваш профиль. Если вход уже выполнен, повторите позже. YouTube может отклонять запросы загрузчика даже после входа."),
                     ("YouTube did not accept Safari sign-in",
-                     "Check that your YouTube profile appears in a regular Safari window. If signed in, try again later. YouTube can reject downloader requests even when signed in."), "tools") | {"recovery": "signin"}
-    if "not a bot" in text or "не робот" in text:
-        if video or "youtube" in text:
-            return info(
-                ("YouTube просит пройти проверку",
-                 "Сначала проверьте доступ в браузере. В диагностике можно войти через отдельное окно Chrome или включить Safari. Сохраните настройки. Файл cookies не нужен. YouTube может ограничить аккаунт."),
-                ("YouTube wants to verify you’re human",
-                 "Check access in your browser. In Diagnostics, use a separate Chrome window or enable Safari sign-in, save and retry. No cookies file needed. YouTube may restrict your account."),
-                "tools")
+                     "Check that your YouTube profile appears in a regular Safari window. If signed in, try again later. YouTube can reject downloader requests even when signed in."), "tools") | {"recovery": "signin", "browser": "Safari"}
+    if challenge:
         return info(
             ("Сайт просит подтвердить вход",
              "Откройте ролик в браузере и пройдите проверку. Flow работает отдельно от браузера. "
@@ -98,18 +157,24 @@ def explain(message, source=""):
              "Open the video in your browser and complete the check. Flow uses a separate session. "
              "If prompted again, select your own Netscape cookies file under Diagnostics, save and retry. Never share this file."),
             "tools")
-    if video and ("login required" in text or "sign in to confirm" in text) and "private video" not in text:
-        return info(("YouTube требует вход", "Проверьте вход в Safari, затем выберите Safari в «Настройки → Диагностика» и сохраните. Для отдельного профиля Chrome войдите через диагностику. Вход не снимает ограничения автора."),
-                    ("YouTube requires sign-in", "Sign in with Safari, select Safari under Settings → Diagnostics and save. For the separate Chrome profile, sign in through Diagnostics. Creator restrictions still apply."), "tools") | {"recovery": "signin"}
-    if any(p in text for p in ("private video", "members-only", "login required", "sign in to confirm", "age-restricted")):
+    restricted = any(p in text for p in (*_PRIVATE, *_MEMBERS))
+    sign_in = any(p in text for p in _SIGN_IN)
+    if youtube and restricted:
+        return info(("Доступ к ролику ограничен",
+                     "Убедитесь, что ролик доступен вашему аккаунту. Для входа с этим аккаунтом выберите «Настройки → Диагностика → Войти в YouTube…». Ограничения автора сохраняются."),
+                    ("Access to this video is restricted",
+                     "Check that your account can play this video. To use that account, click “Sign in to YouTube…” in Settings → Diagnostics. Creator restrictions still apply."), "tools")
+    if youtube and sign_in:
+        return info(("YouTube требует вход",
+                     "Выберите «Настройки → Диагностика → Войти в YouTube…». Войдите в отдельном окне Chrome для Flow, закройте его и сохраните настройки. Затем повторите попытку."),
+                    ("YouTube requires sign-in",
+                     "In Settings → Diagnostics click “Sign in to YouTube…”. Sign in using the separate Chrome window for Flow, close it, save settings and retry."), "tools") | {"recovery": "signin"}
+    if restricted or sign_in:
         return info(("Сайт ограничил доступ к видео", "Проверьте в браузере, доступно ли видео вашему аккаунту. Для YouTube выберите способ входа в «Настройки → Диагностика». Для других сайтов можно указать свой файл cookies. Никому его не отправляйте."),
                     ("The site restricted this video", "Check that your account can play it. For YouTube choose a sign-in method in Settings → Diagnostics. For other sites you can select your own cookies file. Never share it."), "tools")
     if any(p in text for p in ("video unavailable", "video is unavailable", "video has been removed", "clip was deleted")):
         return info(("Видео недоступно", "Откройте ссылку в браузере. Проверьте адрес и доступность видео у автора."),
                     ("Video unavailable", "Open the link in your browser. Check the address and whether the creator still offers this video."))
-    if "http error 429" in text or "too many requests" in text:
-        return info(("Сайт временно ограничил запросы", "Подождите и повторите позже. Частые попытки могут продлить ограничение."),
-                    ("The site is limiting requests", "Wait before trying again. Repeated attempts can prolong the limit."))
     if temporary_failure(text) or "network is unreachable" in text or "не ответили за" in text:
         return info(("Нет ответа от сервера", "Проверьте подключение и повторите попытку через минуту. Если сайт работает, проверьте доступ к папке назначения."),
                     ("No server response", "Check your connection and retry in a minute. If the site works, check the destination folder."))

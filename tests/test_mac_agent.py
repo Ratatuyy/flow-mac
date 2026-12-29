@@ -136,3 +136,33 @@ def test_menu_request_only_signals_presentation(tmp_path, monkeypatch):
         request.unlink()
     monkeypatch.setattr(menubar, "start_if_enabled", consume)
     menubar.request_panel()
+
+
+def test_register_only_the_replaced_internal_build(monkeypatch, tmp_path):
+    active, launcher = environment(monkeypatch, tmp_path)
+    old = active.parent.parent / "old/Flow.app"
+    link = tmp_path / "Applications/Flow.app"
+    monkeypatch.setattr(agent, "shortcut", lambda: link)
+    calls = []
+    monkeypatch.setattr(agent, "_run", lambda *args, **kw: calls.append(args[1:]))
+    for app in (active, old):
+        (app / agent.MAIN).parent.mkdir(parents=True)
+        (app / agent.MAIN).touch()
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": agent.IDENTIFIER, "CFBundleExecutable": "Flow"}))
+    previous = old.parent / "bin/flow"
+    previous.parent.mkdir()
+    previous.touch()
+    link.parent.mkdir()
+    link.symlink_to(old)
+    agent.link_application(launcher.resolve(), previous)
+    assert calls == [("-f", str(active)), ("-u", str(old))]
+    assert old.is_dir() and previous.is_file() and link.resolve() == active
+    calls.clear()
+    agent._register_replacement(active, tmp_path / "foreign/bin/flow")
+    agent._register_replacement(active, launcher.resolve())
+    (old / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "other"}))
+    agent._register_replacement(active, previous)
+    (old / "Contents/Info.plist").write_bytes(b'<?xml version="1.0"?><plist><dict>')
+    agent._register_replacement(active, previous)
+    assert not calls

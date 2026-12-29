@@ -33,11 +33,15 @@ def test_safari_metadata_size_and_transfer_use_live_setting(tmp_path, monkeypatc
 
     def fake_json(args, timeout, **kwargs):
         calls.append(args)
+        if "--cookies-from-browser" not in args:
+            raise FlowError("ERROR: [youtube] Sign in to confirm your age")
         return json.dumps({"title": "Demo", "webpage_url": VIDEO, "cookies": "private",
                            "formats": [{"http_headers": {"Cookie": "private"}, "format_id": "1"}]})
 
     def transfer(args, *rest):
         calls.append(args)
+        if "--cookies-from-browser" not in args:
+            raise FlowError("ERROR: [youtube] Sign in to confirm your age")
         raise FlowError("test stop")
 
     monkeypatch.setattr(catalog, "tool", lambda name: name)
@@ -50,13 +54,14 @@ def test_safari_metadata_size_and_transfer_use_live_setting(tmp_path, monkeypatc
     assert "private" not in str(catalog.video_details(VIDEO, options={}))
     with pytest.raises(FlowError, match="test stop"):
         engines._download_video(VIDEO, tmp_path, {}, None, None)
-    assert len(calls) == 3
-    for args in calls:
+    assert len(calls) == 6
+    assert all("--cookies-from-browser" not in args for args in calls[::2])
+    for args in calls[1::2]:
         assert args[args.index("--cookies-from-browser") + 1] == "safari"
         assert "--cookies" not in args and "--write-info-json" not in args
         assert "--no-embed-info-json" in args and args[-2:] == ["--", VIDEO]
     save_config({"youtube_safari": False})
-    with pytest.raises(FlowError, match="test stop"):
+    with pytest.raises(FlowError, match="Sign in"):
         engines._download_video(VIDEO, tmp_path, {"youtube_safari": True}, None, None)
     assert "--cookies-from-browser" not in calls[-1]
 
@@ -73,7 +78,7 @@ def test_browser_failures_keep_paths_private_and_explain_next_step(error):
     assert "private" not in str(info) and error not in str(result.value)
 
 
-def test_denied_safari_only_retries_once_without_any_account():
+def test_public_first_retries_only_on_an_explicit_gate():
     save_config({"youtube_safari": True})
     seen = []
 
@@ -85,7 +90,7 @@ def test_denied_safari_only_retries_once_without_any_account():
         return "public"
 
     assert process.video_request(VIDEO, {"cookie_file": "private"}, fetch) == "public"
-    assert len(seen) == 2
+    assert len(seen) == 1
     seen.clear()
 
     def denied(args):
@@ -103,7 +108,8 @@ def test_denied_safari_only_retries_once_without_any_account():
 
     with pytest.raises(FlowError, match="Safari"):
         process.video_request(VIDEO, {}, challenge)
-    assert len(seen) == 1
+    assert len(seen) == 2
+    assert "safari" not in seen[0] and "safari" in seen[1]
 
 
 def test_chrome_profile_is_isolated_opt_in_and_revocable(tmp_path, monkeypatch):
@@ -149,7 +155,19 @@ def test_profile_launcher_never_opens_personal_chrome_for_login(tmp_path, monkey
         yp.profile()
 
 
-def test_unsupported_chrome_data_falls_back_without_login_and_explains(monkeypatch, tmp_path):
+@pytest.mark.parametrize("entry", ["Network", "Cookies", "Network/Cookies"])
+def test_chrome_rejects_redirected_stores_on_open_and_on_use(monkeypatch, tmp_path, entry):
+    from flow import youtube_profile as yp
+    monkeypatch.setattr(yp, "HOME", tmp_path)
+    target = tmp_path / "youtube-browser" / "Default" / entry
+    target.parent.mkdir(parents=True)
+    target.symlink_to(tmp_path / "outside")
+    for create in (False, True):
+        with pytest.raises(FlowError, match="Chrome"):
+            yp.profile(create=create)
+
+
+def test_unsupported_chrome_data_after_guest_request_explains(monkeypatch, tmp_path):
     from flow import youtube_profile
     monkeypatch.setattr(youtube_profile, "profile", lambda: tmp_path / "Default")
     save_config({"youtube_chrome_flow": True})
@@ -163,7 +181,149 @@ def test_unsupported_chrome_data_falls_back_without_login_and_explains(monkeypat
 
     with pytest.raises(FlowError) as exc:
         process.video_request(VIDEO, {}, run)
-    assert len(calls) == 2 and "--cookies-from-browser" not in calls[1]
+    assert len(calls) == 2 and "--cookies-from-browser" not in calls[0]
     info = explain(exc.value, VIDEO)
     assert info["action"] == "tools" and "Chrome" in info["title"]
     assert "yt-dlp" in info["steps"]
+
+
+@pytest.mark.parametrize("browser", ["youtube_chrome_flow", "youtube_safari"])
+def test_public_success_does_not_open_a_profile_or_cookie_file(monkeypatch, browser):
+    save_config({browser: True})
+    monkeypatch.setattr("flow.youtube_profile.profile", lambda: pytest.fail("profile touched"))
+    seen = []
+    assert process.video_request(VIDEO, {"cookie_file": "missing"}, lambda flags: seen.append(flags) or True)
+    assert seen == [list(process.PUBLIC_YOUTUBE)]
+
+
+def test_changing_browser_during_public_request_does_not_authorize_retry(monkeypatch):
+    save_config({"youtube_safari": True})
+    monkeypatch.setattr("flow.youtube_profile.profile", lambda: pytest.fail("profile touched"))
+
+    def change(args):
+        assert "--cookies-from-browser" not in args
+        save_config({"youtube_safari": False, "youtube_chrome_flow": True})
+        raise FlowError("ERROR: Login required")
+
+    with pytest.raises(FlowError, match="изменился"):
+        process.video_request(VIDEO, {}, change)
+
+
+def test_session_reuses_only_the_method_within_one_job_and_still_honors_revocation():
+    calls = []
+    save_config({"youtube_safari": True})
+
+    def fetch(args):
+        calls.append("safari" in args)
+        if not calls[-1]:
+            raise FlowError("ERROR: [youtube] Sign in to confirm you're not a bot")
+        return True
+
+    with process.video_session():
+        assert process.video_request(VIDEO, {}, fetch)
+        assert process.video_request(VIDEO, {}, fetch)
+        assert calls == [False, True, True]
+        assert process.video_request("https://youtu.be/another_123", {}, fetch)
+        assert calls[-2:] == [False, True]
+        save_config({"youtube_safari": False})
+        with pytest.raises(FlowError, match="Sign in"):
+            process.video_request(VIDEO, {}, fetch)
+        assert calls[-1] is False
+    save_config({"youtube_safari": True})
+    assert process.video_request(VIDEO, {}, fetch)
+    assert calls[-2:] == [False, True]
+
+
+def test_no_browser_replay_after_transfer_starts(tmp_path, monkeypatch):
+    save_config({"youtube_safari": True})
+    monkeypatch.setattr(engines, "tool", lambda name: name)
+    attempts = []
+
+    def fail(cmd, guard, line):
+        attempts.append(cmd)
+        line('FLOW:{"status":"downloading","downloaded_bytes":8,"total_bytes":16}')
+        raise FlowError("ERROR: Sign in to confirm your age")
+
+    monkeypatch.setattr(engines, "monitored", fail)
+    with pytest.raises(FlowError, match="Sign in"):
+        engines._download_video(VIDEO, tmp_path, {}, lambda: None, lambda *a, **kw: None)
+    assert len(attempts) == 1 and "--cookies-from-browser" not in attempts[0]
+
+
+@pytest.mark.parametrize(("reason", "action"), [
+    ("Permission denied: Safari/Cookies.binarycookies", "privacy"),
+    ("No such file: Safari/Cookies.binarycookies", "signin"),
+    ("Failed to load cookies from Safari", None),
+])
+def test_safari_failures_only_send_permission_denial_to_settings(reason, action):
+    save_config({"youtube_safari": True})
+    with pytest.raises(FlowError) as error:
+        with process.cookie_options(source=VIDEO):
+            raise FlowError(reason)
+    assert explain(error.value, VIDEO).get("recovery") == action
+
+
+def test_queued_estimates_never_sign_in_or_probe_paused_jobs(tmp_path, monkeypatch):
+    import threading
+    from flow.queue_sizes import QueueSizes
+
+    db = Database()
+    save_config({"youtube_safari": True})
+    for state in ("paused", "error", "downloading", "waiting_disk"):
+        jid = db.add("video", VIDEO, state, str(tmp_path), {})
+        db.update(jid, state=state)
+    queued = db.add("video", VIDEO, "test", str(tmp_path), {"cookie_file": "missing"})
+    attempts = []
+
+    def gated(args, *a, **kw):
+        attempts.append(args)
+        raise FlowError("ERROR: Sign in to confirm your age")
+
+    monkeypatch.setattr(catalog, "tool", lambda name: name)
+    monkeypatch.setattr(catalog, "json_run", gated)
+    with QueueSizes(db, threading.Event()) as sizes:
+        sizes.poll()
+        assert list(sizes.pending.values()) == [queued]
+        assert next(iter(sizes.pending)).result(timeout=3)["bytes"] == 0
+    assert len(attempts) == 1 and "--cookies-from-browser" not in attempts[0] and "--cookies" not in attempts[0]
+
+
+@pytest.mark.parametrize(("method", "marker", "expected"), [
+    (None, b"", "без входа"),
+    ("youtube_safari", b"", "не подтверждён"),
+    ("youtube_chrome_flow", b"[debug] [youtube] Found YouTube account cookies", "Chrome"),
+])
+def test_manual_diagnostic_never_confuses_a_guest_response_with_login(monkeypatch, tmp_path, method, marker, expected):
+    from flow import youtube_profile as yp
+    from subprocess import CompletedProcess
+    from types import SimpleNamespace
+
+    if method:
+        save_config({method: True})
+    monkeypatch.setattr(yp, "profile", lambda: tmp_path / "Default")
+    monkeypatch.setattr(yp, "tool", lambda name: name)
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        assert "--simulate" in args and "--skip-download" in args and "--cookies" not in args
+        assert ("--cookies-from-browser" in args) == bool(method)
+        assert args[-1].endswith(yp.CHECK_ID)
+        assert kwargs["capture_output"] and kwargs["timeout"] == 40
+        return CompletedProcess(args, 0, yp.CHECK_ID.encode(), marker + b"\nprivate")
+
+    monkeypatch.setattr(yp, "subprocess", SimpleNamespace(run=run, DEVNULL=-3))
+    message = yp.check_access()
+    assert expected in message and "private" not in message
+    assert len(calls) == 1
+
+
+def test_manual_check_never_discloses_a_path_on_failure(monkeypatch):
+    from flow import youtube_profile as yp
+    from subprocess import CompletedProcess
+    monkeypatch.setattr(yp, "tool", lambda name: name)
+    monkeypatch.setattr(yp.subprocess, "run", lambda *a, **kw:
+                        CompletedProcess([], 1, b"private", b"ERROR: /private/profile/unknown\n"))
+    with pytest.raises(FlowError) as exc:
+        yp.check_access()
+    assert "private" not in str(exc.value)

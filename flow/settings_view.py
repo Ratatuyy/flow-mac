@@ -9,9 +9,9 @@ from textual.widgets import Button, Input, Select, Static, Switch
 
 from .appearance import LAYOUTS, PALETTES
 from .config import GIB, STRIP_LIMITS, config, set_strip_folder
-from . import youtube_profile, skip, torrent_preferences
-from .permission_view import SafariAccess
-from .safety import FlowError
+from . import skip, torrent_preferences, youtube_profile
+from .permission_view import CHROME_HINT, YOUTUBE_HINT, SafariAccess, chrome_action, launch_chrome
+from .safety import FlowError, redacted
 from .update_view import UpdatePanel, VideoUpdater
 from .i18n import translate as _t, SWITCH
 
@@ -60,7 +60,7 @@ GROUPS = {
         ("check_updates", _t("Автоматически проверять обновления")),
     )),
     "tools": (_t("Диагностика"), _t("Проверка программ, доступ к источникам и служебные действия."), (
-        ("youtube_chrome_flow", _t("YouTube через отдельный Chrome для Flow")),
+        ("youtube_chrome_flow", _t("Отдельный профиль Chrome для Flow")),
         ("youtube_safari", _t("Вход в YouTube через Safari")),
         ("cookie_file", _t("Путь к файлу cookies")),
     )),
@@ -86,6 +86,7 @@ HINTS = {
     "naming": "{title} [{id}]",
 }
 SPACE = ("min_free_gib", "temp_limit_gib")
+YOUTUBE_BROWSERS = ("youtube_chrome_flow", "youtube_safari")
 FIELDS = {key: (section, title) for section, (_, _, fields) in GROUPS.items() for key, title in fields}
 
 
@@ -104,6 +105,8 @@ class Preferences(Vertical):
         self.ready = False
         self.strip_busy = False
         self.strip_trim_pending = False
+        self.youtube_busy = False
+        self.youtube_revision = 0
 
     def compose(self):
         with Horizontal(id="prefs-head"):
@@ -133,6 +136,8 @@ class Preferences(Vertical):
                             yield Static("", id="layout-caption")
                         if section == "skip":
                             yield Button(_t("Установить Flow Skip в IINA…"), id="install-skip", classes="text-action")
+                        if section == "tools":
+                            yield Static(YOUTUBE_HINT, classes="muted", id="youtube-note")
                         for key, label in fields:
                             value = displayed(key, self.original[key])
                             toggle = isinstance(value, bool)
@@ -157,12 +162,14 @@ class Preferences(Vertical):
                             if key == "destination":
                                 yield Button(_t("Выбрать папку…"), id="storage-browse", classes="text-action")
                             if key == "youtube_chrome_flow":
-                                yield Button(_t("Войти в YouTube…") if youtube_profile.chrome() else _t("Скачать Chrome ↗"),
-                                             id="youtube-login", classes="text-action")
-                                yield Static(_t("Вход нужен только по запросу YouTube. Откройте отдельное окно, войдите, закройте его и сохраните настройку. Flow использует cookies только этого профиля. Не открывайте в нём другие сайты. YouTube может ограничить аккаунт."), classes="muted", id="youtube-chrome-note")
+                                yield Button(chrome_action(), id="youtube-login", classes="text-action")
+                                yield Static(CHROME_HINT, classes="muted", id="youtube-chrome-note")
                             if key == "youtube_safari":
                                 yield Static(_t("Войдите на YouTube в обычном окне Safari. Для роликов YouTube загрузчик прочитает общее хранилище cookies Safari, включая другие сайты. Файл выбирать не нужно. YouTube может ограничить аккаунт."), classes="muted", id="youtube-safari-note")
                                 yield SafariAccess()
+                                yield Static(_t("Flow запросит сведения об открытом ролике с сохранёнными настройками. Проверка не скачивает видео и не использует основной профиль Chrome или личные файлы cookies."), classes="muted", id="youtube-check-note")
+                                yield Button(_t("Проверить доступ к YouTube"), id="youtube-check", classes="text-action")
+                                yield Static("", id="youtube-check-result")
                         if section == "folders":
                             yield Static(_t("В имени можно использовать {title}, {id} и {playlist}."), classes="muted")
                         if section == "strips":
@@ -193,6 +200,7 @@ class Preferences(Vertical):
 
     def on_mount(self):
         self.go("look")
+        self.show_safari_access(self.original["youtube_safari"])
         self.mark_theme()
         self.ready = True
         self.call_after_refresh(self.feedback)
@@ -206,6 +214,8 @@ class Preferences(Vertical):
         self.query_one("#prefs-content").scroll_home(animate=False)
         if section == "strips":
             self.strip_action()
+        if section == "tools":
+            self.query_one("#youtube-login", Button).label = chrome_action()
 
     @on(Button.Pressed, "#strip-clear")
     @on(Button.Pressed, "#strip-stop")
@@ -375,17 +385,61 @@ class Preferences(Vertical):
     @on(Button.Pressed, "#youtube-login")
     def open_login(self, event):
         event.stop()
+        message = launch_chrome(event.button)
+        if not message:
+            self.reset_youtube_check()
+            self.query_one("#setting-youtube_chrome_flow", Switch).value = True
+            message = _t("Войдите в YouTube, закройте окно Chrome и нажмите «Сохранить» в Flow.")
+        self.error(message)
+
+    def show_safari_access(self, enabled):
+        guide = self.query_one(SafariAccess)
+        if not enabled:
+            guide.collapsed = True
+        guide.display = self.query_one("#youtube-safari-note").display = enabled
+
+    def youtube_unsaved(self):
+        return any(self.query_one("#setting-" + key).value != self.original[key] for key in YOUTUBE_BROWSERS)
+
+    def reset_youtube_check(self):
+        self.youtube_revision += 1
+        self.show_youtube_check("")
+
+    def show_youtube_check(self, result):
+        pending = self.youtube_unsaved()
+        self.query_one("#youtube-check").disabled = pending or self.youtube_busy
+        if pending:
+            result = _t("Перед проверкой сохраните или отмените изменение способа входа.")
+        elif self.youtube_busy:
+            result = _t("Проверяем доступ к YouTube…")
+        self.query_one("#youtube-check-result", Static).update(Text(result))
+
+    @on(Button.Pressed, "#youtube-check")
+    def check_youtube(self, event):
+        event.stop()
+        if self.youtube_busy or self.youtube_unsaved():
+            return
+        self.youtube_busy = True
+        self.show_youtube_check("")
+        self._check_youtube(self.youtube_revision)
+
+    @work(thread=True, group="youtube-check")
+    def _check_youtube(self, revision):
         try:
-            installed = youtube_profile.chrome() is not None
-            youtube_profile.open_signin()
-            if installed:
-                self.query_one("#setting-youtube_chrome_flow", Switch).value = True
-                self.error(_t("После входа вернитесь в Flow и нажмите «Сохранить»."))
-            else:
-                self.error(_t("Установите Chrome и нажмите здесь ещё раз."))
-            event.button.label = _t("Войти в YouTube…")
-        except (OSError, FlowError):
-            self.error(_t("Не удалось открыть отдельный профиль Chrome для Flow."))
+            result = youtube_profile.check_access()
+        except FlowError as exc:
+            result = str(exc)
+        except Exception:
+            # Never forward raw subprocess output or browser paths.
+            result = ""
+        if self.is_mounted and self.app.is_running:
+            self.app.call_from_thread(self._youtube_checked, revision, redacted(result) if result else
+                                      _t("Не удалось проверить доступ к YouTube. Попробуйте позже."))
+
+    def _youtube_checked(self, revision, result):
+        self.youtube_busy = False
+        if self.is_mounted:
+            self.show_youtube_check(result if revision == self.youtube_revision else "")
 
     @on(Switch.Changed)
     @on(Input.Changed)
@@ -393,10 +447,15 @@ class Preferences(Vertical):
     def setting_changed(self, event):
         if not self.ready or not event.control.id or not self.is_mounted:
             return
-        browsers = {"setting-youtube_chrome_flow": "setting-youtube_safari",
-                    "setting-youtube_safari": "setting-youtube_chrome_flow"}
-        if event.control.id in browsers and event.control.value:
-            self.query_one("#" + browsers[event.control.id], Switch).value = False
+        field = event.control.id.removeprefix("setting-")
+        if field in YOUTUBE_BROWSERS:
+            if event.control.value:
+                for other in YOUTUBE_BROWSERS:
+                    if other != field:
+                        self.query_one("#setting-" + other, Switch).value = False
+            self.reset_youtube_check()
+        if event.control.id == "setting-youtube_safari":
+            self.show_safari_access(event.control.value)
         if event.control.id == "setting-torrent_port_mapping" and not event.control.disabled:
             self.query_one("#peer-port-result", Static).update("")
         if event.control.id == "prefs-layout" and self.layout_name in LAYOUTS:
@@ -457,6 +516,8 @@ class Preferences(Vertical):
         if "theme" in saved:
             self.preview_theme = saved["theme"]
             self.mark_theme()
+        if any(key in saved for key in YOUTUBE_BROWSERS):
+            self.reset_youtube_check()
         self.feedback()
 
     @on(Button.Pressed, "#prefs-undo")

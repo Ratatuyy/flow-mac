@@ -533,6 +533,16 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
 }
 
 @MainActor func smoke(_ app: Delegate) {
+    // A system drop must receive a reference, never a file promise or a copy.
+    let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    let installed = root.appendingPathComponent("Личная папка #1/Flow.app", isDirectory: true)
+    try! FileManager.default.createDirectory(at: installed, withIntermediateDirectories: true)
+    let shortcut = root.appendingPathComponent("Flow.app")
+    try! FileManager.default.createSymbolicLink(at: shortcut, withDestinationURL: installed)
+    let item = FlowAccessIcon.reference(to: shortcut)
+    precondition(item.types == [.fileURL])
+    let pasted = URL(string: item.string(forType: .fileURL)!)!
+    precondition(pasted.isFileURL && pasted.path == installed.resolvingSymlinksInPath().path)
     verifyTransferFeedback()
     func packageHeight(_ states: [String], _ fraction: Double?) -> CGFloat {
         let rows = states.map { ["Test", $0] }
