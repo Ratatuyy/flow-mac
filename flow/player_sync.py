@@ -43,9 +43,11 @@ def activate_player(pid):
 
 
 class PlayerSync:
-    def __init__(self, *, local=False):
+    def __init__(self, *, local=False, streaming=False):
         # A Finder selection stays entirely inside the desktop process.
         self.local = local
+        self.streaming = streaming
+        self.on_position = None
         self.saved_position = None
         self.on_sample = None
         self.socket_key = 'watch_local_socket' if local else 'watch_player_socket'
@@ -62,7 +64,8 @@ class PlayerSync:
         self.metrics = {}
         self.metrics_key = None
         from .db import Database
-        saved = Database().setting(self.socket_key, 'iina-' + secrets.token_hex(8) + '.sock' if local else 'iina.sock')
+        saved = ('iina-' + secrets.token_hex(8) + '.sock' if streaming else
+                 Database().setting(self.socket_key, 'iina-' + secrets.token_hex(8) + '.sock' if local else 'iina.sock'))
         self.socket_path = HOME / (saved if isinstance(saved, str) and re.fullmatch(r'iina(?:-[a-f0-9]{16})?\.sock', saved) else 'iina.sock')
 
     def exchange(self, commands):
@@ -143,8 +146,14 @@ class PlayerSync:
         # on pause. Duration is already available from the current player.
         if (isinstance(pos, (float, int)) and math.isfinite(pos) and pos >= 0
                 and self.saved_position != (root, rel, pos)):
-            from .watch import watch_positions
-            watch_positions(root, rel, pos)
+            if not self.streaming:
+                from .watch import watch_positions
+                watch_positions(root, rel, pos)
+            if self.on_position:
+                try:
+                    self.on_position(root, rel, pos, duration)
+                except Exception:
+                    pass  # A history/analytics failure must not disconnect IINA.
             self.saved_position = root, rel, pos
         self.sample_metrics(root, rel, pos, duration)
 
@@ -227,14 +236,16 @@ class PlayerSync:
             if self.on_sample is not None:
                 self.on_sample()
 
-    def open(self, root, rel, url, position, *, seek=False):
+    def open(self, root, rel, url, position, *, seek=False, stream_options=None, start_stream=None):
         cli = iina_cli()
         if not cli:
             raise FlowError(_t('Установите IINA для просмотра с общей позицией.'))
         # IINA normally reads local files directly. Do not force the cloud
         # read-ahead, disk pressure and initial buffering policy on a Mac file.
         options = {'resume-playback': 'no', 'force-media-title': PurePosixPath(rel).name}
-        if not self.local:
+        if self.streaming:
+            options.update(stream_options or {})
+        elif not self.local:
             from . import drive_links
             if drive_links.is_shared(root):
                 options['force-media-title'] = drive_links.folder_title(root, rel).rsplit('/', 1)[-1] or drive_links.title(root)
@@ -270,7 +281,8 @@ class PlayerSync:
                                 self.focus()
                                 return
                         self.request(['loadfile', url, 'replace', -1, {**options, 'start': str(position)}])
-                        self.request(['set_property', 'pause', False])
+                        if not self.streaming:
+                            self.request(['set_property', 'pause', False])
                         reused = True
                 except (OSError, ValueError, FlowError):
                     self.disconnect()
@@ -306,11 +318,23 @@ class PlayerSync:
                     time.sleep(.1)
                 if not loaded:
                     self.request(['loadfile', url, 'replace', -1, {**options, 'start': str(position)}])
-                    self.request(['set_property', 'pause', False])
+                    if not self.streaming:
+                        self.request(['set_property', 'pause', False])
                 from .db import Database
-                Database().set_setting(self.socket_key, self.socket_path.name)
+                if not self.streaming:
+                    Database().set_setting(self.socket_key, self.socket_path.name)
                 if old_socket != self.socket_path:
                     old_socket.unlink(missing_ok=True)
+            if self.streaming and start_stream:
+                try:
+                    self.sock.settimeout(20)
+                    start_stream(self)
+                except Exception:
+                    self.stop_stream(url)
+                    raise
+                finally:
+                    if self.sock:
+                        self.sock.settimeout(2)
             self.current = (root, rel, url)
             self.saved_position = None
             with self.metrics_lock:
@@ -325,6 +349,18 @@ class PlayerSync:
             activate_player(self.request(['get_property', 'pid']))
         except (OSError, ValueError, FlowError):
             pass  # Never activate an unrelated IINA instance as a fallback.
+
+    def stop_stream(self, expected):
+        if not self.streaming:
+            return
+        with self.lock:
+            try:
+                if self.sock and self.request(['get_property', 'path']) == expected:
+                    self.request(['stop'])
+            except (OSError, ValueError, FlowError):
+                pass
+            self.close()
+            self.socket_path.unlink(missing_ok=True)
 
     def handoff_to_browser(self, root, rel):
         """Pause only our matching movie and stop publishing its old position."""

@@ -50,6 +50,7 @@ from .queue_stats import display_group, group_totals, work_elapsed, transfer_eta
 from .capacity import capacity_snapshot, capacity_label
 from . import encoding_status as encoding
 from .watch_view import WatchBrowser
+from .youtube_view import YouTubeView, single as single_youtube
 from .help_view import HelpView
 from .settings_view import Preferences
 from .appearance import DOWNLOAD_ICON, UPLOAD_ICON, PALETTES, text_theme, wordmark
@@ -862,6 +863,7 @@ class FlowApp(App):
                         )
                         yield TextArea("\n".join(self.sources), id="sources", show_line_numbers=False)
                         yield Static("", id="cloud-source-name", classes="hidden")
+                    yield Button(_t("Смотреть в IINA…"), id="youtube-open", classes="text-action hidden")
                     with Horizontal(id="source-actions", classes="row"):
                         yield Button(_t("Файл…"), id="native-file")
                         yield Button(_t("Папка…"), id="native-source-folder")
@@ -1035,6 +1037,8 @@ class FlowApp(App):
                         yield Static(destination_label(cfg["watch_root"]), id="library-summary")
                         yield Button("⋯", id="watch-tools", tooltip=_t("Папка просмотра и дополнительные действия"))
                     yield WatchBrowser(id="watch-browser")
+            with TabPane("YouTube", id="youtube"):
+                yield YouTubeView(id="youtube-view")
             with TabPane(_t("История"), id="history"):
                 yield DataTable(id="history-table", cursor_type="row", zebra_stripes=True)
                 with Horizontal(classes="buttons"):
@@ -1113,6 +1117,8 @@ class FlowApp(App):
         self.refresh_bindings()
         if event.pane.id == 'library':
             self.query_one('#watch-browser', WatchBrowser).activate()
+        elif event.pane.id == 'youtube':
+            self.query_one(YouTubeView).activate()
 
     def check_action(self, action, parameters):
         if action in ("add", "analyze", "toggle"):
@@ -1202,6 +1208,7 @@ class FlowApp(App):
         cloud = kind == "cloud"
         self.query_one("#source-actions").display = kind in ("upload", "torrent", "cloud")
         self.query_one("#sources").display = not cloud
+        self.show_youtube_link()
         self.query_one("#cloud-source-picker").display = cloud
         self.query_one("#cloud-source-name").set_class(not cloud, "hidden")
         self.query_one("#cloud-source-name", Static).update(
@@ -1869,7 +1876,12 @@ class FlowApp(App):
     async def button(self, event):
         action = event.button.id
         try:
-            if action in {"analysis-youtube-login", "job-youtube-login"}:
+            if action == "youtube-open":
+                source = self.query_one("#sources", TextArea).text.strip()
+                if self.query_one("#source-kind", Select).value == "link" and single_youtube(source):
+                    self.query_one("#tabs", TabbedContent).active = "youtube"
+                    self.query_one(YouTubeView).paste(source)
+            elif action in {"analysis-youtube-login", "job-youtube-login"}:
                 self.query_one("#tabs", TabbedContent).active = "settings"
                 prefs = self.query_one(Preferences)
                 prefs.go("tools")
@@ -2122,8 +2134,15 @@ class FlowApp(App):
         self.query_one("#enqueue", Button).disabled = False
         self.refresh_source_ui()
 
+    def show_youtube_link(self):
+        for button in self.query("#youtube-open"):
+            button.set_class(self.query_one("#source-kind", Select).value != "link" or
+                             not single_youtube(self.query_one("#sources", TextArea).text), "hidden")
+
     @on(TextArea.Changed, "#sources")
     def source_changed(self, event):
+        if event.text_area.is_attached and self.screen_stack:
+            self.show_youtube_link()
         if (not self.is_running or not self.screen_stack or not event.text_area.is_attached
                 or not self.query("#series") or event.text_area.text == self.analysis_source):
             return

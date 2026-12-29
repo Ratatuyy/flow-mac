@@ -3,10 +3,13 @@
 const fs = require("node:fs"), path = require("node:path");
 const assert = require("node:assert/strict"), vm = require("node:vm");
 const dir = path.join(__dirname, "../flow/skip_plugin");
-const prefs = JSON.parse(fs.readFileSync(path.join(dir,"Info.json"))).preferenceDefaults;
+const {preferenceDefaults:prefs, version} = JSON.parse(fs.readFileSync(path.join(dir,"Info.json")));
+const [major,minor] = version.split(".").map(Number);
+assert.ok(major > 1 || (major === 1 && minor >= 13),"Flow must offer an upgrade to the stream-aware plugin");
 const events = {}, messages = {}, controls = [], jumps = [], tags = {}, timers = new Map();
 const hooks = {};
 let startOption="none", playerSeeking=false;
+let source="local.mkv", relayData=null;
 let delay, clickable = false, serial = 0, time = 0, paused = false, speed = 1, banner, now = 0, respond;
 const click = (op="primary",message=banner) => messages.action({op,id:message.id,token:message.token});
 const iina = {
@@ -15,9 +18,12 @@ const iina = {
   overlay: {loadFile(){}, setClickable(v){clickable=v;}, show(){}, postMessage(k,v){ if (k === "paint") banner=v; },
     onMessage(k,fn){ messages[k]=fn; }},
   event:{on(k,fn){ events[k]=fn; }},
-  mpv:{getNative(k){return k==="osd-dimensions"?{h:1000,mb:65}:tags;},getFlag(k){return k==="seeking"?playerSeeking:paused;},
+  mpv:{getNative(k){
+      if(k==="user-data/flow-skip")return relayData;
+      return k==="osd-dimensions"?{h:1000,mb:65}:tags;
+    },getFlag(k){return k==="seeking"?playerSeeking:paused;},
     addHook(k,p,fn){hooks[k]=fn;},
-    getString(k){assert.equal(k,"start");return startOption;},
+    getString(k){if(k==="path")return source;assert.equal(k,"start");return startOption;},
     set(k,v){assert.equal(k,"start");startOption=v;},
     getNumber(k){return {"time-pos":time,speed,duration:100}[k];},
     command(k,[s,mode]){assert.equal(k,"seek");assert.equal(mode,"absolute+exact");jumps.push(Number(s));}},
@@ -440,6 +446,68 @@ setImmediate(()=>{
   assert.deepEqual(jumps,[18]);
   frame(18);
   speed=1;
+  events["mpv.end-file"]();
+  assert.equal(timers.size,0);
+
+  // An authenticated local relay receives its opt-in via IPC only. Simulate
+  // track setup taking longer than all metadata polling, then a seek to zero.
+  const prefix="/Test-_01";
+  const url="http://127.0.0.1:53402"+prefix+"x".repeat(24)+"/video.mp4";
+  const packet=(data=opening)=>JSON.stringify([prefix,"FlowSkip1:"+JSON.stringify(data)]);
+  source=url;
+  jumps.length=0;
+  time=0;
+  paused=true;
+  tags.COMMENT="FlowSkip1:"+JSON.stringify(opening);
+  hooks.on_preloaded();
+  assert.equal(startOption,"none");
+  events["iina.file-loaded"]();
+  for(let i=0;i<9;i++)frame(0);
+  assert.equal(timers.size,0);
+  relayData=packet();
+  events["mpv.seek"]();
+  events["mpv.playback-restart"]();
+  assert.deepEqual(jumps,[]);
+  paused=false;
+  events["mpv.pause.changed"]();
+  assert.deepEqual(jumps,[8.605]);
+  frame(8.62);
+  assert.equal(banner.done,true);
+  click();
+  frame(0);
+  assert.equal(banner.manual,true);
+  assert.deepEqual(jumps,[8.605,0]);
+  events["mpv.end-file"]();
+  // A previous IPC value must never apply to any other video or track.
+  tags.COMMENT="";
+  jumps.length=0;
+  time=0;
+  for(source of ["local.mkv",url.replace(prefix,"/Other_01"),url.replace("video","audio"),
+    url.replace("127.0.0.1","127.0.0.1.example"),url.replace(":53402",":65536"),url+"?x",
+    url.replace("/video","/extra/video"),url.replace("xxxx","xxx")]){
+    events["iina.file-loaded"]();
+    events["mpv.playback-restart"]();
+    frame(0);
+    events["mpv.end-file"]();
+  }
+  source=url.replace(".mp4",".webm");
+  for(relayData of ["{",null,[prefix,"FlowSkip1:"+JSON.stringify(opening)],packet({...opening,duration:120})]){
+    events["iina.file-loaded"]();
+    frame(0);
+    events["mpv.end-file"]();
+  }
+  assert.deepEqual(jumps,[]);
+  // Markers arriving on a retry still respect explicit resume and seek.
+  time=3;
+  startOption="3";
+  events["iina.file-loaded"]();
+  relayData=packet();
+  frame(3);
+  assert.equal(banner.manual,true);
+  assert.deepEqual(jumps,[]);
+  events["mpv.seek"]();
+  frame(0);
+  assert.deepEqual(jumps,[8.605]);
   events["mpv.end-file"]();
   assert.equal(timers.size,0);
   console.log("Flow Skip player events verified");

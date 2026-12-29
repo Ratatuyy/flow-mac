@@ -65,6 +65,11 @@ def _video(source, stage, options, guard, progress):
     from .audio import catalog, choose, format_selector, mux, preferred, streams
     from .catalog import video_details
 
+    if options.get("youtube_ticket"):
+        from .youtube_reuse import reuse as reuse_playback
+        if result := reuse_playback(source, stage, options, guard, progress):
+            return result
+
     quality = options.get("quality", "best")
     choose_tracks = "preferred_audio" in options or "audio_tracks" in options
     single = options.get("single_audio_at")
@@ -201,7 +206,8 @@ def _download_video(source, stage, options, guard, progress, *, intermediate=Fal
             options.get("container", "mkv"),
         ]
     if options.get("subtitles"):
-        args += ["--write-subs", "--sub-langs", options["subtitles"], "--embed-subs"]
+        args += ["--write-auto-subs" if options.get("youtube_auto_sub") else "--write-subs",
+                 "--sub-langs", options["subtitles"], "--embed-subs"]
     if options.get("metadata", True):
         args += ["--embed-metadata", "--write-info-json"]
     if options.get("skip_mode") in ("smart", "cut") and not options.get("audio_only"):

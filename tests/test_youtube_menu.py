@@ -1,0 +1,199 @@
+"""Native YouTube protocol with synthetic tracks, frames and player observations."""
+import asyncio
+import base64
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from flow import youtube_view
+from flow.config import save_config
+from flow.menu_ui import Workspace
+from flow.watch_frames import FrameRequests
+from flow.watch_view import Viewing
+from flow.youtube_media import Media
+
+VIDEO = "example_123"
+OTHER = "another_123"
+LINK = f"https://youtu.be/{VIDEO}?t=24s"
+JPEG = b"\xff\xd8sample"
+pytestmark = pytest.mark.asyncio
+
+
+def sample(video=VIDEO):
+    url = "https://video.googlevideo.com/?sig=SECRET"
+    formats = [dict(format_id="137", url=url, vcodec="avc", acodec="none", height=1080, ext="mp4", filesize=2500),
+               dict(format_id="140", url=url, vcodec="none", acodec="aac", language="en", ext="m4a", filesize=1000)]
+    sub = dict(ext="vtt", url="https://www.youtube.com/api/timedtext?sig=SECRET")
+    data = dict(title="Part 1 / 2. Preview", id=video, duration=120, formats=formats, subtitles={"en": [sub]})
+    return Media(data, video)
+
+
+@pytest.fixture
+def app(monkeypatch):
+    save_config({"check_updates": False})
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr("flow.capacity.mounted_volumes", lambda: [])
+    monkeypatch.setattr(youtube_view, "youtube_browser", lambda _: "chrome")
+    monkeypatch.setattr(youtube_view, "resolve", lambda url, **_: sample(url[-11:]))
+    return Workspace()
+
+
+def fields(view):
+    return {item["key"]: item for item in view["fields"]}
+
+
+def event(view, name, op="press", value=None):
+    return dict(op=op, id=fields(view)[name]["id"], value=value, screen=view["screen"],
+                revision=view["revision"], choices=view["choices"])
+
+
+async def until(pilot, ready):
+    async with asyncio.timeout(5):
+        while not ready():
+            await pilot.pause(.025)
+
+
+async def test_add_jump_selection_stale_video_and_signin(app):
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(event(app.view(), "sources", "edit", LINK))
+        await until(pilot, lambda: "youtube-open" in fields(app.view()))
+        assert app.apply(event(app.view(), "youtube-open"))
+        await until(pilot, lambda: "yt-video" in fields(app.view()))
+        view = app.view()
+        items = fields(view)
+        assert view["page"] == "youtube" and items["yt-source"]["value"] == LINK
+        assert {"yt-play", "yt-save", "yt-open-site", "yt-quality", "yt-audio", "yt-subtitle",
+                "yt-buffer", "yt-skip", "yt-sync", "yt-parallel", "yt-folder"} <= items.keys()
+        assert "SECRET" not in json.dumps(view)
+        row = items["yt-video"]["media"][0]
+        assert row["name"] == "Part 1 / 2. Preview" and row["fraction"] == .2 and row["duration"] == 120
+        assert items["yt-video"]["facts"]["frameSource"] == "youtube"
+        for invalid in (-1, True, 120, "15", float("nan")):
+            assert not app.apply(event(view, "yt-video", "youtube-position", invalid))
+        assert app.apply(event(view, "yt-video", "youtube-position", 90))
+        assert fields(app.view())["yt-video"]["media"][0]["fraction"] == .75
+        assert app.apply(event(view, "yt-buffer", "choose", 1))
+        page = app.query_one("#youtube-view")
+        assert page.value("buffer") == "short"
+        page.paste("https://youtu.be/" + OTHER)
+        await until(pilot, lambda: page.media and page.media.video_id == OTHER)
+        assert not app.apply(event(view, "yt-video", "youtube-position", 50))
+        assert not app.apply(event(view, "yt-quality", "choose", 1))
+        assert not app.apply(event(view, "yt-sync", "check", True))
+        assert not page.value("sync")
+        assert not app.apply(event(view, "yt-play"))
+        assert not page.positions[OTHER]
+        page.reset(LINK)
+        page.resolving = True
+        assert app.view()["loading"] == "youtube"
+        page.resolving = False
+        problem = dict(title="Sign in", steps="Open Chrome", recovery="challenge", chromeAction="signin",
+                       youtubeID=VIDEO, browser="Chrome")
+        page.set_note("Sign in", problem)
+        view = app.view()
+        assert fields(view)["yt-note"]["facts"] == problem
+        gate = dict(id="youtube-challenge:" + VIDEO, revision=view["revision"], screen=view["screen"])
+        assert app.youtube_target(gate) == {"video_id": VIDEO}
+        assert app.youtube_target(gate | {"id": "youtube-login:" + OTHER}) is None
+        page.set_note()
+        assert app.youtube_target(gate) is None
+
+
+async def test_youtube_stale_storyboard_and_inactive_tab(app):
+    sent = []
+    frames = FrameRequests(app, sent.append)
+    entered, release = threading.Event(), threading.Event()
+
+    def blocking(at):
+        assert at == 27
+        entered.set()
+        release.wait(4)
+        return JPEG
+
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        page.paste(LINK)
+        await until(pilot, lambda: page.media and "yt-video" in fields(app.view()))
+        token = fields(app.view())["yt-video"]["facts"]["frameScreen"]
+        req = dict(screen=token, value=27, id="first")
+        page.media.frame = blocking
+        try:
+            await frames.submit(req)
+            await until(pilot, entered.is_set)
+            # Repeated scrubs replace the pending target, never the live HTTP
+            # read. Changing videos must invalidate the replacement as well.
+            for at in range(28, 36):
+                await frames.submit(req | dict(value=at, id=f"later-{at}"))
+                await asyncio.sleep(0)
+                assert len(frames.tasks) == 1
+            page.ready(page.request, sample(OTHER))
+            release.set()
+            await until(pilot, lambda: not frames.tasks)
+            assert frames.storyboard is None
+            assert not sent
+            await frames.submit(req)
+            assert sent.pop() == dict(thumbnail="first", jpeg="")
+            req.update(screen=fields(app.view())["yt-video"]["facts"]["frameScreen"])
+            page.media.frame = lambda _: JPEG
+            await frames.submit(req | dict(lane=3))
+            assert sent.pop()["jpeg"] == ""
+            await frames.submit(req)
+            await until(pilot, lambda: sent)
+            assert base64.b64decode(sent.pop()["jpeg"]) == JPEG
+            assert app.apply(dict(op="tab", value="history"))
+            assert not frames.visible()
+            await frames.submit(req)
+            assert sent == [dict(thumbnail="first", jpeg="")]
+        finally:
+            release.set()
+            await frames.stop()
+
+
+async def test_return_to_latest_viewer_and_monitor_frames_use_playing_video(app, monkeypatch):
+    captured = []
+    async with app.run_test(size=(140, 46)) as pilot:
+        page = app.query_one("#youtube-view")
+        library = app.query_one("#watch-browser")
+        older = Viewing("cloud:", dict(Name="older.mp4", rel="older.mp4"), False, False)
+        older.update(dict(player=dict(fresh=True, state="playing", position=1, duration=100)))
+        library.viewing = older
+        monkeypatch.setattr(library, "read_viewing", lambda _: None)
+        current = sample()
+        current.frame = lambda at: JPEG
+        data = dict(player=dict(fresh=True, state="playing", position=21, duration=120, reserve=6),
+                    transfer=dict(source="youtube", speed=2048))
+        session = SimpleNamespace(media=current, entry=youtube_view.entry(current, current.select()),
+                                  close=lambda: None, snapshot=lambda: data)
+        page.started(session, False, "")
+        app.viewing_changed(library)
+        assert app.playing["title"] == current.title and app.playing["values"]["position"] == "0:21"
+        page.paste("https://youtu.be/" + OTHER)
+        await until(pilot, lambda: page.media and page.media.video_id == OTHER)
+        page.media.frame = lambda _: pytest.fail("Fetched a frame for the edited link instead of the active video")
+        assert not app.apply(dict(op="return-viewing", value=older.key))
+        assert app.apply(dict(op="return-viewing", value=page.viewing.key))
+        await until(pilot, lambda: app.screen.is_mounted and app.view()["modal"] == "WatchActions")
+        view = app.view()
+        items = fields(view)
+        assert "yt-monitor-save" in items and "download-video" not in items
+        assert items["playback-status"]["facts"]["source"] == "YouTube"
+        facts = items["watch-item"]["facts"]
+        assert facts["videoID"] == VIDEO and "strip" not in facts
+        frames = FrameRequests(app, captured.append)
+        try:
+            await frames.submit(dict(id="playing", screen=facts["frameScreen"], value=20))
+            await until(pilot, lambda: captured)
+            assert base64.b64decode(captured.pop()["jpeg"]) == JPEG
+        finally:
+            await frames.stop()
+        monkeypatch.setattr(page, "save_active", lambda: captured.append("saved"))
+        assert app.apply(event(view, "yt-monitor-save"))
+        await until(pilot, lambda: captured)
+        assert captured == ["saved"]
+        page.viewing = None
+        app.viewing_changed(page)
+        assert app.playing["id"] == older.key
+        library.viewing = None

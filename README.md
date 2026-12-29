@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.33.1</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.34.0</h1>
 <p align="center"><strong>Русский</strong>　·　<a href="README.en.md">English</a></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Установка
 
-**[Скачать Flow для Mac с чипом Apple · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.33.1/Flow-1.33.1-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.33.1/Flow-1.33.1-arm64-test.dmg.sha256)　·　[Все выпуски](https://github.com/Ratatuyy/flow-mac/releases)
+**[Скачать Flow для Mac с чипом Apple · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.34.0/Flow-1.34.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.34.0/Flow-1.34.0-arm64-test.dmg.sha256)　·　[Все выпуски](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 и новее, Apple Silicon.** Тестовая сборка с локальной подписью, без Developer ID и нотарификации Apple. Для установки из DMG не нужны Терминал, Git и отдельный Python. Для Mac с Intel откройте ниже инструкцию по установке из исходников.
 
@@ -38,7 +38,7 @@
 Для установки из исходников нужны Git и Python 3.11–3.13. Вход в GitHub не требуется. В Терминале откройте папку, в которой ещё нет каталога `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.33.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --open
+git clone --depth 1 --branch v1.34.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --open
 ```
 
 Запустите `~/.local/bin/flow` для работы в Терминале. Для панели нужны macOS 13+ и инструменты Apple. Если имя свободно, установщик создаст ярлык в `~/Applications`. После смены способа установки проверьте, какую копию открывает старый ярлык.
@@ -99,9 +99,17 @@ git clone --depth 1 --branch v1.33.1 https://github.com/Ratatuyy/flow-mac.git &&
 
 </details>
 
+## Как смотреть YouTube в IINA
+
+Вставьте HTTPS-ссылку на один ролик во вкладке **YouTube**. Если ссылка уже в **Добавить**, нажмите **Смотреть в IINA…**. Выберите качество, звук, субтитры и буфер, затем нажмите **Смотреть в IINA**. Для пропуска отмеченных вставок выберите **Интеграции → Умный пропуск** и подтвердите обновление Flow Skip до 1.13.0 в IINA.
+
+Включите **Скачивать во время просмотра** или нажмите **Скачать** позже. Очередь по возможности использует уже полученные данные. Через две минуты после завершения просмотра Flow освобождает буфер. Прямые эфиры и видео с DRM не поддерживаются.
+
+**Точная позиция хранится на Mac.** Откройте «Недавно смотрели», чтобы продолжить. Можно открыть сайт YouTube с того же момента. Отметка о полном просмотре в текущем аккаунте включается отдельно для каждого запуска. Flow отправит запрос, если вы дошли до конца и посмотрели не менее 90% ролика. YouTube может не принять отметку. [Подробнее о просмотре и данных](docs/WATCH.md).
+
 ## Flow Skip для YouTube
 
-Вставьте ссылку на ролик и откройте **Параметры → Интеграции**. По умолчанию Flow оставляет видео целым. Для пропуска и вырезания изначально выбраны только спонсорские вставки.
+Для скачивания вставьте ссылку на ролик в **Добавить** и откройте **Параметры → Интеграции**. По умолчанию Flow оставляет видео целым. Для пропуска и вырезания изначально выбраны только спонсорские вставки.
 
 | Режим | Что получите |
 | --- | --- |

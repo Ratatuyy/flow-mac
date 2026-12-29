@@ -180,7 +180,8 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     target.view = list
     MenuScroll.configure(list)
     var routes = [Int]()
-    let view = NSHostingView(rootView: FlowSegments(labels: ["A", "B", "C", "D"], selected: 0,
+    let names = ["Добавить", "Очередь", "Смотреть", "YouTube", "История"]
+    let view = NSHostingView(rootView: FlowSegments(labels: names, selected: 0,
                                                    target: target, liftsOnDrag: false) { routes.append($0) })
     view.frame = NSRect(x: 8, y: 65, width: 300, height: WorkspaceControls.height)
     panel.contentView!.addSubview(list)
@@ -206,15 +207,18 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     mouse(.leftMouseUp, 250)
     mouse(.leftMouseDown, 110)
     mouse(.leftMouseUp, 110)
-    precondition(routes == [3, 1])
+    mouse(.leftMouseDown, 208)
+    mouse(.leftMouseUp, 208)
+    precondition(routes == [4, 1, 3])
 }
 
 @MainActor private func verifyTimeline(_ panel: NSPanel) async {
     var clicks: [Double] = []
+    var commits: [Double] = []
     let view = MovieTimeline(duration: 600, progress: 0.3, tint: .green, ink: .white,
                              english: true, selection: Binding(get: { clicks.last }, set: { value in
         if let value, value != clicks.last { clicks.append(value) }
-    }))
+    }), onCommit: { commits.append($0) })
     let host = NSHostingView(rootView: view.frame(width: 300, height: 40))
     host.frame = NSRect(x: 8, y: 35, width: 300, height: 40)
     panel.contentView!.addSubview(host)
@@ -230,6 +234,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         try? await Task.sleep(nanoseconds: 100_000_000)
     }
     precondition(clicks == [90, 400], "Timeline click changed: \(clicks)")
+    precondition(commits == clicks, "A single seek emitted more than one position")
 }
 
 @MainActor private func verifyDustBounds(_ app: Delegate) async {
@@ -250,9 +255,18 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     hub.route = "history"
     hub.page = history(false)
     try? await Task.sleep(nanoseconds: 650_000_000)
+    // Metal compiles the first pipeline asynchronously. Wait before deleting
+    // so a cold compile cannot finish between the deletion and the assertion.
+    for _ in 0..<40 {
+        if CardDustMotion.metalReady { break }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    }
     let host: NSView = app.host.view
     hub.page = history(true)
-    try? await Task.sleep(nanoseconds: 240_000_000)
+    for _ in 0..<16 {
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        if let layer = surface(host), !layer.bounds.isEmpty { break }
+    }
     if let layer = surface(host) {
         let area = layer.convert(layer.bounds, to: host)
         precondition(abs(area.minX) < 1 && abs(area.maxX - host.bounds.maxX) < 1, "Dust clipped at list edges")
@@ -260,7 +274,10 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     } else {
         precondition(!CardDustMotion.metalReady, "Missing panel dust")
     }
-    try? await Task.sleep(nanoseconds: 800_000_000)
+    for _ in 0..<28 {
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        if surface(host) == nil && hub.effects.dust == nil { break }
+    }
     precondition(surface(host) == nil && hub.effects.dust == nil)
 }
 
@@ -305,8 +322,8 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     }
     let panel = app.panel
     let bounds = panel.frame
-    guard let bar = surface(app.host.view) else { preconditionFailure("Timeline lost its drag surface") }
     func scrub(_ event: NSEvent.EventType, _ fraction: Double) {
+        guard let bar = surface(app.host.view) else { preconditionFailure("Timeline lost its drag surface") }
         let p = bar.convert(NSPoint(x: bar.bounds.width * fraction, y: bar.bounds.midY), to: nil)
         panel.sendEvent(NSEvent.mouseEvent(with: event, location: p, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
@@ -443,6 +460,55 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     prepared(80)
     precondition(requests.last?.lane == 3 && requests.last?.time == 80, "One gap disabled the strip")
     hub.movieFrames.clear()
+
+    // The inline timeline shares the scrubber but should not queue concurrent
+    // storyboard reads, retain the first video, or resize itself on arrival.
+    requests.removeAll()
+    hub.route = "youtube"
+    let youtube = """
+    {"seq":7,"page":"youtube","modal":"","screen":"youtube-form","revision":"7",
+     "choices":"7","notice":"","warning":false,"fields":[
+       {"id":"url","key":"yt-source","kind":"input","depth":0,"disabled":false,"value":"https://youtu.be/example_123"},
+       {"id":"read","key":"yt-inspect","kind":"button","depth":0,"disabled":false,"text":"Получить сведения"},
+       {"id":"h","key":"yt-history","kind":"select","depth":0,"disabled":false,"options":["Прогулка по побережью · 0:24"]},
+       {"id":"yt","key":"yt-video","kind":"text","depth":0,"disabled":false,
+        "facts":{"frameSource":"youtube","videoID":"example_123","frameScreen":"scrub"},
+        "media":[{"name":"Прогулка по побережью","folder":false,"caption":"186 МБ  ·  MP4","kind":"video",
+                  "duration":120,"fraction":0.2}]},
+       {"id":"q","key":"yt-quality","kind":"select","depth":0,"disabled":false,"options":["2160p"],"index":0},
+       {"id":"a","key":"yt-audio","kind":"select","depth":0,"disabled":false,"options":["Русский"],"index":0},
+       {"id":"s","key":"yt-subtitle","kind":"select","depth":0,"disabled":false,"options":["Без субтитров"],"index":0},
+       {"id":"k","key":"yt-skip","kind":"select","depth":0,"disabled":false,"options":["Умный пропуск"],"index":0},
+       {"id":"b","key":"yt-buffer","kind":"select","depth":0,"disabled":false,"options":["Авто · 90 с"],"index":0},
+       {"id":"p","key":"yt-parallel","kind":"toggle","depth":0,"disabled":false,"text":"Скачивать во время просмотра"},
+       {"id":"d","key":"yt-destination","kind":"text","depth":0,"disabled":false,"text":"Загрузки"},
+       {"id":"f","key":"yt-folder","kind":"button","depth":0,"disabled":false,"text":"Папка…"},
+       {"id":"z","key":"yt-sync","kind":"toggle","depth":0,"disabled":false,"text":"Отметить досмотренное в текущем аккаунте YouTube"},
+       {"id":"site","key":"yt-open-site","kind":"button","depth":0,"disabled":false,"text":"Открыть на YouTube с этого места"},
+       {"id":"save","key":"yt-save","kind":"button","depth":0,"disabled":false,"text":"Скачать"},
+       {"id":"play","key":"yt-play","kind":"button","depth":0,"disabled":false,"text":"Смотреть в IINA"}]}
+    """
+    hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(youtube.utf8))
+    try? await Task.sleep(nanoseconds: 670_000_000)
+    capture(app.host, "youtube")
+    let youtubeBounds = panel.frame
+    scrub(.leftMouseDown, 0.15)
+    try? await Task.sleep(nanoseconds: 160_000_000)
+    precondition(requests.count == 1 && requests[0].lane == 0)
+    for step in 20...88 { aim(Double(step), "youtube") }
+    precondition(requests.count == 1)
+    hub.movieFrames.receive(requests[0].id, image)
+    try? await Task.sleep(nanoseconds: 130_000_000)
+    precondition(hub.movieFrames.image == nil && requests.count == 2 && requests[1].time == 88)
+    hub.movieFrames.receive(requests[1].id, image)
+    scrub(.leftMouseDragged, 88.0 / 120)
+    try? await Task.sleep(nanoseconds: 210_000_000)
+    precondition(hub.movieFrames.image != nil && panel.frame == youtubeBounds)
+    capture(app.host, "youtube-frame")
+    scrub(.leftMouseUp, 88.0 / 120)
+    try? await Task.sleep(nanoseconds: 220_000_000)
+    precondition(hub.movieFrames.image == nil)
+    hub.route = "library"
 }
 
 @MainActor private func verifyHistory(_ panel: NSPanel, model: Model) async {
@@ -1126,6 +1192,14 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         toggleFacts()
         try? await Task.sleep(nanoseconds: 600_000_000)
         precondition(panel.frame.height == movieHeight && panel.frame.maxY == top)
+        let stream = watching
+            .replacingOccurrences(of: #""source":"Cloud""#, with: #""origin":"youtube","source":"YouTube""#)
+            .replacingOccurrences(of: #"{"id":"iina","key":"play-iina""#,
+                                  with: #"{"id":"save","key":"yt-monitor-save","text":"Скачать""#)
+        model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(stream.utf8))
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        precondition(panel.frame.height == movieHeight && panel.frame.width == 334)
+        capture(host, "youtube-playback")
         mouse(.leftMouseDown, 251, movieHeight - 33)
         mouse(.leftMouseUp, 251, movieHeight - 33)
         try? await Task.sleep(nanoseconds: 440_000_000)
@@ -1239,7 +1313,7 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         await verifyTransition(growing: false)
         capture(host, "empty")
         // The menu editor and the other categories share an upper-right Back
-        // button. A short form must fit without reserving the four-tab strip.
+        // button. A short form must fit without reserving the five-tab strip.
         let settings = """
         {"page":"settings","modal":"","screen":"prefs.system","seq":1,"revision":"1","choices":"1",
          "warning":false,"notice":"","fields":[

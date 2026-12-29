@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.33.1</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.34.0</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Install
 
-**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.33.1/Flow-1.33.1-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.33.1/Flow-1.33.1-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
+**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.34.0/Flow-1.34.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.34.0/Flow-1.34.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 or later, Apple silicon.** This test build is signed locally and has no Apple Developer ID or notarization. The DMG includes Python. You can install it without Git or Terminal. For Intel Macs, expand the source installation instructions below.
 
@@ -38,7 +38,7 @@ Open a new Terminal window and type `flow`. Flow appends a single guarded line t
 You need Git and Python 3.11–3.13. No GitHub account is required. Open Terminal in a folder that does not already contain `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.33.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.34.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 Run `~/.local/bin/flow` for the Terminal interface. The menu bar requires macOS 13+ and Apple Command Line Tools. The installer adds a shortcut in `~/Applications` if the name is free. If you switch methods, check which app the old shortcut opens.
@@ -97,9 +97,17 @@ For manual installation, use the commands below.
 
 </details>
 
+## Watch YouTube in IINA
+
+Paste an HTTPS link to one video in the **YouTube** tab. If the link is already in **Add**, choose **Watch in IINA…**. Select quality, audio, subtitles and buffering, then click **Watch in IINA**. For automatic skips, choose **Integrations → Smart Skip** and confirm the Flow Skip 1.13.0 update in IINA.
+
+Enable **Download while watching** or click **Download** later. The queue reuses buffered data when possible. Flow releases its buffer two minutes after viewing ends. Live streams and DRM-protected videos are unsupported.
+
+**Your exact position stays on this Mac.** Use **Recently watched** to resume or open YouTube at that point. You can opt in for each playback to request a watched mark in your current account. Flow sends the request when you reach the end and have played at least 90% of the timeline. YouTube may decline the request. [More about playback and privacy](flow/help-en.md).
+
 ## Flow Skip for YouTube
 
-Paste a video link and open **Options → Integrations**. Flow keeps the original by default. Only sponsor segments are selected initially.
+To download a video, paste the link in **Add** and open **Options → Integrations**. Flow keeps the original by default. Only sponsor segments are selected initially.
 
 | Mode | Result |
 | --- | --- |

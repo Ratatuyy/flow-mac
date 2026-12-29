@@ -81,7 +81,7 @@ def profile(*, create=False):
     return user
 
 
-def open_signin(*, change_account=False, video_id=""):
+def open_signin(*, change_account=False, video_id="", second=0):
     """Use only a known YouTube destination in the profile bound to this installation."""
     if video_id and not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id):
         raise _unavailable()
@@ -91,7 +91,8 @@ def open_signin(*, change_account=False, video_id=""):
     else:
         url = ACCOUNT_URL if change_account else SIGNIN_URL
         if video_id:
-            url = "https://www.youtube.com/watch?v=" + video_id
+            from .youtube_history import link
+            url = link(video_id, second)
         args = ["-n", "-a", str(app), "--args", f"--profile-directory={profile(create=True).name}",
                 "--new-window", "--no-default-browser-check", url]
     try:

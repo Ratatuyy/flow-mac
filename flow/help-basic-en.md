@@ -16,6 +16,10 @@ Install rclone on the first page. Sign in through your browser or pick an existi
 Add → File / folder or Google Drive → Change folder…
 Connect your USB drive, SSD or network share and select a folder on it in Finder. Confirm the destination before starting. Leave Move off to keep the original.
 
+## How do I watch YouTube without saving a file?
+YouTube → Paste a single video link → Choose quality and audio → Watch in IINA
+Choose subtitles and buffering. Smart Skip requires Flow Skip 1.13.0. Flow remembers your position on this Mac. To keep a copy, click Download.
+
 ## How do I play a video in IINA or a browser?
 Watch → Select a video → IINA or browser
 IINA plays the chosen copy at its original quality. To avoid buffering, prepare the video in advance and wait for the local copy to finish. Your saved position lets you resume later.

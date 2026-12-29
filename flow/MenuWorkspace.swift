@@ -100,6 +100,7 @@ struct WorkspacePage: Decodable {
     let fields: [Field]
     let picker: Picker?
     func field(_ key: String) -> Field? { fields.first { $0.key == key } }
+    var previewItem: Field? { field("watch-item") ?? field("yt-video") }
 
     var installation: Field? {
         guard modal == "InstallDialog", let step = field("install-progress"), step.progress != nil else { return nil }
@@ -432,8 +433,9 @@ enum WorkspaceEvent: Decodable {
         // A stale response cannot clear an optimistic edit. Its replacement
         // has not arrived yet, so doing so would briefly restore old text.
         guard view.seq >= seq else { return }
-        if page?.modal == "WatchActions" &&
-            (page?.screen != view.screen || view.field("watch-item")?.facts?["frameSource"] == nil) {
+        if let old = page?.previewItem, page?.screen != view.screen ||
+            old.facts?["frameScreen"] != view.previewItem?.facts?["frameScreen"] ||
+            view.previewItem?.facts?["frameSource"] == nil {
             movieFrames.clear()
         }
         if previewPalette != nil { previewPalette = nil }
@@ -1039,8 +1041,9 @@ struct FlowSegments: View {
     func label(_ i: Int) -> some View {
         VStack(spacing: 5) {
             if let icons { Image(systemName: icons[i]).font(.system(size: 16)).frame(height: 18) }
-            Text(labels[i]).font(.system(size: icons == nil ? 12 : 11.5))
+            Text(labels[i]).font(.system(size: labels.count == 5 && icons == nil ? 11 : icons == nil ? 12 : 11.5))
                 .lineLimit(1).minimumScaleFactor(0.84)
+                .padding(.horizontal, labels.count == 5 && icons == nil ? 3 : 0)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
     }
 
@@ -1195,7 +1198,7 @@ private extension View {
 private extension WorkspacePage {
     var fitsContent: Bool {
         if modal.isEmpty {
-            if page == "settings" { return true }
+            if page == "settings" || page == "youtube" { return true }
             if page == "queue", let rows = field("jobs")?.rows { return (1...4).contains(rows.count) }
             return page == "history" && (field("history-table")?.rows?.count ?? 0) < 5
         }
@@ -1257,6 +1260,7 @@ struct WorkspaceView: View {
         [MenuTab("new", "plus", tr("Добавить", "Add")),
          MenuTab("queue", "arrow.down.circle", tr("Очередь", "Queue")),
          MenuTab("library", "play.rectangle", tr("Смотреть", "Watch")),
+         MenuTab("youtube", "play.rectangle.fill", "YouTube"),
          MenuTab("history", "clock", tr("История", "History")),
          MenuTab("settings", "gearshape", tr("Настройки", "Settings")),
          MenuTab("help", "questionmark.circle", tr("Помощь", "Help"))]
@@ -1301,7 +1305,7 @@ struct WorkspaceView: View {
                         Image(systemName: "chevron.backward").foregroundStyle(Color(nsColor: .labelColor))
                             .frame(width: 26, height: 26).contentShape(Circle())
                     }.buttonStyle(Press()).glass().help(modal ? tr("Назад", "Back") : tr("К сводке", "Back to summary"))
-                    Text(!modal && ["queue", "new", "library", "history"].contains(hub.route) ? "Flow" : title)
+                    Text(!modal && ["queue", "new", "library", "youtube", "history"].contains(hub.route) ? "Flow" : title)
                         .font(.system(size: 15, weight: .medium)).lineLimit(1).layoutPriority(1)
                     Spacer(minLength: 0)
                     if !modal {
@@ -1325,7 +1329,7 @@ struct WorkspaceView: View {
                         .opacity(page.page == hub.route ? 1 : 0.55)
                         .animation(transition, value: hub.route)
                     if !modal && !preferences {
-                        let pages = Array(tabs.prefix(4))
+                        let pages = tabs.filter { !["settings", "help"].contains($0.id) }
                         FlowSegments(labels: pages.map(\.name), selected: pages.firstIndex { $0.id == hub.route },
                                      target: scrollTarget, liftsOnDrag: false) { index in
                             if pages[index].id != hub.route { hub.show(pages[index].id) }
@@ -1514,7 +1518,7 @@ private struct FormBody: View {
     let availableHeight: CGFloat
     var underTabs: Bool { page.modal.isEmpty && page.page != "settings" }
     var topInset: CGFloat {
-        if underTabs { return WorkspaceControls.height + (page.page == "library" ? 9 : 16) }
+        if underTabs { return WorkspaceControls.height + (["library", "youtube"].contains(page.page) ? 9 : 16) }
         // The header already contributes 9–11 points above a sheet.
         return page.modal == "QuickSetup" || page.modal.isEmpty ? 6 : 10
     }
@@ -1562,6 +1566,7 @@ private struct FormBody: View {
         }
         switch page.page {
         case "new": return ["analyze", "stop-analysis", "enqueue"]
+        case "youtube": return ["yt-save", "yt-play"]
         case "settings": return ["prefs-undo", "save-settings"]
         case "queue": return ["details", "queue-later", "pause", "resume", "remove"]
         case "history": return ["history-details", "forget"]
@@ -1590,6 +1595,9 @@ private struct FormBody: View {
             if field.key.hasPrefix("palette-") { return field.key == "palette-flow-dark" }
             if page.modal == "DestinationPicker", field.id == page.fields.first?.id { return false }
             switch field.key {
+            case "yt-inspect": return page.field("yt-source") == nil
+            case "yt-folder": return page.field("yt-destination") == nil
+            case "yt-history-clear": return page.field("yt-history") == nil
             case "prefs-picker", "prefs-state": return false
             case "version-plan", "watch-home", "detail-stats", "detail-chart-note", "detail-current-speed",
                     "setup-language": return false
@@ -1721,7 +1729,7 @@ private struct FormBody: View {
                     }
                     // Clear the full row behind the moving preview, so bits of a title,
                     // time or action never stick out from under the thumbnail.
-                    if movieSheet {
+                    if movieSheet || page.field("yt-video") != nil {
                         edges.overlay(alignment: .topLeading) {
                             if let cutout = frameCutout {
                                 Rectangle().frame(height: cutout.height)
@@ -1740,6 +1748,10 @@ private struct FormBody: View {
                     showPlaybackDetails = false
                 }
                 .onChange(of: page.page) { _ in reader.scrollTo("form-start", anchor: .top) }
+                .onChange(of: page.field("yt-video")?.facts?["videoID"]) { _ in
+                    startTime = nil
+                    reader.scrollTo("form-start", anchor: .top)
+                }
                 .onChange(of: page.field("library-summary")?.label) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("cloud-path")?.label) { _ in reader.scrollTo("form-start", anchor: .top) }
                 .onChange(of: page.field("setup-step")?.index) { _ in reader.scrollTo("form-start", anchor: .top) }
@@ -1770,12 +1782,13 @@ private struct FormBody: View {
             }.frame(maxHeight: pinList ? documentHeight : nil)
                 .overlayPreferenceValue(MovieFrameAnchor.self) { target in
                     ZStack {
-                        if let target, let source = page.field("watch-item")?.facts?["frameSource"] {
-                            MovieFrameBubble(frames: hub.movieFrames, screen: page.screen,
-                                             source: source, prepared: page.field("watch-item")?.facts?["strip"] == "1", point: target,
+                        if let target, let item = page.previewItem, let source = item.facts?["frameSource"] {
+                            MovieFrameBubble(frames: hub.movieFrames, screen: item.facts?["frameScreen"] ?? page.screen,
+                                             source: source, prepared: item.facts?["strip"] == "1", point: target,
                                              playing: page.field("playback-status") != nil,
+                                             topInset: underTabs ? WorkspaceControls.height : 0,
                                              cutout: $frameCutout)
-                                .id(page.screen)
+                                .id(item.facts?["frameScreen"] ?? page.screen)
                                 .transition(reduced ? .identity : .opacity)
                         }
                     }.animation(reduced ? nil : .easeOut(duration: 0.12), value: target != nil)
@@ -1874,7 +1887,7 @@ private struct FormBody: View {
                     }.buttonStyle(Press()).glass().disabled(save.disabled || hub.editInFlight)
                         .keyboardShortcut(.defaultAction)
                 }.frame(height: 28)
-            } else if !footer.isEmpty {
+            } else if !footer.isEmpty || (movieSheet && page.field("yt-monitor-save") != nil) {
                 if page.field("queue-totals") == nil {
                     Divider().padding(.top, 3).padding(.bottom, 11)
                 }
@@ -1892,6 +1905,10 @@ private struct FormBody: View {
                             }.buttonStyle(Press())
                         }
                         Spacer(minLength: 0)
+                        if let save = page.field("yt-monitor-save") {
+                            action(save, compact: true)
+                            Spacer(minLength: 0)
+                        }
                         Button {
                             withAnimation(reduced ? nil : .easeInOut(duration: 0.18)) {
                                 model.editingViewing = true
@@ -1910,7 +1927,7 @@ private struct FormBody: View {
                             inspectMenu(f, source: sources, entries: raw.components(separatedBy: .newlines)
                                 .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
                         } else {
-                            action(f, main: ["pause", "resume"].contains(f.key) ||
+                            action(f, main: ["pause", "resume", "yt-play"].contains(f.key) ||
                                (f.style == "primary" && f.key != "details"), compact: true,
                                symbolOnly: dual && (f.key == "pause" || f.key == "details"))
                             .transition(reduced ? .identity : .opacity.combined(with: .scale(scale: 0.96)))
@@ -2091,6 +2108,14 @@ private struct FormBody: View {
     @ViewBuilder func line(_ f: Field) -> some View {
         if f.key == "sources" {
             AnyView(sourceInput(f)).disabled(f.disabled)
+        } else if f.key == "youtube-open" {
+            Button { hub.send("press", id: f.id, from: page) } label: {
+                Label(f.label, systemImage: "play.rectangle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(tint).frame(minHeight: 24).contentShape(Rectangle())
+            }.buttonStyle(Press()).disabled(f.disabled || hub.editInFlight)
+        } else if f.key.hasPrefix("yt-") {
+            AnyView(youtubeRow(f))
         } else if f.key == "watch-link" {
             linkEditor(f)
         } else if f.key == "watch-link-tip" && linkTooLong {
@@ -2253,6 +2278,122 @@ private struct FormBody: View {
         }
     }
 
+    private func youtubeInput(_ field: Field) -> some View {
+        let text = hub.edit(field)
+        let empty = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let inspect = page.field("yt-inspect")
+        let prompt = tr("Ссылка на видео YouTube", "YouTube video link")
+        let tool = empty ? tr("Вставить", "Paste") : tr("Очистить ссылку", "Clear link")
+        func submit() {
+            guard let inspect, !empty, !inspect.disabled else { return }
+            hub.send("press", id: inspect.id, from: page)
+        }
+        return HStack(spacing: 7) {
+            HStack(spacing: 7) {
+                Image(systemName: "link").foregroundStyle(secondaryInk)
+                TextField("", text: text, prompt: Text(prompt))
+                    .textFieldStyle(.plain).lineLimit(1).disableAutocorrection(true)
+                    .accessibilityLabel(prompt).onSubmit(submit)
+                Button {
+                    if empty {
+                        if let link = NSPasteboard.general.string(forType: .string) ?? NSPasteboard.general.string(forType: .URL) {
+                            text.wrappedValue = link.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                    } else { text.wrappedValue = "" }
+                } label: {
+                    Image(systemName: empty ? "doc.on.clipboard" : "xmark.circle.fill")
+                        .foregroundStyle(empty ? tint : secondaryInk)
+                        .frame(width: 20, height: 22).contentShape(Rectangle())
+                }.buttonStyle(Press()).help(tool).accessibilityLabel(tool)
+            }.padding(.horizontal, 12).frame(height: WorkspaceControls.height)
+                .background(WorkspaceControls.fill, in: Capsule()).disabled(field.disabled)
+            if page.loading == "youtube" {
+                ProgressView().controlSize(.small).frame(width: WorkspaceControls.height)
+            } else if let inspect {
+                Button(action: submit) {
+                    Image(systemName: page.field("yt-video") == nil ? "arrow.right.circle.fill" : "arrow.clockwise.circle.fill")
+                        .font(.system(size: 27)).foregroundStyle(tint)
+                        .frame(width: WorkspaceControls.height, height: WorkspaceControls.height)
+                        .contentShape(Circle())
+                }.buttonStyle(Press()).disabled(empty || inspect.disabled)
+                    .opacity(empty || inspect.disabled ? 0.42 : 1)
+                    .help(inspect.label).accessibilityLabel(inspect.label)
+            }
+        }.font(.system(size: 12.5))
+    }
+
+    @ViewBuilder private func youtubeRow(_ field: Field) -> some View {
+        let choices = ["yt-quality": (tr("Качество", "Quality"), "film"),
+                       "yt-audio": (tr("Звук", "Audio"), "waveform"),
+                       "yt-subtitle": (tr("Субтитры", "Subtitles"), "captions.bubble"),
+                       "yt-skip": (tr("Интеграции", "Integrations"), "forward.end"),
+                       "yt-buffer": (tr("Буфер", "Buffer"), "memorychip")]
+        if field.key == "yt-source" {
+            youtubeInput(field)
+        } else if field.key == "yt-note", let info = field.facts, info["steps"] != nil {
+            ProblemNote(info: info, en: model.data.en, tint: tint, hub: hub)
+                .id(info["title"])
+        } else if field.key == "yt-note" || field.key == "yt-help" {
+            Text(verbatim: field.label).font(.system(size: 12))
+                .foregroundStyle(field.key == "yt-note" ? tint : secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if field.key == "yt-video", let entry = field.media?.first {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: entry.name).font(.system(size: 15, weight: .medium))
+                    .lineLimit(2).truncationMode(.middle).help(entry.name)
+                if !entry.caption.isEmpty {
+                    Text(verbatim: entry.caption).font(.system(size: 12))
+                        .foregroundStyle(secondaryInk).lineLimit(2)
+                }
+                if let duration = entry.duration, duration.isFinite, duration > 0 {
+                    MovieTimeline(duration: duration, progress: entry.fraction ?? 0,
+                                  tint: tint, ink: ink, english: model.data.en, selection: $startTime) { seconds in
+                        hub.send("youtube-position", id: field.id, value: seconds, from: page)
+                    }
+                }
+            }.transformAnchorPreference(key: MovieFrameAnchor.self, value: .bounds) { preview, bounds in
+                preview?.heading = bounds
+            }.id(field.facts?["videoID"] ?? field.id)
+        } else if let (name, icon) = choices[field.key] {
+            HStack(spacing: 7) {
+                Image(systemName: icon).font(.system(size: 13)).foregroundStyle(tint)
+                    .frame(width: 20).accessibilityHidden(true)
+                Text(name).font(.system(size: 12)).lineLimit(1).layoutPriority(1)
+                Spacer(minLength: 0)
+                AnyView(control(field)).disabled(field.disabled).opacity(field.disabled ? 0.52 : 1)
+                    .accessibilityLabel(name).help(field.selectedTitle)
+            }.frame(minHeight: 28)
+        } else if field.key == "yt-history" {
+            Menu {
+                let options = field.options ?? []
+                ForEach(options.indices, id: \.self) { index in
+                    Button { hub.send("choose", id: field.id, value: index, from: page) } label: {
+                        Text(verbatim: options[index])
+                    }
+                }
+                if let clear = page.field("yt-history-clear") {
+                    Divider()
+                    Button(role: .destructive) {
+                        hub.send("press", id: clear.id, from: page)
+                    } label: { Label(clear.label, systemImage: "trash") }
+                    .disabled(clear.disabled)
+                }
+            } label: {
+                Label(tr("Недавно смотрели", "Recently watched"), systemImage: "clock.arrow.circlepath")
+                    .font(.system(size: 12)).foregroundStyle(tint).frame(minHeight: 24)
+            }.menuStyle(.button).buttonStyle(Press()).menuIndicator(.hidden).disabled(field.disabled)
+        } else if field.key == "yt-destination" {
+            HStack(spacing: 7) {
+                Image(systemName: "folder").foregroundStyle(tint).frame(width: 20)
+                Text(verbatim: field.label).lineLimit(1).truncationMode(.middle).help(field.label)
+                Spacer(minLength: 0)
+                if let picker = page.field("yt-folder") { action(picker, compact: true).fixedSize() }
+            }.font(.system(size: 12))
+        } else {
+            AnyView(control(field)).disabled(field.disabled).opacity(field.disabled ? 0.52 : 1)
+        }
+    }
+
     var placeholders: [String: String] {
         let prompt: String
         switch page.field("source-kind")?.index {
@@ -2375,7 +2516,8 @@ private struct FormBody: View {
                      "browse": tr("Изменить…", "Change…"),
                      "help-more": tr("Ещё инструкции", "More guides"),
                      "watch-tools": tr("Ещё", "More")][field.key] ?? field.label
-        let disabled = field.disabled || (field.key == "watch-link-open" && !linkReady)
+        let disabled = field.disabled || (field.key == "watch-link-open" && !linkReady) ||
+            (["yt-play", "yt-save", "yt-open-site"].contains(field.key) && hub.editInFlight)
         return Button {
             if field.key == "watch-link-open" { openLink() }
             else { hub.send("press", id: field.id, from: page) }
@@ -2949,6 +3091,9 @@ private struct TimelineFill: View, Animatable {
     private var timer: Task<Void, Never>?
     private var source = ""
     private var local: Bool { source == "local" }
+    // A YouTube storyboard supplies several thumbnails in the same sheet.
+    // Coalesce pointer moves into a single lane while that sheet is loading.
+    private var singleFlight: Bool { local || source == "youtube" }
     private var recent: [Sample] = []
     private var lastStart = -Double.infinity
     private var neighborhood: Double = 0
@@ -3003,7 +3148,7 @@ private struct TimelineFill: View, Animatable {
         self.duration = duration
         target = seconds
         failed = false
-        if !local || self.prepared {
+        if !singleFlight || self.prepared {
             timer?.cancel()
             timer = nil
         }
@@ -3014,6 +3159,8 @@ private struct TimelineFill: View, Animatable {
             if let ahead = sweep.track(seconds, from: previous, duration: duration, now: now) {
                 probe(ahead, duration: duration)
             }
+            showNearest(to: seconds)
+        } else if source == "youtube" {
             showNearest(to: seconds)
         }
         if let request = pending[0], matches(request.time) { return }
@@ -3082,9 +3229,9 @@ private struct TimelineFill: View, Animatable {
     }
 
     private func schedule() {
-        guard timer == nil, !local || pending[0] == nil else { return }
+        guard timer == nil, !singleFlight || pending[0] == nil else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - lastStart
-        let delay = prepared ? (local ? 0.06 : 0.13) : local ? max(lastStart.isFinite ? 0 : 0.012, 1.0 / 18 - elapsed) : (source == "drive" ? 0.1 : 0.165)
+        let delay = prepared ? (local ? 0.06 : 0.13) : singleFlight ? max(lastStart.isFinite ? 0 : 0.012, 1.0 / 18 - elapsed) : (source == "drive" ? 0.1 : 0.165)
         timer = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) } catch { return }
             guard let self, let time = self.target, !Task.isCancelled else { return }
@@ -3124,12 +3271,12 @@ private struct TimelineFill: View, Animatable {
         }
         if let result {
             let frame = Sample(time: request.time, image: result, approximate: lane != 0)
-            if local || source == "drive" {
+            if singleFlight || source == "drive" {
                 if recent.count >= 24 { recent.removeFirst() }
                 recent.append(frame)
             }
             if exact && !prepared && source == "drive" { warmNeighbors(at: target) }
-            if exact || (local && distance <= neighborhood) { sample = frame }
+            if exact || (singleFlight && distance <= neighborhood) { sample = frame }
             else if source == "drive" { showNearest(to: target) }
         } else if exact {
             // If the exact frame is unavailable, an old keyframe must not
@@ -3137,7 +3284,7 @@ private struct TimelineFill: View, Animatable {
             failed = true
             sample = nil
         }
-        if !exact && local && !prepared { schedule() }
+        if !exact && singleFlight && !prepared { schedule() }
     }
 
     private func cancelExact() {
@@ -3177,6 +3324,7 @@ private struct MovieFrameAnchor: PreferenceKey {
     struct Point {
         let bar: Anchor<CGRect>
         let seconds, duration: Double
+        var heading: Anchor<CGRect>?
     }
     static var defaultValue: Point? { nil }
     static func reduce(value: inout Point?, nextValue: () -> Point?) {
@@ -3191,24 +3339,28 @@ private struct MovieFrameBubble: View {
     let prepared: Bool
     let point: MovieFrameAnchor.Point
     let playing: Bool
+    let topInset: CGFloat
     @Binding var cutout: CGRect?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         GeometryReader { box in
             let bar = box[point.bar]
-            let above = bar.midY >= 61
-            let space = (above ? bar.midY : box.size.height - bar.midY) - 12
+            // Inline previews replace only the video's heading and time.
+            // In particular a short title must not clip the link field above it.
+            let ceiling = max(topInset, point.heading.map { box[$0].minY - 7 } ?? 0)
+            let above = bar.midY - ceiling >= 56
+            let space = (above ? bar.midY - ceiling : box.size.height - bar.midY) - 12
             let height = min(playing && above ? 88 : 68, space)
             let width = min(bar.width, (height * 16 / 9).rounded())
             let cursor = bar.minX + bar.width * point.seconds / point.duration
             let x = min(bar.maxX - width / 2, max(bar.minX + width / 2, cursor))
             let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-            if height >= 44, bar.midY >= 0, bar.midY <= box.size.height {
+            if height >= 44, bar.midY >= topInset, bar.midY <= box.size.height {
                 // Leave the complete movie heading above the preview if there is
                 // space for it. Never expose just the top of a line of text.
                 let headroom = bar.midY - height - 22
-                let top = above ? (playing && headroom >= 54 ? headroom : 0) : bar.midY + 7
+                let top = above ? (playing && headroom >= 54 ? headroom : ceiling) : bar.midY + 7
                 let bottom = above ? bar.midY - 7 : bar.midY + height + 22
                 let hiddenRows = CGRect(x: 0, y: top, width: box.size.width, height: bottom - top)
                 ZStack(alignment: .bottom) {
@@ -3309,6 +3461,7 @@ struct MovieTimeline: View {
     let tint, ink: Color
     let english: Bool
     @Binding var selection: Double?
+    var onCommit: ((Double) -> Void)? = nil
     @State private var hover: Double?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -3351,6 +3504,7 @@ struct MovieTimeline: View {
                             let point = Self.seconds(x, width: width, duration: duration)
                             selection = point
                             hover = finished ? nil : point
+                            if finished { onCommit?(point) }
                         }
                     }
                     .anchorPreference(key: MovieFrameAnchor.self, value: .bounds) { anchor in
@@ -3364,7 +3518,9 @@ struct MovieTimeline: View {
                 .accessibilityValue(Self.clock(at))
                 .accessibilityAdjustableAction { direction in
                     hover = nil
-                    selection = max(0, min(duration - 0.1, at + (direction == .increment ? 10 : -10)))
+                    let value = max(0, min(duration - 0.1, at + (direction == .increment ? 10 : -10)))
+                    selection = value
+                    onCommit?(value)
                 }
         }
     }
@@ -3589,7 +3745,7 @@ private extension FormBody {
         let info = f.facts ?? [:]
         Divider().padding(.vertical, 3)
         let layout = model.prefs.viewing
-        let source = info["source"]
+        let source = info["origin"] == "youtube" ? "YouTube" : info["source"]
         ForEach(layout.sections.filter { !layout.hidden.contains($0) }, id: \.self) { key in
             switch key {
             case "playhead":
@@ -3659,7 +3815,7 @@ private extension FormBody {
     private func playbackDetails(_ facts: [String: String]) -> some View {
         // File size is already in the title and peak speed is on the chart.
         // Keep the extra readings under it without scrolling away the player.
-        let labels = [("received", tr("Из облака", "Cloud read")),
+        let labels = [("received", facts["origin"] == "youtube" ? tr("Из YouTube", "From YouTube") : tr("Из облака", "Cloud read")),
                       ("delivered", tr("В плеер", "To player")),
                       ("bufferBytes", tr("В буфере", "In buffer")),
                       ("average", tr("Средняя", "Average")),

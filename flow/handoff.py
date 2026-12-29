@@ -13,7 +13,7 @@ import threading
 import time
 
 from .i18n import translate as _t
-from .safety import Interrupted
+from .safety import FlowError, Interrupted
 
 
 class Postponed(Exception):
@@ -59,8 +59,39 @@ def pending(base):
     return ""
 
 
+def hold_playback(base):
+    """The YouTube relay is part of the current UI, unlike the Drive server."""
+    lease = (base / "youtube.use").open("a")
+    if _try_lock(lease, fcntl.LOCK_SH):
+        return lease
+    lease.close()
+    raise FlowError(_t("Flow перезапускается. Откройте видео после обновления."))
+
+
 @contextmanager
 def switch_window(base, version, report):
+    """Wait for a live stream before asking the queue to stop work."""
+    with (base / "youtube.use").open("a") as gate:
+        if not _try_lock(gate, fcntl.LOCK_EX):
+            if pending(base):
+                from .installation import InstallError
+                raise InstallError(_t("Установка Flow уже запущена."))
+            text = _t("Обновление готово. Flow перезапустится после закрытия видео YouTube в IINA.")
+            if isinstance(report, Progress):
+                report.display(text, True)
+            else:
+                report(text)
+            while not _try_lock(gate, fcntl.LOCK_EX):
+                if isinstance(report, Progress) and report.postponed.wait(.1):
+                    raise Postponed
+                if not isinstance(report, Progress):
+                    time.sleep(.1)
+        with _switch_queue(base, version, report):
+            yield
+
+
+@contextmanager
+def _switch_queue(base, version, report):
     """Called only after authenticating and preparing the replacement."""
     from .installation import InstallError
 

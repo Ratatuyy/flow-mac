@@ -1,4 +1,4 @@
-# Flow 1.33.1 · User guide
+# Flow 1.34.0 · User guide
 
 ## Get started
 
@@ -17,6 +17,20 @@ Open **Add**. Paste a supported website URL or a direct file link. Change the de
 Press **F5** before starting for **Size and details**. Duration, resolution, audio and size depend on the source. The best quality option asks for the best available stream. A different container, audio track or quality setting can change the size. An estimate has a ≈ mark. A ≥ total includes only the known sizes.
 
 For playlists, check the selected destination first. Review existing matches and select missing entries. Refresh the list after a change of folder. Make sure the checked episodes are the ones you want.
+
+## Watch YouTube in IINA
+
+1. Paste an HTTPS link to one published video in **YouTube**. If the link is already in **Add**, choose **Watch in IINA…**. A timestamp in the link overrides the saved position.
+2. Choose an available quality, audio track and subtitles. For automatic skips, choose **Smart Skip** under **Integrations** in the menu bar or **Sponsor segments** in Terminal and confirm the Flow Skip 1.13.0 update in IINA. To save an edited copy with segments removed, use **Add**.
+3. Click **Watch in IINA**. Keep Flow running during playback. You need IINA, yt-dlp and Deno. Live streams and DRM-protected videos are unsupported. If a direct stream is unavailable, try a regular download.
+
+**Buffer.** The default target is 90 seconds. Choose 15 seconds for a metered connection or 5 or 15 minutes for an unstable connection. Actual buffering depends on network speed, video quality and memory limits. Flow clears its own buffer two minutes after playback ends. Starting another video can release the previous buffer sooner.
+
+**Save a copy.** Choose a folder and enable **Download while watching**, or click **Download** later. The job appears in **Queue**. Flow reuses buffered data when possible. If the selected tracks change or the buffer expires, the queue may fetch the entire video again.
+
+**History.** **Recently watched** keeps up to 50 videos and exact positions on this Mac. Select one to continue in IINA or open YouTube at the same point. Clearing YouTube history in Flow clears this local list and the saved positions. Your history on the website stays intact.
+
+**Watched marks.** If you selected Chrome or Safari for YouTube, you can opt in before each playback to mark the video as watched in the current account. Check which account is active in the selected profile and keep it signed in until playback ends. Flow uses yt-dlp to send a request after you reach the end and play at least 90% of the timeline in this session. Replaying the same section counts once. Partial progress stays in Flow. YouTube may decline the request or omit the mark.
 
 ## Flow Skip for YouTube
 

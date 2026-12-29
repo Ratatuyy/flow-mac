@@ -134,6 +134,30 @@ def test_no_swap_over_active_rows_or_on_stale_request(tmp_path):
         assert not switching
 
 
+def test_wait_for_youtube_before_pausing_queue(tmp_path):
+    from flow.safety import FlowError
+    with handoff.hold_playback(tmp_path) as player:
+        def finish(text, waiting):
+            if waiting:
+                assert "YouTube" in text and not handoff.pending(tmp_path)
+                player.close()
+
+        with handoff.switch_window(tmp_path, __version__, handoff.Progress(finish, threading.Event())):
+            assert player.closed
+            with pytest.raises(FlowError):
+                handoff.hold_playback(tmp_path)
+    assert not handoff.pending(tmp_path)
+
+
+def test_postpone_update_during_youtube_playback(tmp_path):
+    later = threading.Event()
+    with handoff.hold_playback(tmp_path) as player:
+        report = handoff.Progress(lambda _text, waiting: later.set() if waiting else None, later)
+        with pytest.raises(handoff.Postponed), handoff.switch_window(tmp_path, __version__, report):
+            pytest.fail("Switched while watching")
+        assert not player.closed and not handoff.pending(tmp_path)
+
+
 def test_wait_for_final_processing_without_terminating_it(monkeypatch, tmp_path):
     db = Database()
     job = db.add("upload", "file", "test", str(tmp_path), {})

@@ -134,7 +134,7 @@ class WatchActions(ModalScreen):
                 yield Static(Text(self.entry['Name'], style='bold'), id='watch-item')
                 yield Static(Text(file_label(self.entry, self.entry.get('Info'),
                                         0 if self.other_root else self.browser.positions.get(rel, 0), config()['watch_show_progress'])))
-                if self.playable:
+                if self.playable and not self.entry.get("youtube"):
                     yield Static(_t('Продолжить с сохранённого места. Выбранный файл открывается в своём качестве.'), id='watch-resume-hint', classes='muted')
                     with Horizontal(classes='buttons'):
                         yield Button(_t('В IINA'), id='play-iina')
@@ -143,7 +143,9 @@ class WatchActions(ModalScreen):
                 if restricted(self.entry):
                     yield Static(Text(self.entry.get('Unavailable') or _t('Владелец запретил скачивание. Откройте файл на Google Диске.')), id='watch-restriction')
                 with Horizontal(classes='buttons', id='watch-file-actions'):
-                    if restricted(self.entry):
+                    if self.entry.get("youtube"):
+                        yield Button(_t("Скачать"), id="yt-monitor-save")
+                    elif restricted(self.entry):
                         yield Button(_t('Открыть на Google Диске'), id='watch-drive-open')
                     elif self.browser.local:
                         yield Button('Finder', id='show-in-finder')
@@ -225,7 +227,7 @@ class WatchActions(ModalScreen):
         if serial is not None and (not self.is_mounted or serial != self.player_generation):
             return
         self.playback = data
-        if self.session is not None:
+        if self.session is not None and (not self.is_mounted or getattr(self.app, "companion", False)):
             # Native playback uses session.trace. A sample may arrive while the
             # dialog is being rebuilt or dismissed, without any terminal widgets.
             return
@@ -268,6 +270,9 @@ class WatchActions(ModalScreen):
     def pressed(self, event):
         event.stop()
         action = event.button.id
+        if action == "yt-monitor-save":
+            self.browser.save_active()
+            return
         if action == 'watch-drive-open':
             url = drive_links.web_url(join(self.browser.root, self.entry['rel']))
             if url:
@@ -1047,6 +1052,20 @@ class WatchBrowser(Vertical):
                     if getattr(self.app, 'companion', False):
                         self.local_player.on_sample = self.local_sample_ready
                 at = start_at if start_at is not None else watch_positions(self.root).get(rel, 0)
+                from . import youtube_history
+                self.local_player.on_position = None
+                try:
+                    identity = youtube_history.local_video(path)
+                    if identity:
+                        target = self.root, rel
+                        observation = youtube_history.Observation(*identity)
+
+                        def record(root, name, position, duration):
+                            if (root, name) == target:
+                                observation(root, name, position, duration)
+                        self.local_player.on_position = record
+                except Exception:
+                    pass  # Library metadata cannot prevent local playback.
                 self.local_player.open(self.root, rel, str(path), 0 if from_start else at, seek=start_at is not None)
                 return
             if restart:

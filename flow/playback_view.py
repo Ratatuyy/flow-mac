@@ -66,7 +66,7 @@ def presentation(data, entry):
     elif p.get('state') != 'waiting':
         state = _t('Нет свежего ответа IINA · воспроизведение работает независимо от этого окна')
     heading = (_t('Чтение с Mac → IINA') if local else _t('Облачный поток → IINA') if transfer.get('source') == 'relay'
-               else 'Google Drive → Flow')
+               else 'YouTube → IINA' if transfer.get('source') == 'youtube' else 'Google Drive → Flow')
     displayed = p.get('input_speed') if local and fresh else speed if not local else None
     left = (_t('Запас вперёд: {}\nМакс. наблюдаемый запас: {}\nВ буфере IINA: {}\nПоступает в IINA: {}').format(span(reserve), span(p.get("reserve_peak")), pretty_bytes(p["buffer_bytes"]) if fresh and number(p.get("buffer_bytes")) is not None else "—", rate(p.get("input_speed") if fresh else None)))
     right = (_t('Средняя из облака за сеанс: {}\nПик замеров из облака: {}\nПолучено из облака: {}\nБуферизаций после начала: {}').format(rate(transfer.get("average")) if not local else _t("не требуется"), rate(transfer.get("peak")) if not local else _t("не требуется"), pretty_bytes(transfer.get("received", 0)) if not local else _t("подготовлено заранее"), p.get("stalls") if p.get("stalls") is not None else "—"))

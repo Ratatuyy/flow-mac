@@ -1,0 +1,322 @@
+"""Exercise the YouTube playback and queue boundary without IINA or an account."""
+
+import json
+from contextlib import nullcontext
+from types import SimpleNamespace
+
+import pytest
+
+from flow import youtube_history as history
+from flow import youtube_reuse
+from flow import youtube_session as session
+from flow.db import Database
+from flow.safety import FlowError
+
+VIDEO = "example_123"
+RELAY = "http://127.0.0.1:12345/" + "a" * 32
+
+
+@pytest.fixture
+def tracks():
+    return {
+        "video": {"format_id": "137", "ext": "mp4", "size": 70, "url": "https://test.googlevideo.com/secret-v"},
+        "audio": {"format_id": "140", "ext": "m4a", "size": 30, "url": "https://test.googlevideo.com/secret-a"},
+    }
+
+
+@pytest.fixture
+def media(tracks, monkeypatch):
+    monkeypatch.setattr(session, "planned_volume", lambda folder: None)
+    return SimpleNamespace(video_id=VIDEO, title="Test video", duration=100, select=lambda *args: tracks)
+
+
+def test_enqueue_preserves_selected_audio_and_caption_without_private_urls(media, tracks, tmp_path):
+    tracks["sub"] = {"format_id": "auto:en", "ext": "vtt", "size": 5, "url": "https://www.youtube.com/secret-s"}
+    jid, created = session.enqueue(media, tracks, str(tmp_path), True)
+    assert created
+    assert session.enqueue(media, tracks, str(tmp_path), True) == (jid, False)
+    job = Database().get(jid)
+    assert job["source"] == history.link(VIDEO)
+    assert "secret" not in json.dumps(job)
+    options = job["options"]
+    assert options["format_id"] == "137+140"
+    assert options["subtitles"] == "en" and options["youtube_auto_sub"]
+    assert options["skip_mode"] == "smart" and options["skip_sponsor"]
+    assert options["expected_bytes"] == options["youtube_duration"] == 100
+    assert not options["thumbnail"] and not options["metadata"]
+    assert not history.recent()
+
+
+def test_unknown_size_and_untrusted_format(media, tracks, tmp_path):
+    tracks["audio"]["size"] = 0
+    assert session.entry(media, tracks)["Size"] == 0
+    tracks["audio"]["format_id"] = "251/bestaudio"
+    with pytest.raises(FlowError):
+        session.enqueue(media, tracks, str(tmp_path), False)
+    assert not Database().jobs()
+
+
+class FakeStream:
+    def __init__(self, tracks, refresh, *, cache_mb):
+        self.urls = {k: f"{RELAY}/{k}.{t['ext']}" for k, t in tracks.items()}
+        self.refresh, self.cache_mb, self.closed = refresh, cache_mb, False
+
+    def snapshot(self):
+        return {"cached": 75}
+
+    def close(self):
+        self.closed = True
+
+
+class FakeIINA:
+    def __init__(self, streaming):
+        assert streaming
+        self.commands = []
+        self.stopped = []
+
+    def open(self, root, rel, url, position, *, stream_options, start_stream):
+        assert (root, rel) == (history.ROOT, VIDEO)
+        self.url, self.position, self.options = url, position, stream_options
+        start_stream(self)
+
+    def request(self, cmd):
+        self.commands.append(cmd)
+        if cmd == ["get_property", "path"]:
+            return self.url
+        if cmd == ["get_property", "track-list"]:
+            return [{"type": kind, "selected": True} for kind in ("video", "audio", "sub")]
+
+    def playback_snapshot(self, root, rel):
+        return {"position": self.position}
+
+    def stop_stream(self, url):
+        self.stopped.append(url)
+
+
+@pytest.fixture
+def playback(monkeypatch, media):
+    monkeypatch.setattr(session, "Stream", FakeStream)
+    monkeypatch.setattr(session, "PlayerSync", FakeIINA)
+    monkeypatch.setattr(
+        session.skip,
+        "fetch",
+        lambda video: [{"segment": [0, 4], "category": "sponsor", "actionType": "skip", "videoDuration": 100}],
+    )
+    return session.Session(media, (1080, "format:140", ""), "short", True)
+
+
+def test_session_opens_paused_attaches_tracks_marks_then_resumes(playback, tracks, monkeypatch):
+    tracks["sub"] = {"format_id": "en", "ext": "vtt", "size": 5}
+    calls = []
+    monkeypatch.setattr(session, "resolve", lambda url, cancel: calls.append((url, cancel())) or playback.media)
+    assert playback.open(12) is playback
+    assert playback.stream.refresh() == tracks
+    assert calls == [(history.link(VIDEO), False)]
+    assert playback.stream.cache_mb == session.BUFFERS["short"][2]
+    assert playback.snapshot() == {"player": {"position": 12}, "transfer": {"cached": 75}}
+    player = playback.player
+    assert player.options["cache-secs"] == str(session.BUFFERS["short"][0])
+    assert player.options["pause"] == "yes" and player.options["ytdl"] == "no"
+    assert ["audio-add", RELAY + "/audio.m4a", "select"] in player.commands
+    assert ["sub-add", RELAY + "/sub.vtt", "select"] in player.commands
+    assert player.commands[-2:] == [["seek", 12, "absolute+exact"], ["set_property", "pause", False]]
+    payload = next(c[2] for c in player.commands if c[:2] == ["set_property", "user-data/flow-skip"])
+    assert RELAY not in payload and "a" * 32 not in payload
+    prefix, comment = json.loads(payload)
+    assert prefix == "/" + "a" * 8
+    marks = json.loads(comment.removeprefix(session.skip.PREFIX))
+    assert marks["id"] == VIDEO and marks["segments"] == [[0, 4, "sponsor"]]
+    assert not history.recent()
+    playback.close()
+    playback.close()
+    assert player.stopped == [RELAY + "/video.mp4"] and playback.stream.closed
+
+
+def test_session_shares_ticket_only_and_keeps_queue_after_close(playback, tmp_path, monkeypatch):
+    shares = []
+    closed = []
+    ticket = "b" * 32
+
+    def share(stream, video, tracks):
+        shares.append((stream, video, tracks))
+        return SimpleNamespace(ticket=ticket, close=lambda: closed.append(ticket))
+
+    monkeypatch.setattr(youtube_reuse, "Share", share)
+    playback.open(-1)
+    assert playback.start_at == 0
+    jid, created = playback.save(str(tmp_path))
+    assert created and playback.saved_job == jid
+    assert playback.save(str(tmp_path)) == (jid, False)
+    assert shares == [(playback.stream, VIDEO, playback.tracks)]
+    playback.close()
+    assert closed == [ticket]
+    job = Database().get(jid)
+    assert job["options"]["youtube_ticket"] == ticket
+    assert RELAY not in json.dumps(job) and "secret" not in json.dumps(job)
+
+
+def test_session_aborts_if_player_switches_before_attachment(playback, monkeypatch):
+    monkeypatch.setattr(FakeIINA, "request", lambda self, cmd: self.commands.append(cmd) or "other.mp4")
+    with pytest.raises(FlowError):
+        playback.open(0)
+    assert playback.player.commands == [["get_property", "path"]]
+    assert playback.closed.is_set() and playback.stream.closed
+
+
+def test_missing_skip_data_does_not_prevent_playback(playback, monkeypatch):
+    monkeypatch.setattr(session.skip, "fetch", lambda video: None)
+    playback.open(1000)
+    assert playback.notice and 99 < playback.start_at < 100
+    assert playback.player.commands[-1] == ["set_property", "pause", False]
+    playback.close()
+
+
+def test_never_unpause_another_movie_during_sponsor_lookup(playback, monkeypatch):
+    original = FakeIINA.request
+
+    def changed_file(player, cmd):
+        response = original(player, cmd)
+        if cmd == ["get_property", "track-list"]:
+            player.url = "different.mp4"
+        return response
+
+    monkeypatch.setattr(FakeIINA, "request", changed_file)
+    with pytest.raises(FlowError):
+        playback.open(30)
+    assert not any(cmd[0] == "seek" or cmd[:2] == ["set_property", "user-data/flow-skip"]
+                   or cmd == ["set_property", "pause", False] for cmd in playback.player.commands)
+
+
+def test_duplicate_detection_preserves_different_track_choices(media, tracks, tmp_path):
+    assert session.enqueue(media, tracks, str(tmp_path), False)[1]
+    assert session.enqueue(media, tracks, str(tmp_path), True)[1]
+    tracks["sub"] = {"format_id": "auto:en"}
+    assert session.enqueue(media, tracks, str(tmp_path), True)[1]
+    tracks["sub"] = {"format_id": "en"}
+    assert session.enqueue(media, tracks, str(tmp_path), True)[1]
+    assert not session.enqueue(media, tracks, str(tmp_path), True)[1]
+
+
+@pytest.mark.parametrize("suffix, expected", [
+    ("?t=2m5s", 125), ("?t=45", 45), ("#t=17s", 17), ("?start=0", 0),
+    ("?t=180", None), ("?t=-1", None), ("?t=1h", None), ("?t=wrong", None),
+])
+def test_start_time_on_a_single_link(suffix, expected):
+    from flow.youtube_view import timestamp
+    assert timestamp("https://youtu.be/" + VIDEO + suffix, 180) == expected
+
+
+@pytest.mark.parametrize("browser", ["", "chrome", "safari"])
+def test_history_only_reports_observed_completion_once(monkeypatch, browser):
+    clock = [100]
+    calls = []
+    # Never silently reuse a preference from another playback or account.
+    Database().set_setting("youtube_mark_browser", "chrome")
+    monkeypatch.setattr(history, "youtube_browser", lambda url: "chrome")
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(history, "mark_watched", lambda *args: calls.append(args) or True)
+    monkeypatch.setattr(
+        history, "threading", SimpleNamespace(Thread=lambda target, **kwargs: SimpleNamespace(start=target))
+    )
+    observed = history.Observation(VIDEO, "Test", browser=browser)
+
+    def position(pos, delta=1):
+        clock[0] += delta
+        observed(history.ROOT, VIDEO, pos, 100)
+
+    position(float("nan"))
+    position(None)
+    position(0)
+    position(88)
+    position(0)
+    assert not history.recent()
+    # Replaying the same short section many times does not grant a full view.
+    for _ in range(8):
+        for i in range(0, 13, 4):
+            position(i)
+    assert history.resume(VIDEO, 100) == 12
+    position(98)
+    assert history.resume(VIDEO, 100) == 12 and not calls
+    position(99)
+    position(100)
+    assert not calls
+    assert history.resume(VIDEO, 100) == 0 and history.recent()[0]["completed"]
+    position(0)
+    position(1)
+    position(1.235, .235)
+    assert history.resume(VIDEO, 100) == 1.235
+    assert not history.recent()[0]["completed"]
+    for p in range(4, 101, 4):
+        position(p)
+    position(96)
+    position(99)
+    assert calls == ([(VIDEO, browser)] if browser == "chrome" else [])
+
+
+def test_history_retains_only_recent_valid_positions():
+    row = {"id": VIDEO, "title": "Test", "duration": 100, "at": 12.8}
+    Database().set_setting(history.KEY, [None, dict(row, at=101), dict(row, id="../../"), row])
+    assert history.recent() == [row]
+    assert history.link(VIDEO, 12.8).endswith(VIDEO + "&t=12s")
+    with pytest.raises(ValueError):
+        history.link(VIDEO + "&anything")
+    Database().set_setting(history.KEY, [dict(row, id=f"{i:011d}") for i in range(60)])
+    history._save(row)
+    assert len(history.recent()) == history.LIMIT
+    assert history.recent()[0] == row
+
+
+def test_downloaded_video_tracks_only_local_progress(monkeypatch):
+    clock = [100]
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(history, "youtube_browser", lambda url: "chrome")
+    monkeypatch.setattr(history, "mark_watched", lambda *args: pytest.fail("unexpected external activity"))
+    monkeypatch.setattr(
+        history, "threading", SimpleNamespace(Thread=lambda target, **kwargs: SimpleNamespace(start=target))
+    )
+    observed = history.Observation(VIDEO, "Test", browser="chrome")
+    for pos in range(5):
+        clock[0] += 1
+        observed("local", "test.mkv", pos, 4)
+    assert history.recent()[0]["completed"]
+    assert not observed.reported
+
+
+def test_history_respects_browser_consent_and_errors(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0, stderr=b"WARNING: Unable to mark watched")
+
+    monkeypatch.setattr(history, "subprocess", SimpleNamespace(run=run, DEVNULL=None, PIPE=-1))
+    monkeypatch.setattr(history, "tool", lambda name: name)
+    monkeypatch.setattr(history, "yt_dlp_env", lambda cmd: {})
+    monkeypatch.setattr(history, "youtube_browser", lambda url: "chrome")
+    monkeypatch.setattr(history, "cookie_options", lambda **kwargs: nullcontext(["--cookies-from-browser", "chrome"]))
+    assert not history.mark_watched(VIDEO, "")
+    assert not history.mark_watched(VIDEO, "safari")
+    assert not calls
+    assert not history.mark_watched(VIDEO, "chrome")
+    assert len(calls) == 1 and calls[0][-1] == history.link(VIDEO)
+    assert "--mark-watched" in calls[0] and "--simulate" in calls[0]
+    monkeypatch.setattr(history, "youtube_browser", lambda url: None)
+    assert not history.mark_watched(VIDEO, "chrome")
+    assert len(calls) == 1
+
+
+def test_local_history_uses_only_verified_uncut_downloads(tmp_path):
+    file = tmp_path / "test.mkv"
+    file.write_bytes(b"video")
+    assert not history.local_video(file)
+    meta = {"id": VIDEO, "title": "Test", "webpage_url": history.link(VIDEO)}
+    Database().record(meta, str(file), 5, {})
+    assert history.local_video(file) == (VIDEO, "Test")
+    alias = tmp_path / "alias.mkv"
+    alias.symlink_to(file)
+    assert not history.local_video(alias)
+    Database().record(dict(meta, flow_skip_mode="cut"), str(file), 5, {})
+    assert not history.local_video(file)
+    Database().record(meta, str(file), 5, {})
+    file.write_bytes(b"replacement")
+    assert not history.local_video(file)

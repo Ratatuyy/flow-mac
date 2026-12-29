@@ -34,7 +34,7 @@ from .history import history_window, trend_rate
 from .history_view import HistoryGraph, clock
 from .menubar import menu_theme, time_text
 from .playback_view import PlaybackGraph
-from .watch_frames import FrameRequests, frame_source, strip_available
+from .watch_frames import FrameRequests, frame_source, strip_available, youtube_frame_screen, youtube_media
 from .watch_library import download_root, media_kind
 from .queue_view import QueueTotals
 from .safety import FlowError, redacted, remote
@@ -42,7 +42,7 @@ from .settings_view import GROUPS, SPACE, Preferences, displayed
 from .source_issues import explain
 from .ui import FlowApp, destination_label
 
-TABS = ("new", "queue", "library", "history", "settings", "help")
+TABS = ("new", "queue", "library", "youtube", "history", "settings", "help")
 SKIP = {"setup-logo", "prefs-nav", "edit-versions", "palette-caption", "prefs-setup-hint", "tp-hint",
         "health", "setup-spacer", "variant-headings", "watch-open"}
 SELECTED = {"jobs", "history-table", "analysis", "watch-files"}
@@ -164,20 +164,26 @@ def picture(info):
                                              (1920, "Full HD"), (1280, "HD")) if edge >= limit), f"{width}×{height}")
 
 
-def media_info(browser, entry):
+def media_title(entry):
+    # A slash can be part of a YouTube title. Only file names have parents.
+    path = PurePosixPath(entry["Name"])
+    return entry["Name"].removesuffix(path.suffix) if entry.get("youtube") else path.stem
+
+
+def media_info(browser, entry, *, inline=False):
     """The library and its action sheet share the same cached row, including privacy preferences."""
     name = PurePosixPath(entry["Name"])
     if entry["IsDir"]:
         return dict(name=entry["Name"], folder=True, caption="")
-    kind = media_kind(entry)
+    kind = "video" if entry.get("youtube") else media_kind(entry)
     info = entry.get("Info") or {}
     duration = info.get("duration") if kind != "file" else None
     at = browser.positions.get(entry["rel"], 0) if browser.show_progress else 0
-    caption = [video_clock(duration) if duration else "", quantity(pretty_bytes(entry["Size"]))
+    caption = [video_clock(duration) if duration and not inline else "", quantity(pretty_bytes(entry["Size"]))
                if (entry.get("Size") or 0) > 0 else "", picture(info), name.suffix[1:].upper()]
     if kind == "file":
         return dict(name=name.name, kind=kind, folder=False, caption="  ·  ".join(filter(None, caption)))
-    return dict(name=name.stem, kind=kind, folder=False, caption="  ·  ".join(filter(None, caption)),
+    return dict(name=media_title(entry), kind=kind, folder=False, caption="  ·  ".join(filter(None, caption)),
                 duration=duration, position=video_clock(at) if at else "",
                 fraction=min(1, at/duration) if at and duration else None)
 
@@ -198,7 +204,7 @@ def viewing_indicator(session, show_progress):
         at = min(at, duration)
         values.update(position=video_clock(at), length=video_clock(duration),
                       remaining=video_clock(duration - at), watched=f"{int(at * 100 / duration)}%")
-    return dict(id=session.key, title=PurePosixPath(session.entry["Name"]).stem,
+    return dict(id=session.key, title=media_title(session.entry),
                 paused=player.get("paused") is True, values=values)
 
 
@@ -208,12 +214,16 @@ def playback_field(screen, graph):
     result = dict(key="playback-status", kind="viewing", style="browser" if screen.web else "iina")
     data = screen.playback or {}
     p, transfer = data.get("player", {}), data.get("transfer", {})
+    youtube = screen.entry.get("youtube")
     if not p.get("fresh") or p.get("state") == "inactive" or p.get("ended"):
         if p.get("ended") or p.get("state") == "inactive":
             status = "Playback stopped" if en else "Просмотр завершён"
         else:
             status = "Waiting for player…" if en else "Ждём данные плеера…"
-        return result | dict(facts={"status": status})
+        facts = dict(status=status)
+        if youtube:
+            facts["origin"] = "youtube"
+        return result | dict(facts=facts)
     status = "Playing" if en else "Идёт просмотр"
     if p.get("state") == "loading":
         status = "Opening…" if en else "Открываем…"
@@ -231,6 +241,8 @@ def playback_field(screen, graph):
                  waiting="1" if p.get("state") == "loading" or p.get("buffering") else "0",
                  speed=quantity(pretty_bytes(speed) + i18n.translate("/с")) if speed is not None else "—",
                  reserve=video_clock(reserve) if reserve is not None else "—")
+    if youtube:
+        facts.update(origin="youtube", source="YouTube")
     if duration and at is not None and screen.browser.show_progress:
         facts["time"] = video_clock(at) + " / " + video_clock(duration)
         facts["duration"] = str(duration)
@@ -417,7 +429,12 @@ class Workspace(FlowApp):
     playing = None
 
     def viewing_changed(self, browser):
-        self.playing = viewing_indicator(browser.viewing, browser.show_progress)
+        # Updates from an older player should not steal the title from a more
+        # recently opened session. Closing the latter reveals the former.
+        viewers = [view for view in self.query("#watch-browser, #youtube-view")
+                   if view.viewing and view.viewing.data]
+        newest = max(viewers, key=lambda view: view.viewing.started, default=browser)
+        self.playing = viewing_indicator(newest.viewing, newest.show_progress)
 
     def __init__(self):
         super().__init__()
@@ -577,6 +594,16 @@ class Workspace(FlowApp):
             if matched or not proposal or proposal == current:
                 return
         opts = None
+        if name == "yt-video":
+            view = self.query_one("#youtube-view")
+            media = youtube_media(view)
+            if not media:
+                return
+            self.actions[uid] = widget, None
+            yield base | dict(kind="text", media=[media_info(view, view.entry, inline=True)],
+                              facts=dict(videoID=media.video_id, frameSource="youtube",
+                                         frameScreen=youtube_frame_screen(self, self.screen, media)))
+            return
         if name == "watch-playback":
             if self.screen.session:
                 self.actions[uid] = widget, (self.screen.session.key,)
@@ -725,7 +752,10 @@ class Workspace(FlowApp):
             data["media"] = [media_info(self.screen.browser, self.screen.entry)]
             if name == "watch-item" and (source := frame_source(self.screen)):
                 data["facts"] = dict(frameSource=source)
-                if source != "shared" and strip_available(self.screen):
+                if source == "youtube":
+                    media = youtube_media(self.screen.browser, sheet=self.screen)
+                    data["facts"].update(videoID=media.video_id, frameScreen=youtube_frame_screen(self, self.screen, media))
+                elif source != "shared" and strip_available(self.screen):
                     data["facts"]["strip"] = "1"
             if name == "watch-item" and self.screen.other_root:
                 data["media"][0].update(position="", fraction=None)
@@ -746,6 +776,8 @@ class Workspace(FlowApp):
             data["facts"] = download_facts(self)
         if name == "analysis-status" and self.analysis_problem and value == self.analysis_problem["title"]:
             data["facts"] = self.analysis_problem
+        if name == "yt-note" and (problem := self.query_one("#youtube-view").problem):
+            data["facts"] = problem
         if name == "detail-status" and hasattr(self.screen, "menu_facts"):
             info = self.screen.menu_facts.copy()
             for label in ("average", "peak", "amount"):
@@ -802,6 +834,9 @@ class Workspace(FlowApp):
         elif tab == "library":
             if self.query_one("#watch-browser").loading_folder:
                 return "folder"
+        elif tab == "youtube":
+            if self.query_one("#youtube-view").resolving:
+                return "youtube"
         elif tab == "new":
             if self.preparing or self.cloud_adding:
                 return "analysis"
@@ -852,6 +887,13 @@ class Workspace(FlowApp):
         if tab == "library" and not modal:
             browser = self.query_one("#watch-browser")
             choices.append((browser.root, browser.folder, browser.generation))
+        if tab == "youtube" and not modal:
+            # Two videos may have identical option lists. Reject an old seek,
+            # quality selection or launch after a different link is inspected.
+            media = youtube_media(self.query_one("#youtube-view"))
+            video = self.handle(media) if media else None
+            choices.append(("youtube", video))
+            target.append(("youtube", video))
         for uid, (widget, keys) in self.actions.items():
             if widget.id == "strip-folder-list":
                 choices.append((uid, widget.value))
@@ -884,7 +926,7 @@ class Workspace(FlowApp):
                 or request.get("revision") != view["revision"]):
             return None
         for field in view["fields"]:
-            if field["key"] == "analysis-status":
+            if field["key"] in ("analysis-status", "yt-note"):
                 problems = [field.get("facts")]
             elif field["key"] == "jobs":
                 problems = [row.get("problem") for row in field.get("transfers", [])]
@@ -952,8 +994,9 @@ class Workspace(FlowApp):
         if not self.visible_panel or self.picker:
             return False
         if op == "return-viewing":
-            return (len(self.screen_stack) == 1 and
-                    self.query_one("#watch-browser").return_to_viewing(request.get("value")))
+            key = request.get("value")
+            return (len(self.screen_stack) == 1 and self.playing is not None and self.playing["id"] == key
+                    and any(view.return_to_viewing(key) for view in self.query("#watch-browser, #youtube-view")))
         if op == "draft-limit":
             self.draft_warning()
             return True
@@ -1014,7 +1057,18 @@ class Workspace(FlowApp):
         value = request.get("value")
         if widget.id in {"watch-strip", "strip-stop"} and request.get("choices") != current["choices"]:
             return False
-        if op == "watch-source" and widget.id == "watch-refresh":
+        if widget.id in {"yt-parallel", "yt-sync"} and request.get("revision") != current["revision"]:
+            return False
+        if op == "youtube-position" and widget.id == "yt-video":
+            if (current["modal"] or current["page"] != "youtube" or request.get("revision") != current["revision"]
+                    or type(value) not in (int, float)):
+                return False
+            view = self.query_one("#youtube-view")
+            media = youtube_media(view)
+            if not media or not 0 <= value < min(media.duration, 7 * 86400):
+                return False
+            view.choose_time(value)
+        elif op == "watch-source" and widget.id == "watch-refresh":
             browser = self.query_one("#watch-browser")
             if (current["page"] != "library" or current["modal"] or browser.opening
                     or value not in ("drive", "downloads", "custom", "shared") or current["choices"] != request.get("choices")):
@@ -1063,6 +1117,9 @@ class Workspace(FlowApp):
                     self.dropped_local.intersection_update(value.splitlines())
                 widget.text = value
             elif isinstance(widget, Input):
+                if widget.id == "yt-source" and (len(value) > 8192 or not bounded_draft(value)
+                                                 or len(value.splitlines()) > 1):
+                    return False
                 widget.value = value
             else:
                 return False

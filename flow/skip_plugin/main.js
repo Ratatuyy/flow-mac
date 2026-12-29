@@ -1,5 +1,5 @@
 "use strict";
-// A file opts in via an embedded, versioned comment. Never open paths/URLs from tags.
+// Opt in via a versioned comment or session-scoped IPC. Never open URLs from tags.
 const {mpv, core, event, overlay, menu, preferences: pref} = iina;
 const names = {
   sponsor:["Реклама","Sponsor"], selfpromo:["Самореклама","Self-promotion"],
@@ -30,6 +30,26 @@ function decode(tags, duration) {
       !Array.isArray(meta.segments) || meta.segments.length > 128 ||
       !Array.isArray(meta.cats) || !Array.isArray(meta.excluded)) return null;
   return meta;
+}
+
+// Flow's YouTube relay gets one random path per track. mpv user-data can
+// survive a file change, so never use it for a different path or audio track.
+function relayPrefix() {
+  const path = mpv.getString("path");
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})(\/[A-Za-z0-9_-]{8})[A-Za-z0-9_-]{24}\/video\.(?:mp4|webm)$/.exec(path);
+  return match && Number(match[1]) <= 65535 ? match[2] : null;
+}
+function relayMarks(prefix) {
+  // Flow opens paused, attaches tracks and sets markers, then seeks to the
+  // chosen start. Don't mistake that setup seek for a manual replay of an ad.
+  if (mpv.getFlag("pause") || relayPrefix() !== prefix) return null;
+  try {
+    const raw = mpv.getNative("user-data/flow-skip");
+    if (typeof raw !== "string" || raw.length > 200100) return null;
+    const pair = JSON.parse(raw);
+    if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== prefix) return null;
+    return decode({comment:pair[1]}, mpv.getNumber("duration"));
+  } catch (_) { return null; }
 }
 
 function spans(meta) {
@@ -143,7 +163,7 @@ function releaseStart() {
 function preload() {
   releaseStart();
   opening = null;
-  if (!pref.get("enabled")) return;
+  if (!pref.get("enabled") || relayPrefix()) return;
   const original = mpv.getString("start");
   if (original !== "none" && original !== "0") return;
   const meta = decode(mpv.getNative("metadata"),mpv.getNumber("duration"));
@@ -315,23 +335,30 @@ function reset() {
 function readFile() {
   reset();
   const current = generation;
-  const prepared = opening;
+  const relay = relayPrefix();
+  const prepared = relay ? null : opening;
   opening = null;
   const fps = mpv.getNumber("container-fps");
   frameTime = Number.isFinite(fps) && fps >= 10 ? 1/fps : 1/24;
-  function attempt(n) {
-    if (current !== generation) return;
-    file = prepared?.meta || decode(mpv.getNative("metadata"),mpv.getNumber("duration"));
+  let probes = 0;
+  function attempt() {
+    if (current !== generation || file) return;
+    if (timer) clearTimeout(timer);
+    file = relay ? relayMarks(relay) : prepared?.meta || decode(mpv.getNative("metadata"),mpv.getNumber("duration"));
     if (file) {
       metadataProbe = null;
       // If mpv ignored start, seek as soon as its actual position settles.
       if (prepared) inFlight = {mark:prepared.mark,at:0,retries:1};
       readLayout(Date.now());
       step();
-    } else if (n < 8) timer = setTimeout(() => attempt(n+1), n<3 ? 60 : 400);
-    else metadataProbe = () => attempt(n);
+    } else {
+      // Audio hookup may take longer than the bounded metadata retry window.
+      // Unpause and playback-restart wake the relay immediately, even then.
+      if (relay || probes >= 8) metadataProbe = attempt;
+      if (probes < 8) timer = setTimeout(attempt, probes++ < 3 ? 60 : 400);
+    }
   }
-  attempt(0);
+  attempt();
 }
 function mount() {
   if (mounted) return;
@@ -364,7 +391,10 @@ if (mpv.addHook && mpv.getString && mpv.set) {
   mpv.addHook("on_unload",50,() => { releaseStart(); opening = null; });
 }
 function wake() {
-  if (!file) return;
+  if (!file) {
+    if (metadataProbe && relayPrefix()) metadataProbe();
+    return;
+  }
   if (timer) clearTimeout(timer);
   step();
 }

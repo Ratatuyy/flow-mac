@@ -1,4 +1,4 @@
-"""Hybrid Watch thumbnails. Only the current sheet can ask for one video frame."""
+"""Hybrid Watch thumbnails. Only the active video can ask for one frame."""
 from __future__ import annotations
 
 import asyncio
@@ -251,7 +251,25 @@ def frame_blocks(handler, frame, path, info, access, local, start, count):
         source.close()
 
 
+def youtube_media(view, *, sheet=None):
+    """A live viewer can show a different video from the link being edited."""
+    if sheet is None:
+        if view.resolving:
+            return None
+        entry, media = view.entry, view.media
+    else:
+        if (not sheet.entry.get("youtube") or not sheet.session or sheet.session is not view.viewing
+                or not getattr(view, "active", None)):
+            return None
+        entry, media = sheet.entry, view.active.media
+    if entry and entry.get("youtube") and media and media.video_id == entry.get("rel"):
+        return media
+    return None
+
+
 def frame_source(screen):
+    if screen.entry.get("youtube"):
+        return "youtube" if youtube_media(screen.browser, sheet=screen) else None
     if media_kind(screen.entry) != "video" or (screen.entry.get("Info") or {}).get("audio_only"):
         return None
     owner = screen.session or screen.browser
@@ -267,6 +285,8 @@ def strip_key(root, entry):
 
 
 def strip_available(screen):
+    if screen.entry.get("youtube"):
+        return False
     owner = screen.session or screen.browser
     return strip_cache.available(strip_key(owner.root, screen.entry))
 
@@ -357,6 +377,22 @@ async def extract(root, entry, local, seconds, *, lane=0):
                 await process.wait()
 
 
+def youtube_frame_screen(app, screen, media):
+    # The tab stays mounted across links. Bind the transient request to one
+    # resolved item, without passing a URL or stream credentials to the menu.
+    return app.handle(screen) + ".yt." + app.handle(media)
+
+
+def _youtube_jpeg(media, seconds):
+    try:
+        data = media.frame(seconds)
+        if isinstance(data, bytes) and len(data) <= 128 * 1024 and data.startswith(b"\xff\xd8"):
+            return data
+    except Exception:
+        pass  # Optional preview. Never expose network diagnostics in the UI.
+    return b""
+
+
 class FrameRequests:
     """The current sheet owns every in-flight seek. Edits never wait on a frame."""
     def __init__(self, app, send):
@@ -364,11 +400,23 @@ class FrameRequests:
         self.tasks = {}
         self.strip = self.strip_id = None
         self.screen = None
+        self.media = None
+        self.storyboard = None
+
+    def youtube_target(self, screen):
+        from .watch_view import WatchActions
+        app = self.app
+        if isinstance(screen, WatchActions):
+            return youtube_media(screen.browser, sheet=screen)
+        if len(app.screen_stack) == 1 and app.query_one("#tabs").active == "youtube":
+            return youtube_media(app.query_one("#youtube-view"))
+        return None
 
     def visible(self):
         app = self.app
         return (app.visible_panel and app.screen_stack and app.screen is self.screen
-                and self.screen.is_mounted and not app.picker)
+                and self.screen.is_mounted and not app.picker
+                and (self.media is None or self.youtube_target(self.screen) is self.media))
 
     async def stop(self, lane=None):
         pending = []
@@ -381,6 +429,7 @@ class FrameRequests:
             await asyncio.gather(*pending, return_exceptions=True)
         if lane is None:
             self.screen = None
+            self.media = None
             self.strip = self.strip_id = None
 
     async def submit(self, request):
@@ -399,7 +448,18 @@ class FrameRequests:
             return
         app = self.app
         screen = app.screen if app.screen_stack else None
+        if (screen and screen.is_mounted and app.visible_panel and not app.picker
+                and not lane and type(seconds) in (int, float) and 0 <= seconds <= 7 * 86400
+                and (media := self.youtube_target(screen)) and seconds <= media.duration
+                and request.get("screen") == youtube_frame_screen(app, screen, media)):
+            await self.stop()
+            self.screen, self.media = screen, media
+            if self.visible():
+                task = asyncio.create_task(self.load_youtube(key, media, seconds))
+                self.tasks[0] = (key, task)
+                return
         if (isinstance(screen, WatchActions) and request.get("screen") == app.handle(screen)
+                and not screen.entry.get("youtube")
                 and (source := frame_source(screen))
                 and (not lane or source == "drive" or (lane == 3 and source == "local"))
                 and type(seconds) in (int, float) and 0 <= seconds <= 7 * 86400):
@@ -417,6 +477,23 @@ class FrameRequests:
                     return
         self.send(dict(thumbnail=key, jpeg=""))
 
+    async def load_youtube(self, key, media, seconds):
+        # Cancelling a hover cannot interrupt a blocking HTTP read. Keep at
+        # most one such read alive, replacing only the waiting pointer target.
+        if self.storyboard:
+            await asyncio.shield(self.storyboard)
+        data = b""
+        if self.visible():
+            self.storyboard = asyncio.create_task(self.read_storyboard(media, seconds))
+            data = await asyncio.shield(self.storyboard)
+        self.finish(key, 0, data)
+
+    async def read_storyboard(self, media, seconds):
+        try:
+            return await asyncio.to_thread(_youtube_jpeg, media, seconds)
+        finally:
+            self.storyboard = None
+
     async def load(self, key, lane, root, entry, local, seconds):
         try:
             if lane == 3:
@@ -432,6 +509,9 @@ class FrameRequests:
         except Exception:
             # Optional preview only. Never log paths or URLs.
             data = b""
+        self.finish(key, lane, data)
+
+    def finish(self, key, lane, data):
         if self.tasks.get(lane) == (key, asyncio.current_task()):
             del self.tasks[lane]
             if self.visible():

@@ -1,0 +1,215 @@
+"""One IINA playback session. Only expiring loopback endpoints reach the player."""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from urllib.parse import urlsplit
+
+from . import handoff, skip, youtube_history as history
+from .config import HOME, config
+from .db import Database
+from .i18n import translate as _t
+from .player_sync import PlayerSync
+from .safety import FlowError, destination, planned_volume
+from .youtube_media import resolve
+from .youtube_stream import Stream
+
+
+# Target seconds, upper bounds in MiB for the decoder and our reusable range cache.
+BUFFERS = {"auto": (90, 128, 32), "short": (15, 48, 8),
+           "long": (300, 256, 64), "large": (900, 384, 128)}
+
+
+def stream_options(title, mode):
+    seconds, memory, _ = BUFFERS[mode]
+    return {"force-media-title": title[:180], "cache": "yes", "cache-secs": str(seconds),
+            "demuxer-readahead-secs": str(seconds), "demuxer-max-bytes": str(memory * 1024**2),
+            "cache-pause-initial": "yes", "cache-pause-wait": "1", "network-timeout": "45",
+            "ytdl": "no", "save-position-on-quit": "no", "pause": "yes"}
+
+
+def entry(media, tracks):
+    sizes = [track["size"] for key, track in tracks.items() if key != "sub"]
+    return {"Name": media.title + "." + tracks["video"]["ext"], "rel": media.video_id,
+            "Info": {"duration": media.duration}, "IsDir": False, "Size": sum(sizes) if all(sizes) else 0,
+            "youtube": True}
+
+
+def selector(tracks):
+    ids = [str(tracks[k]["format_id"]) for k in ("video", "audio") if k in tracks]
+    if not all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", value) for value in ids):
+        raise FlowError(_t("Выбранная дорожка или качество недоступны. Обновите сведения о ролике."))
+    return "+".join(ids)
+
+
+def enqueue(media, tracks, folder, smart, ticket=""):
+    from .catalog import output_name
+    source = history.link(media.video_id)
+    cfg = config()
+    folder = destination(folder)
+    db = Database()
+    fmt = selector(tracks)
+    amount = entry(media, tracks)["Size"]
+    meta = dict(id=media.video_id, webpage_url=source, title=media.title, duration=media.duration,
+                extractor_key="Youtube", _size={"bytes": amount, "approximate": True})
+    sub = tracks.get("sub", {}).get("format_id", "")
+    if not re.fullmatch(r"(auto:)?[A-Za-z0-9_-]{0,50}", sub):
+        raise FlowError(_t("Выбранная дорожка или качество недоступны. Обновите сведения о ролике."))
+    options = dict(format_id=fmt, quality="best", mode="safe", audio_only=False, container="mkv",
+                   subtitles=sub.removeprefix("auto:"), youtube_auto_sub=sub.startswith("auto:"),
+                   metadata=False, thumbnail=False, movie_folders=cfg["movie_folders"],
+                   naming=cfg["naming"], rate_limit=cfg["rate_limit"], volume=planned_volume(folder),
+                   expected_bytes=amount, youtube_duration=media.duration, youtube_ticket=ticket,
+                   skip_mode="smart" if smart else "original",
+                   **{"skip_" + key: cfg["skip_" + key] for key in skip.CATEGORIES})
+    output_name(meta, options)
+    match = ("format_id", "subtitles", "youtube_auto_sub", "skip_mode")
+    for job in db.jobs():
+        if (job["source"] == source and job["dest"] == folder and job["kind"] == "video"
+                and job["state"] not in ("done", "cancelled")
+                and all(job["options"].get(key) == options[key] for key in match)):
+            return job["id"], False
+    return db.add("video", source, media.title, folder, options, meta), True
+
+
+class Session:
+    def __init__(self, media, choice, buffer, smart, notify=None):
+        self.media, self.choice, self.buffer, self.smart = media, choice, buffer, smart
+        self.source = history.link(media.video_id)
+        self.tracks = media.select(*choice)
+        self.entry = entry(media, self.tracks)
+        self.closed = threading.Event()
+        self.share = self.stream = self.player = None
+        self.notice = ""
+        self.notify = notify
+        self.browser = ""
+        self.start_at = 0
+        self.saved_job = None
+        self._marks_ready = threading.Event()
+        self._marks = None
+        self._share_lock = threading.Lock()
+        self._lease = None
+
+    def _fetch_marks(self):
+        try:
+            self._marks = skip.fetch(self.media.video_id)
+        finally:
+            self._marks_ready.set()
+
+    def refresh(self):
+        fresh = resolve(self.source, cancel=self.closed.is_set)
+        return fresh.select(*self.choice)
+
+    def open(self, at):
+        self.start_at = min(max(at, 0), max(0, self.media.duration - .15))
+        try:
+            self._lease = handoff.hold_playback(HOME)
+            self.stream = Stream(self.tracks, self.refresh, cache_mb=BUFFERS[self.buffer][2])
+            self.player = PlayerSync(streaming=True)
+            self.player.on_position = history.Observation(self.media.video_id, self.media.title, self.notify,
+                                                         browser=self.browser)
+            if self.smart:
+                # SponsorBlock and IINA can start together. Never hold up the
+                # first frame indefinitely if the optional service is offline.
+                threading.Thread(target=self._fetch_marks, name="Flow Skip", daemon=True).start()
+            options = stream_options(self.media.title, self.buffer)
+            self.player.open(history.ROOT, self.media.video_id, self.stream.urls["video"], self.start_at,
+                             stream_options=options, start_stream=self.attach)
+            self.player.playback_snapshot(history.ROOT, self.media.video_id)
+            return self
+        except Exception:
+            self.close()
+            raise
+
+    def attach(self, player):
+        cmd = player.request
+        urls = self.stream.urls
+        if cmd(["get_property", "path"]) != urls["video"]:
+            raise FlowError(_t("Не удалось открыть IINA."))
+        cmd(["set_property", "pause", True])
+        # Some IINA versions ignore per-file external audio options at launch.
+        # Attach over this player's own socket and verify selection before play.
+        if "audio" in urls:
+            cmd(["audio-add", urls["audio"], "select"])
+        if "sub" in urls:
+            if self.closed.is_set() or cmd(["get_property", "path"]) != urls["video"]:
+                raise FlowError(_t("Не удалось открыть IINA."))
+            try:
+                cmd(["sub-add", urls["sub"], "select"])
+            except FlowError:
+                self.notice = _t("Субтитры недоступны. Видео открыто без них.")
+        deadline = time.monotonic() + 15
+        while True:
+            if self.closed.is_set() or cmd(["get_property", "path"]) != urls["video"]:
+                raise FlowError(_t("Не удалось открыть IINA."))
+            selected = {track.get("type") for track in cmd(["get_property", "track-list"]) or []
+                        if track.get("selected")}
+            if {"video", "audio"} <= selected:
+                break
+            if time.monotonic() >= deadline:
+                raise FlowError(_t("IINA не подключила видео или звук. Обновите сведения о ролике."))
+            time.sleep(.1)
+        if "sub" in urls and "sub" not in selected:
+            self.notice = _t("Субтитры недоступны. Видео открыто без них.")
+        if self.smart:
+            self.install_marks(cmd, urls["video"])
+        # Never leave playback sitting ahead of the selected timestamp while
+        # connecting a second stream or waiting for a subtitle request.
+        if self.closed.is_set() or cmd(["get_property", "path"]) != urls["video"]:
+            raise FlowError(_t("Не удалось открыть IINA."))
+        cmd(["seek", self.start_at, "absolute+exact"])
+        cmd(["set_property", "pause", False])
+
+    def install_marks(self, cmd, url):
+        raw = self._marks if self._marks_ready.wait(4) else None
+        if self.closed.is_set() or cmd(["get_property", "path"]) != url:
+            raise FlowError(_t("Не удалось открыть IINA."))
+        if raw is None:
+            self.notice = _t("SponsorBlock недоступен. Видео открыто без пропуска.")
+            return
+        report = skip.report(self.media.video_id, self.media.duration, config(), raw)
+        if not report["segments"]:
+            return
+        # Scope marker data to this one random relay path. No credentials or
+        # addresses are ever written to plugin prefs, media tags or the DB.
+        payload = json.dumps([urlsplit(url).path[:9], skip.comment(report)], separators=(",", ":"))
+        try:
+            cmd(["set_property", "user-data/flow-skip", payload])
+        except FlowError:
+            self.notice = _t("Установите последнюю версию Flow Skip в IINA.")
+
+    def save(self, folder):
+        from .youtube_reuse import Share
+        with self._share_lock:
+            if self.share is None and not self.closed.is_set():
+                self.share = Share(self.stream, self.media.video_id, self.tracks)
+            ticket = self.share.ticket if self.share else ""
+        jid, created = enqueue(self.media, self.tracks, folder, self.smart, ticket)
+        self.saved_job = jid
+        return jid, created
+
+    def snapshot(self):
+        return {"player": self.player.playback_snapshot(history.ROOT, self.media.video_id),
+                "transfer": self.stream.snapshot()}
+
+    def finished(self):
+        if self._lease:
+            self._lease.close()
+            self._lease = None
+
+    def close(self):
+        if self.closed.is_set():
+            return
+        self.closed.set()
+        try:
+            if self.player and self.stream:
+                self.player.stop_stream(self.stream.urls.get("video"))
+        finally:
+            self.finished()
+            with self._share_lock:
+                if self.share:
+                    self.share.close()
+            if self.stream:
+                self.stream.close()
