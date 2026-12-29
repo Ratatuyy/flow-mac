@@ -8,7 +8,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Input, Select, Static, Switch
 
 from .appearance import LAYOUTS, PALETTES
-from .config import GIB, config
+from .config import GIB, STRIP_LIMITS, config, set_strip_folder
 from . import youtube_profile, skip, torrent_preferences
 from .permission_view import SafariAccess
 from .safety import FlowError
@@ -67,8 +67,13 @@ GROUPS = {
     "skip": ("Flow Skip", _t("Для новых видео с YouTube. Разметку предоставляет SponsorBlock."), (
         ("skip_mode", _t("Режим")), *(("skip_"+k, title) for k, title in skip.CATEGORIES.items()),
     )),
+    "strips": (_t("Предпросмотр кадров"), _t("Flow готовит миниатюры в фоновом режиме, когда Mac свободен и подключён к питанию."), (
+        ("strip_auto", _t("Готовить кадры после загрузки видео")),
+        ("strip_limit_mb", _t("Место для миниатюр")),
+    )),
 }
 CHOICES = {
+    "strip_limit_mb": [(f"{n} " + _t("МБ") if n < 1024 else f"{n // 1024} " + _t("ГБ"), str(n)) for n in STRIP_LIMITS],
     "skip_mode": [(v, k) for k, v in skip.MODES.items()],
     "mode": [(_t("По одному файлу"), "safe"), (_t("Параллельно"), "fast"), (_t("Поток для прямых ссылок"), "stream")],
     "quality": [(_t("Лучшее доступное"), "best"), *[(x + "p", x) for x in ("2160", "1440", "1080", "720", "480", "360")]],
@@ -97,6 +102,8 @@ class Preferences(Vertical):
         self.preview_theme = cfg["theme"]
         self.page = "look"
         self.ready = False
+        self.strip_busy = False
+        self.strip_trim_pending = False
 
     def compose(self):
         with Horizontal(id="prefs-head"):
@@ -158,6 +165,13 @@ class Preferences(Vertical):
                                 yield SafariAccess()
                         if section == "folders":
                             yield Static(_t("В имени можно использовать {title}, {id} и {playlist}."), classes="muted")
+                        if section == "strips":
+                            yield Static("", classes="muted", id="strip-used")
+                            yield Button(_t("Очистить миниатюры…"), id="strip-clear", classes="text-action")
+                            yield Static(_t("Папки для фоновой подготовки"), classes="section", id="strip-hint")
+                            yield Static(_t("Во вкладке «Смотреть» откройте папку и выберите «Готовить кадры». Вложенные папки добавляются отдельно."), classes="muted", id="strip-folders-hint")
+                            yield Select([("", "")], allow_blank=False, id="strip-folder-list")
+                            yield Button(_t("Остановить подготовку в папке"), id="strip-stop", classes="text-action")
                         if section == "space":
                             yield Button(_t("Обновить список дисков"), id="storage-refresh", classes="text-action")
                             yield Static("", id="storage-list")
@@ -190,6 +204,83 @@ class Preferences(Vertical):
             self.query_one("#nav-" + name).set_class(name == section, "active-pref")
         self.query_one("#prefs-picker", Select).value = section
         self.query_one("#prefs-content").scroll_home(animate=False)
+        if section == "strips":
+            self.strip_action()
+
+    @on(Button.Pressed, "#strip-clear")
+    @on(Button.Pressed, "#strip-stop")
+    def change_strips(self, event):
+        from .ui import Confirm
+
+        event.stop()
+        if event.button.id == "strip-stop":
+            folder = self.query_one("#strip-folder-list", Select).value
+            if isinstance(folder, str) and folder:
+                self.strip_action(remove=folder)
+        else:
+            self.app.push_screen(Confirm(_t("Очистить миниатюры на этом Mac? Видео и выбранные папки сохранятся.")),
+                                 lambda yes: self.strip_action(clear=True) if yes else None)
+
+    def strip_action(self, *, clear=False, remove=None, trim=False):
+        if self.strip_busy:
+            self.strip_trim_pending |= trim
+            return
+        self.strip_busy = True
+        self.query_one("#strip-clear").disabled = True
+        self.query_one("#strip-folder-list").display = False
+        self.query_one("#strip-stop").display = False
+        self.query_one("#strip-used", Static).update(_t("Очищаем…") if clear else _t("Проверяем…"))
+        self._strip_action(clear, remove, trim)
+
+    @work(thread=True, group="strip-cache")
+    def _strip_action(self, clear, remove, trim):
+        # Cache accounting and folder changes can wait on disk or the queue worker.
+        folders = []
+        low_space = False
+        try:
+            import shutil
+            from . import strip_cache
+            from .config import HOME
+            from .strip_worker import required_space
+
+            cfg = config()
+            folders = set_strip_folder(remove, False) if remove else cfg["strip_folders"]
+            if clear:
+                strip_cache.clear()
+            elif trim:
+                strip_cache.trim(cfg["strip_limit_mb"])
+            size = strip_cache.usage()
+            low_space = shutil.disk_usage(HOME).free < required_space(cfg)
+        except Exception:
+            size = None
+        if self.is_mounted:
+            self.app.call_from_thread(self._strip_result, folders, size, low_space)
+
+    def _strip_result(self, folders, size, low_space):
+        from .ui import destination_label
+
+        self.strip_busy = False
+        if not self.is_mounted:
+            return
+        if self.strip_trim_pending:
+            self.strip_trim_pending = False
+            self.strip_action(trim=True)
+            return
+        if size is None:
+            message = _t("Не удалось обновить данные миниатюр. Повторите позже.")
+        else:
+            amount = f"{size / 1024**2:.1f} " + _t("МБ") if size < GIB else f"{size / GIB:.2f} " + _t("ГБ")
+            message = _t("На диске занято {}").format(amount)
+            if low_space:
+                message += "\n" + _t("Подготовка ждёт свободного места. Flow сохраняет резерв диска.")
+        self.query_one("#strip-used", Static).update(message)
+        self.query_one("#strip-clear").disabled = not size
+        choices = self.query_one("#strip-folder-list", Select)
+        selected = choices.value
+        choices.set_options([(Text(destination_label(p)), p) for p in folders] or [("", "")])
+        if folders:
+            choices.value = selected if selected in folders else folders[0]
+        choices.display = self.query_one("#strip-stop").display = bool(folders)
 
     @on(Button.Pressed, ".prefs-link")
     def page_selected(self, event):
@@ -330,7 +421,7 @@ class Preferences(Vertical):
                     value = float(w.value.strip().replace(",", ".")) * 10**9 / GIB
                     if not math.isfinite(value) or value < 1:
                         raise ValueError
-                elif key == "torrent_upload_kbps":
+                elif key in ("torrent_upload_kbps", "strip_limit_mb"):
                     value = int(w.value)
                 elif key in ("parallelism", "retries"):
                     value = int(w.value)
@@ -353,6 +444,8 @@ class Preferences(Vertical):
 
     def remember(self, **saved):
         # A wizard or a destination picker can also commit individual settings.
+        if "strip_limit_mb" in saved and saved["strip_limit_mb"] != self.original["strip_limit_mb"]:
+            self.strip_action(trim=True)
         self.original.update(saved)
         for key in FIELDS.keys() & saved.keys():
             field = self.query_one("#setting-" + key)

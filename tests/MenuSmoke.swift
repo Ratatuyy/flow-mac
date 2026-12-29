@@ -416,6 +416,33 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     hub.movieFrames.receive(requests.last!.id, nil)
     hub.movieFrames.receive(right.id, image)
     precondition(hub.movieFrames.image == nil, "Failed exact seek left an approximate frame on screen")
+
+    hub.movieFrames.clear()
+    requests.removeAll()
+    func prepared(_ time: Double) {
+        hub.movieFrames.aim(at: time, screen: "scrub", source: "drive", duration: 120, prepared: true)
+    }
+    prepared(15)
+    prepared(90)
+    prepared(40)
+    precondition(requests.count == 1 && requests[0].lane == 3)
+    hub.movieFrames.receive(requests[0].id, image)
+    precondition(hub.movieFrames.image == nil && requests.last?.time == 40)
+    hub.movieFrames.receive(requests[1].id, image)
+    precondition(hub.movieFrames.image === image)
+    prepared(40.1)
+    precondition(requests.count == 2, "One thumbnail was decoded twice")
+    prepared(45)
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    precondition(requests.map(\.lane) == [3, 3, 3, 0])
+    hub.movieFrames.receive(requests[3].id, exact)
+    hub.movieFrames.receive(requests[2].id, image)
+    precondition(hub.movieFrames.image === exact, "A strip frame replaced an exact one")
+    prepared(70)
+    hub.movieFrames.receive(requests.last!.id, nil)
+    prepared(80)
+    precondition(requests.last?.lane == 3 && requests.last?.time == 80, "One gap disabled the strip")
+    hub.movieFrames.clear()
 }
 
 @MainActor private func verifyHistory(_ panel: NSPanel, model: Model) async {

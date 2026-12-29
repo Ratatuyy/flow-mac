@@ -119,7 +119,7 @@ def listing(path: str, recursive=False, *, cancel=None) -> list[dict]:
     return result
 
 
-def stat_file(path: str) -> dict | None:
+def stat_file(path: str, *, cancel=None) -> dict | None:
     from . import drive_links
     if drive_links.is_shared(path):
         return drive_links.stat_file(path)
@@ -140,7 +140,7 @@ def stat_file(path: str) -> dict | None:
                     "45s",
                     "--timeout",
                     "20s",
-                ]
+                ], cancel=cancel,
             )
         except FlowError as e:
             if any(

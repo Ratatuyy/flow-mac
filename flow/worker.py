@@ -36,6 +36,7 @@ from .services import notify
 from .storage import remove_original, transfer, verify
 from .power import active_transfer
 from .queue_sizes import QueueSizes
+from .strip_worker import Outputs, StripWorker
 from .torrent import TorrentRetry, poll_download
 from . import i18n
 from .i18n import translate as _t
@@ -48,6 +49,7 @@ class Executor:
         self.db = Database()
         self.job = job
         self.cfg = config()
+        self.outputs = Outputs(self.cfg)
         # Jobs queued before Flow Skip must never inherit a later destructive edit.
         self.options = {**self.cfg, "skip_mode": "original", **job["options"]}
         self.root = safe_staging(Path(self.cfg["temp_dir"]).expanduser())
@@ -185,6 +187,7 @@ class Executor:
         if not remote(dest):
             self.db.update_meta(self.job["id"], local_copy_step="")
         self.db.record(meta, dest, path.stat().st_size, hs)
+        self.outputs.add(dest, path, (hs or {}).get("md5"))
         from .variants import VIDEO_SUFFIXES
         if path.suffix.lower() in VIDEO_SUFFIXES:
             try:
@@ -390,6 +393,7 @@ class Executor:
             final = self.movie_target(join(dest, safe_relative(name)), meta)
             size, hs = engines.stream_direct(self.job["source"], final, self.guard, self.progress)
             self.db.record(meta, final, size, hs)
+            self.outputs.add(final)
             self.db.update(self.job["id"], output=final)
         else:
             if self.job["meta"].get("local_copy_step"):
@@ -440,6 +444,7 @@ class Executor:
         self.db.update(
             self.job["id"], state="done", progress=1, speed=0, eta=0, finished=time.time(), control="", error=""
         )
+        self.outputs.commit(self.job, self.db)
         # Only this job's app-owned staging directory; no original or user destination is deleted here.
         clean_torrent = kind == "torrent" and remote(dest) and self.options.get("torrent_policy") == "cleanup"
         from .variant_jobs import split_family, finish_cleanup
@@ -686,6 +691,9 @@ class Executor:
             self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else fallback))
             tr.call("torrent-remove", {"ids": [tid], "delete-local-data": False})
             detached = True
+            if not remote(self.job["dest"]):
+                for f in wanted:
+                    self.outputs.add(str(directory / f["name"]))
             self.db.update_meta(self.job["id"], incomplete_torrent_inventory=False)
         finally:
             if not detached:
@@ -891,11 +899,13 @@ def _worker():
         for j in db.jobs():
             if split_family(j["options"]) and j["state"] in ("done", "seeding"):
                 finish_cleanup(db, j)
-        with QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with (QueueSizes(db, STOP) as sizes, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool,
+              StripWorker(STOP) as strips):
             futures = {}
             while not STOP.is_set():
                 futures = {f: job for f, job in futures.items() if not f.done()}
-                if not lease.ready(bool(futures)):
+                if not lease.ready(bool(futures) or strips.running):
+                    strips.pause()
                     STOP.wait(.1)
                     continue
                 menu.poll()
@@ -912,7 +922,12 @@ def _worker():
                                            for job in futures.values())
                     job = db.claim_next(limit, allow_serial=not automatic_serial)
                     if job:
+                        strips.pause()
                         i18n.LANGUAGE = i18n.saved_language()
                         futures[pool.submit(perform, job)] = job
                         continue
+                if futures or sizes.pending:
+                    strips.pause()
+                else:
+                    strips.poll(cfg)
                 STOP.wait(0.5)

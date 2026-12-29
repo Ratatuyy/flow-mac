@@ -1592,7 +1592,7 @@ private struct FormBody: View {
                 let value = page.field("sources")?.value ?? ""
                 return page.field("source-kind")?.index == 1 &&
                     !(value.hasPrefix("/") && value.lowercased().hasSuffix(".torrent"))
-            case "watch-iina", "watch-web", "analysis-status", "queue-totals": return false
+            case "watch-strip", "watch-iina", "watch-web", "analysis-status", "queue-totals": return false
             case "browse", "watch-tools", "watch-up", "watch-refresh", "native-source-folder",
                  "play-web", "download-video", "tp-none", "help-more", "cloud-source-picker":
                 return !pairedKeys.contains(field.key)
@@ -1756,7 +1756,7 @@ private struct FormBody: View {
                     ZStack {
                         if let target, let source = page.field("watch-item")?.facts?["frameSource"] {
                             MovieFrameBubble(frames: hub.movieFrames, screen: page.screen,
-                                             source: source, point: target,
+                                             source: source, prepared: page.field("watch-item")?.facts?["strip"] == "1", point: target,
                                              playing: page.field("playback-status") != nil,
                                              cutout: $frameCutout)
                                 .id(page.screen)
@@ -2940,6 +2940,23 @@ private struct TimelineFill: View, Animatable {
     private var duration = 0.0
     private var neighbors: Task<Void, Never>?
     private var firstStop = true
+    // At most one local strip lookup is pending. Never queue every intermediate
+    // mouse event behind a slow first read or an image decode.
+    private var prepared = false
+    private var stripMiss: Double?
+    private var lastStripSlot: Int?
+    private func stripSlot(_ time: Double) -> Int {
+        // Do not repeatedly decode the same JPEG on a high-refresh display.
+        let step = max(duration <= 60 ? 0.25 : 0.5, duration / 600)
+        return Int((time / step).rounded())
+    }
+
+    private func requestStrip(_ time: Double) {
+        let slot = stripSlot(time)
+        guard pending[3] == nil, slot != lastStripSlot else { return }
+        lastStripSlot = slot
+        start(time, lane: 3)
+    }
 
     init(send: @escaping (String, String, Double?, Int) -> Void) { self.send = send }
 
@@ -2948,14 +2965,17 @@ private struct TimelineFill: View, Animatable {
         return abs(sample.time - seconds) > neighborhood
     }
 
-    func aim(at seconds: Double, screen: String, source: String, duration: Double,
+    func aim(at seconds: Double, screen: String, source: String, duration: Double, prepared: Bool = false,
              now: Double = ProcessInfo.processInfo.systemUptime) {
-        guard seconds.isFinite, seconds >= 0 else { return }
+        guard seconds.isFinite, seconds >= 0, duration.isFinite, seconds <= duration, duration <= 7 * 86400 else { return }
         if screen != self.screen || source != self.source {
             clear()
             self.screen = screen
             self.source = source
         }
+        // A sparse movie may have a gap, then a usable frame a few seconds later.
+        if let miss = stripMiss, abs(seconds - miss) >= max(0.5, duration / 600) { stripMiss = nil }
+        self.prepared = prepared && source != "shared" && stripMiss == nil
         // Allow for pointer travel during one local decode. A jump across the movie must
         // never publish a late thumbnail from a distant part of the file.
         neighborhood = max(0.25, duration * (local ? 1.0 / 12 : source == "drive" ? 0.06 : 0.04))
@@ -2967,11 +2987,14 @@ private struct TimelineFill: View, Animatable {
         self.duration = duration
         target = seconds
         failed = false
-        if !local {
+        if !local || self.prepared {
             timer?.cancel()
             timer = nil
         }
-        if source == "drive" {
+        if self.prepared {
+            showNearest(to: seconds)
+            requestStrip(seconds)
+        } else if source == "drive" {
             if let ahead = sweep.track(seconds, from: previous, duration: duration, now: now) {
                 probe(ahead, duration: duration)
             }
@@ -3045,7 +3068,7 @@ private struct TimelineFill: View, Animatable {
     private func schedule() {
         guard timer == nil, !local || pending[0] == nil else { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - lastStart
-        let delay = local ? max(lastStart.isFinite ? 0 : 0.012, 1.0 / 18 - elapsed) : (source == "drive" ? 0.1 : 0.165)
+        let delay = prepared ? (local ? 0.06 : 0.13) : local ? max(lastStart.isFinite ? 0 : 0.012, 1.0 / 18 - elapsed) : (source == "drive" ? 0.1 : 0.165)
         timer = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) } catch { return }
             guard let self, let time = self.target, !Task.isCancelled else { return }
@@ -3063,13 +3086,33 @@ private struct TimelineFill: View, Animatable {
         pending[lane] = nil
         let distance = abs(target - request.time)
         let exact = lane == 0 && distance < 1.0 / 60
+        if lane == 3 {
+            if let result, prepared {
+                if distance <= neighborhood {
+                    if recent.count >= 24 { recent.removeFirst() }
+                    recent.append(Sample(time: request.time, image: result, approximate: true))
+                    showNearest(to: target)
+                }
+                requestStrip(target)
+            } else {
+                // Cleared, partial or invalid strips use normal live probes.
+                lastStripSlot = nil
+                if distance >= max(0.5, duration / 600) && prepared {
+                    requestStrip(target)
+                } else {
+                    stripMiss = request.time
+                    prepared = false
+                }
+            }
+            return
+        }
         if let result {
             let frame = Sample(time: request.time, image: result, approximate: lane != 0)
             if local || source == "drive" {
                 if recent.count >= 24 { recent.removeFirst() }
                 recent.append(frame)
             }
-            if exact && source == "drive" { warmNeighbors(at: target) }
+            if exact && !prepared && source == "drive" { warmNeighbors(at: target) }
             if exact || (local && distance <= neighborhood) { sample = frame }
             else if source == "drive" { showNearest(to: target) }
         } else if exact {
@@ -3078,7 +3121,7 @@ private struct TimelineFill: View, Animatable {
             failed = true
             sample = nil
         }
-        if !exact && local { schedule() }
+        if !exact && local && !prepared { schedule() }
     }
 
     private func cancelExact() {
@@ -3095,6 +3138,9 @@ private struct TimelineFill: View, Animatable {
         neighbors?.cancel()
         neighbors = nil
         firstStop = true
+        stripMiss = nil
+        lastStripSlot = nil
+        prepared = false
         sweep = Sweep()
         target = nil
         if !local { recent.removeAll() }
@@ -3126,6 +3172,7 @@ private struct MovieFrameBubble: View {
     @ObservedObject var frames: MovieFrames
     let screen: String
     let source: String
+    let prepared: Bool
     let point: MovieFrameAnchor.Point
     let playing: Bool
     @Binding var cutout: CGRect?
@@ -3184,8 +3231,8 @@ private struct MovieFrameBubble: View {
             }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
-        .onAppear { frames.aim(at: point.seconds, screen: screen, source: source, duration: point.duration) }
-        .onChange(of: point.seconds) { frames.aim(at: $0, screen: screen, source: source, duration: point.duration) }
+        .onAppear { frames.aim(at: point.seconds, screen: screen, source: source, duration: point.duration, prepared: prepared) }
+        .onChange(of: point.seconds) { frames.aim(at: $0, screen: screen, source: source, duration: point.duration, prepared: prepared) }
         .onDisappear { frames.leave(screen) }
     }
 }
@@ -3339,6 +3386,12 @@ private extension FormBody {
                         }
                         Button { hub.send("watch-source", id: refresh.id, value: "shared", from: page) } label: {
                             Label(tr("Открыть по ссылке Google Диска…", "Open Google Drive link…"), systemImage: "link")
+                        }
+                        if let strip = page.field("watch-strip") {
+                            Divider()
+                            Button { hub.send("press", id: strip.id, from: page) } label: {
+                                Label(strip.label, systemImage: "film.stack")
+                            }.disabled(strip.disabled)
                         }
                     } label: {
                         MenuChoiceLabel(title: title)

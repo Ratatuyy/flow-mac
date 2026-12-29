@@ -97,6 +97,8 @@ def watch_positions(root, path=None, position=None):
             row = c.execute(read).fetchone()
             if row:
                 return json.loads(row[0]).get(root, {})
+        from .strip_prepare import foreground
+        foreground()
         # Serialize legacy migration and updates, not routine reads.
         c.execute("BEGIN IMMEDIATE")
         row = c.execute(read).fetchone()
@@ -586,6 +588,9 @@ class Handler(BaseHTTPRequestHandler):
     def media(self, rel, *, prefill=1024**2, prepared_key='', frame=None):
         if not rel:
             raise FlowError(_t("Выберите файл"))
+        if frame is None:
+            from .strip_prepare import foreground
+            foreground()
         path = join(self.root, rel)
         prepared = getattr(self.server, 'prepared', None)
         snapshot = prepared.snapshot(path, prepared_key) if prepared and prepared_key else None

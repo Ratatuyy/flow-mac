@@ -34,7 +34,7 @@ from .history import history_window, trend_rate
 from .history_view import HistoryGraph, clock
 from .menubar import menu_theme, time_text
 from .playback_view import PlaybackGraph
-from .watch_frames import FrameRequests, frame_source
+from .watch_frames import FrameRequests, frame_source, strip_available
 from .watch_library import download_root, media_kind
 from .queue_view import QueueTotals
 from .safety import FlowError, redacted, remote
@@ -686,7 +686,7 @@ class Workspace(FlowApp):
                 return
             if name == "detail-chart-note":
                 return
-            if "prefs-intro" in widget.classes and widget.parent.id not in {"page-look", "page-space", "page-updates", "page-skip", "page-torrents"}:
+            if "prefs-intro" in widget.classes and widget.parent.id not in {"page-look", "page-space", "page-updates", "page-skip", "page-torrents", "page-strips"}:
                 return
             if "pref-label" in widget.classes and widget.parent.query("#setting-cookie_file"):
                 return
@@ -725,6 +725,8 @@ class Workspace(FlowApp):
             data["media"] = [media_info(self.screen.browser, self.screen.entry)]
             if name == "watch-item" and (source := frame_source(self.screen)):
                 data["facts"] = dict(frameSource=source)
+                if source != "shared" and strip_available(self.screen):
+                    data["facts"]["strip"] = "1"
             if name == "watch-item" and self.screen.other_root:
                 data["media"][0].update(position="", fraction=None)
         if name == "watch-status":
@@ -851,6 +853,8 @@ class Workspace(FlowApp):
             browser = self.query_one("#watch-browser")
             choices.append((browser.root, browser.folder, browser.generation))
         for uid, (widget, keys) in self.actions.items():
+            if widget.id == "strip-folder-list":
+                choices.append((uid, widget.value))
             if keys is not None:
                 choices.append((uid, keys))
             if widget.id in SELECTED and keys and widget.cursor_row < len(keys):
@@ -972,6 +976,8 @@ class Workspace(FlowApp):
         if widget.is_disabled or not widget.is_attached:
             return False
         value = request.get("value")
+        if widget.id in {"watch-strip", "strip-stop"} and request.get("choices") != current["choices"]:
+            return False
         if op == "watch-source" and widget.id == "watch-refresh":
             browser = self.query_one("#watch-browser")
             if (current["page"] != "library" or current["modal"] or browser.opening
@@ -1120,6 +1126,7 @@ async def serve(app, stream, send):
     serial = 0
     last = None
     last_playing = None
+    next_view = 0
     interactive_until = 0
     try:
         while app.is_running:
@@ -1134,6 +1141,10 @@ async def serve(app, stream, send):
                 request = json.loads(raw)
                 if request.get("op") == "watch-frame":
                     await frames.submit(request)
+                    # Scrubbing a prepared strip can send 60 requests/s. Avoid
+                    # rebuilding the whole form for every individual thumbnail.
+                    if frames.visible() and time.monotonic() < next_view:
+                        continue
                 else:
                     serial = request["seq"]
                     if not app.apply(request):
@@ -1154,6 +1165,7 @@ async def serve(app, stream, send):
             # A modal joins the stack before its on_mount populates facts and
             # actions. Never replace a complete page with this partial form.
             if app.visible_panel and app.is_running and app.screen_stack and app.screen.is_mounted:
+                next_view = time.monotonic() + .075
                 view = app.view()
                 view["seq"] = serial
                 if view != last:

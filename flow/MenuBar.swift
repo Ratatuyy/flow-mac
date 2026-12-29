@@ -1098,6 +1098,7 @@ struct SettingsHeader: View {
          ("look", model.tr("Оформление", "Appearance")), ("downloads", model.tr("Загрузки", "Downloads")),
          ("torrents", model.tr("Торренты", "Torrents")),
          ("video", model.tr("Видео и звук", "Video and audio")), ("skip", "Flow Skip"),
+         ("strips", model.tr("Предпросмотр кадров", "Frame previews")),
          ("folders", model.tr("Папки и имена", "Folders and names")),
          ("space", model.tr("Место на диске", "Storage")), ("system", model.tr("Фоновая работа", "Background")),
          ("updates", model.tr("Обновления", "Updates")), ("tools", model.tr("Диагностика", "Diagnostics"))]

@@ -14,8 +14,8 @@ from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Static, ProgressBar
 
-from .config import config, pretty_bytes
-from .safety import FlowError, NetworkInterruption, join
+from .config import config, pretty_bytes, set_strip_folder, valid_strip_folder
+from .safety import FlowError, NetworkInterruption, join, remote
 from .storage import entry_order
 from .watch_catalog import file_label
 from . import drive_links
@@ -440,6 +440,7 @@ class WatchBrowser(Vertical):
         self.layout_key = None
         self.opening = False
         self.totals = None
+        self.strip_enabled = False
 
     def compose(self):
         with Horizontal(classes='buttons'):
@@ -452,9 +453,11 @@ class WatchBrowser(Vertical):
             yield Button(_t('Открыть'), id='watch-open', variant='primary')
             yield Button(_t('В IINA'), id='watch-iina')
             yield Button(_t('В браузере'), id='watch-web')
+            yield Button(_t('Готовить кадры'), id='watch-strip')
         yield Static(_t('Откройте папку, затем выберите видео.'), id='watch-status', classes='muted')
 
     def on_mount(self):
+        self.query_one('#watch-strip').display = False
         self.query_one('#watch-files', DataTable).add_column(_t('Файл'), key='file')
         self.set_interval(2, self.refresh_positions)
         if getattr(self.app, 'companion', False):
@@ -569,7 +572,78 @@ class WatchBrowser(Vertical):
         elif self.source_mode == 'drive' and self.root != config()['watch_root']:
             self.load_folder('', source='drive')
         else:
+            self.refresh_strip()
             self.refresh_positions()
+
+    def strip_path(self):
+        if not self.loaded or self.loading_folder or not self.root:
+            return None
+        if self.local:
+            if not self.root.startswith('/'):
+                return None
+        elif self.source_mode != 'drive' or not remote(self.root):
+            return None
+        try:
+            path = join(self.root, self.folder) if self.folder else self.root
+        except FlowError:
+            return None
+        return path if valid_strip_folder(path) else None
+
+    def refresh_strip(self):
+        button = self.query_one('#watch-strip', Button)
+        path = self.strip_path()
+        button.display = False
+        if path:
+            self._strip_folder(self.generation, path)
+
+    def toggle_strip(self):
+        from .ui import Confirm
+
+        path = self.strip_path()
+        if not path:
+            return
+        generation = self.generation
+        enable = not self.strip_enabled
+
+        def change(yes):
+            if yes and self.is_mounted and generation == self.generation and self.strip_path() == path:
+                self.query_one('#watch-strip').disabled = True
+                self._strip_folder(generation, path, enable)
+
+        if self.strip_enabled:
+            change(True)
+            return
+        message = _t('Готовить миниатюры для видео в этой папке, когда Mac свободен? Вложенные папки не затрагиваются.')
+        if not self.local:
+            message += ' ' + _t('Flow прочитает фрагменты с Диска, а небольшие ролики может прочитать целиком. Это расходует трафик.')
+        self.app.push_screen(Confirm(message), change)
+
+    @work(thread=True, group='strip-folder')
+    def _strip_folder(self, generation, path, enable=None):
+        try:
+            folders = config()['strip_folders'] if enable is None else set_strip_folder(path, enable)
+            enabled = path in folders
+            if enable:
+                # The service can be stopped when the user doesn't keep
+                # downloads running after quit. Reuse the queue's owner.
+                from .services import ensure_worker
+                ensure_worker()
+        except Exception:
+            enabled = None
+        if self.is_mounted:
+            self.app.call_from_thread(self._strip_result, generation, path, enabled)
+
+    def _strip_result(self, generation, path, enabled):
+        if generation != self.generation or not self.is_mounted or path != self.strip_path():
+            return
+        button = self.query_one('#watch-strip', Button)
+        button.disabled = False
+        if enabled is None:
+            self.app.notify(_t('Не удалось обновить данные миниатюр. Повторите позже.'), severity='warning')
+            return
+        self.strip_enabled = enabled
+        button.label = _t('Не готовить кадры') if enabled else _t('Готовить кадры')
+        button.display = True
 
     def select_source(self, mode):
         if self.opening:
@@ -601,6 +675,7 @@ class WatchBrowser(Vertical):
         mode = source or self.source_mode
         root = config()['watch_root'] if mode == 'drive' else start_root or self.root
         self.loading_folder = True
+        self.query_one('#watch-strip').display = False
         self.query_one('#watch-status', Static).update(_t('Открываем папку…'))
         cached = self.cache.get(root, path) if mode == 'drive' and not refresh else None
         return self.fetch_folder(self.generation, mode, root, path, refresh, cached,
@@ -619,6 +694,7 @@ class WatchBrowser(Vertical):
         if generation != self.generation:
             return
         self.loading_folder = False
+        self.refresh_strip()
         self.render_files()
         if error:
             self.query_one('#watch-status', Static).update(Text(_t('Не удалось открыть папку: ') + str(error)))
@@ -732,6 +808,7 @@ class WatchBrowser(Vertical):
         elif remember:
             self.cache.put(self.root, self.folder, self.entries)
         self.loaded = True
+        self.refresh_strip()
         search = self.query_one('#watch-search', Input)
         search.value = ''
         search.display = not self.folder or len(self.entries) > 10
@@ -923,6 +1000,8 @@ class WatchBrowser(Vertical):
                 self.activate()
         elif action == 'watch-open':
             self.choose()
+        elif action == 'watch-strip':
+            self.toggle_strip()
         elif action in ('watch-iina', 'watch-web'):
             entry = self.selected()
             if entry and not entry['IsDir']:

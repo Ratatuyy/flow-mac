@@ -124,6 +124,8 @@ class PlayerSync:
     def sample(self):
         if not self.current or self.sock is None:
             return
+        from .strip_prepare import foreground
+        foreground()
         root, rel, expected = self.current
         try:
             if self.request(['get_property', 'path']) != expected:

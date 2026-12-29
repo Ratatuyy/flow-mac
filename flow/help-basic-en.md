@@ -20,6 +20,10 @@ Connect your USB drive, SSD or network share and select a folder on it in Finder
 Watch → Select a video → IINA or browser
 IINA plays the chosen copy at its original quality. To avoid buffering, prepare the video in advance and wait for the local copy to finish. Your saved position lets you resume later.
 
+## How can I speed up previews while scrubbing?
+Watch → Open a folder → Source menu → Prepare previews
+Flow prepares thumbnails when your Mac is idle and plugged in. Preparing videos on your own Google Drive uses data. Select subfolders separately. New downloads are processed automatically. In Frame previews settings you can turn preparation off or clear the cache.
+
 ## How do I choose audio, resolution or compression?
 Add → Video options or viewing copies
 Select the tracks the site offers. Compression is off by default. Choose a resolution and destination for each extra copy before starting. Longer videos take longer to encode.

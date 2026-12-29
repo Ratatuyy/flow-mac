@@ -243,6 +243,8 @@ class WatchCache:
                 offset = start
                 length = min(CHUNK, info['Size'] - start)
                 for block in source.iter_range(start, length, job['stop']):
+                    from .strip_prepare import foreground
+                    foreground()
                     if offset + len(block) > start + length:
                         raise FlowError(_t('Получены лишние данные фрагмента файла.'))
                     view = memoryview(block)

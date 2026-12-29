@@ -2,17 +2,23 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 from pathlib import Path
 from .skip import DEFAULTS as SKIP_DEFAULTS
 from .i18n import translate as _t
 
 GIB = 1024**3
+STRIP_LIMITS = (256, 512, 1024, 2048, 4096)
+_CONFIG_WRITE = threading.RLock()
 HOME = Path(os.environ.get("FLOW_HOME", Path.home() / "Library/Application Support/Flow")).expanduser()
 
 DEFAULTS = {
     **SKIP_DEFAULTS,
     "destination": str(Path.home() / "Downloads"),
     "watch_root": "gdrive:",
+    "strip_auto": True,
+    "strip_limit_mb": 1024,
+    "strip_folders": [],
     "header_volume": "",
     "check_updates": True,
     "mode": "safe",
@@ -70,7 +76,7 @@ def init_paths() -> None:
 def config() -> dict:
     from .db import Database
 
-    result = DEFAULTS.copy()
+    result = {**DEFAULTS, "strip_folders": []}
     saved = Database().setting("config", {})
     result.update(saved)
     if saved and "header_volume" not in saved:
@@ -81,19 +87,53 @@ def config() -> dict:
 def save_config(values: dict) -> None:
     from .db import Database
 
-    current = config()
-    current.update(values)
-    validate_config(current)
-    Database().set_setting("config", current)
+    # Background folder changes and the settings form share a config row.
+    with _CONFIG_WRITE:
+        current = config()
+        current.update(values)
+        validate_config(current)
+        Database().set_setting("config", current)
+
+
+def valid_strip_folder(folder: object) -> bool:
+    """Only an explicitly chosen subfolder of a remote or an absolute local path."""
+    from .safety import remote
+
+    if not isinstance(folder, str) or not folder or any(ord(c) < 32 or ord(c) == 127 for c in folder):
+        return False
+    if remote(folder):
+        name, relative = folder.split(":", 1)
+        if name.lower().startswith("flowshare-") or "\\" in relative:
+            return False
+    elif folder.startswith("/"):
+        relative = folder[1:]
+    else:
+        return False
+    return all(p not in ("", ".", "..") for p in relative.split("/"))
+
+
+def set_strip_folder(folder: str, enabled: bool) -> list[str]:
+    with _CONFIG_WRITE:
+        folders = config()["strip_folders"]
+        if enabled != (folder in folders):
+            folders = folders + [folder] if enabled else [p for p in folders if p != folder]
+            save_config({"strip_folders": folders})
+        return folders
 
 
 def validate_config(c: dict) -> None:
     from .skip import MODES, selected
     if c.get("skip_mode", "original") not in MODES or (c.get("skip_mode", "original") != "original" and not selected(c)):
         raise ValueError(_t("Выберите хотя бы одну категорию Flow Skip."))
-    for key in ("youtube_safari", "youtube_chrome_flow", "torrent_port_mapping"):
+    for key in ("youtube_safari", "youtube_chrome_flow", "torrent_port_mapping", "strip_auto"):
         if type(c.get(key, False)) is not bool:
             raise ValueError(f"{key}: true / false")
+    limit = c.get("strip_limit_mb", DEFAULTS["strip_limit_mb"])
+    if type(limit) is not int or limit not in STRIP_LIMITS:
+        raise ValueError(_t("Выберите лимит для миниатюр."))
+    folders = c.get("strip_folders", [])
+    if not isinstance(folders, list) or not all(map(valid_strip_folder, folders)) or len(set(folders)) != len(folders):
+        raise ValueError(_t("Выберите папку для миниатюр во вкладке «Смотреть»."))
     if c.get("youtube_chrome_flow") and c.get("youtube_safari"):
         raise ValueError(_t("Выберите один браузер для YouTube."))
     volume = c.get("header_volume")

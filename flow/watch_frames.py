@@ -1,4 +1,4 @@
-"""Transient Watch thumbnails. Only the current sheet can ask for one video frame."""
+"""Hybrid Watch thumbnails. Only the current sheet can ask for one video frame."""
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +14,9 @@ import time
 import httpx
 
 from .config import tool
+from . import strip_cache
+from .safety import join
+from .strip_prepare import foreground
 from .watch_library import local_item, media_kind, share_params
 
 HEADER_SIZE = 256 * 1024
@@ -257,6 +260,28 @@ def frame_source(screen):
     return "shared" if share_params(owner.root) else "drive"
 
 
+def strip_key(root, entry):
+    if not entry.get("rel") or share_params(root):
+        return None
+    return strip_cache.fingerprint(join(root, entry["rel"]), entry)
+
+
+def strip_available(screen):
+    owner = screen.session or screen.browser
+    return strip_cache.available(strip_key(owner.root, screen.entry))
+
+
+def _load_strip(root, entry, local, key):
+    if not key or not strip_cache.available(key):
+        return None
+    if local:
+        file = _file(root, entry)
+        if file is None:
+            return None
+        file.close()
+    return strip_cache.read(key, strip_cache.scope(join(root, entry["rel"])))
+
+
 def _file(root, entry):
     path = local_item(root, entry["rel"])
     # Pass the validated, seekable descriptor instead of reopening the
@@ -337,6 +362,7 @@ class FrameRequests:
     def __init__(self, app, send):
         self.app, self.send = app, send
         self.tasks = {}
+        self.strip = self.strip_id = None
         self.screen = None
 
     def visible(self):
@@ -355,6 +381,7 @@ class FrameRequests:
             await asyncio.gather(*pending, return_exceptions=True)
         if lane is None:
             self.screen = None
+            self.strip = self.strip_id = None
 
     async def submit(self, request):
         from .watch_view import WatchActions
@@ -363,7 +390,7 @@ class FrameRequests:
         lane = request.get("lane", 0)
         if not isinstance(key, str) or not re.fullmatch("[a-zA-Z0-9-]{1,64}", key):
             return
-        if type(lane) is not int or lane not in (0, 1, 2):
+        if type(lane) is not int or lane not in (0, 1, 2, 3):
             self.send(dict(thumbnail=key, jpeg=""))
             return
         if seconds is None:
@@ -373,7 +400,8 @@ class FrameRequests:
         app = self.app
         screen = app.screen if app.screen_stack else None
         if (isinstance(screen, WatchActions) and request.get("screen") == app.handle(screen)
-                and (source := frame_source(screen)) and (not lane or source == "drive")
+                and (source := frame_source(screen))
+                and (not lane or source == "drive" or (lane == 3 and source == "local"))
                 and type(seconds) in (int, float) and 0 <= seconds <= 7 * 86400):
             duration = ((screen.playback or {}).get("player", {}).get("duration")
                         or (screen.entry.get("Info") or {}).get("duration"))
@@ -381,6 +409,7 @@ class FrameRequests:
                 await self.stop(lane if screen is self.screen else None)
                 self.screen = screen
                 if self.visible():
+                    foreground()
                     owner = screen.session or screen.browser
                     at = min(seconds, max(0, duration - .1))
                     task = asyncio.create_task(self.load(key, lane, owner.root, screen.entry, owner.local, at))
@@ -390,8 +419,16 @@ class FrameRequests:
 
     async def load(self, key, lane, root, entry, local, seconds):
         try:
-            extra = {"lane": lane} if lane else {}
-            data = await extract(root, entry, local, seconds, **extra)
+            if lane == 3:
+                digest = strip_key(root, entry)
+                identity = (digest, strip_cache.generation())
+                if self.strip_id != identity:
+                    self.strip = await asyncio.to_thread(_load_strip, root, entry, local, digest)
+                    self.strip_id = identity
+                data = self.strip.nearest(seconds) if self.strip and self.strip.complete else b""
+            else:
+                extra = {"lane": lane} if lane else {}
+                data = await extract(root, entry, local, seconds, **extra)
         except Exception:
             # Optional preview only. Never log paths or URLs.
             data = b""
