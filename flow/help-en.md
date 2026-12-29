@@ -1,4 +1,4 @@
-# Flow 1.31.0 · User guide
+# Flow 1.32.0 · User guide
 
 ## Get started
 
@@ -99,6 +99,10 @@ Connect the account that has access. If Google asks you to accept an invitation,
 In the menu bar, open **Watch**. Choose **Google Drive**, **Downloads folder** or **Choose folder…** next to Refresh. If the download destination is in the cloud, Downloads opens your Mac’s Downloads folder. Local videos open in IINA. Other local files can be revealed in Finder. Your folder stays private to the desktop app.
 
 Once the duration is known, hover over the timeline to see a frame and its timestamp. On your own Google Drive, moving the pointer shows the nearest available preview. Pause for the exact frame. With a shared link, previews load only when you pause. Previews use data. If a frame is unavailable, the timestamp remains visible. Click or drag to choose a time, then click **IINA** or **Browser**. If you skip the timeline, the player resumes from the saved position. Browser autoplay rules may require another click on ▶.
+
+Flow automatically prepares previews for new downloads while the video is available on your Mac. For existing files, open a folder on your Mac or your own Google Drive, then choose **Prepare previews** from the source menu. Select subfolders separately. Preparation uses data and may read an entire small video from Drive.
+
+Flow waits until your Mac is idle and plugged in. Downloads and playback take priority. In **Settings → Frame previews**, you can turn off automatic preparation, remove a folder, change the cache limit or clear previews. The default limit is 1 GB.
 
 The playback graph starts with the entire session. After a minute it switches to the last minute unless you select a range yourself. The 10-minute and one-hour ranges appear as you watch. Pausing freezes the graph with a Ⅱ marker. Resuming keeps the earlier readings and excludes time spent paused.
 
