@@ -38,7 +38,7 @@ After an update, Flow may offer to connect Chrome once. If you already selected 
 
 ## How do I switch YouTube accounts?
 Settings → YouTube & Diagnostics → Switch YouTube account…
-Select or add a Google Account. You can stay signed in to the previous one. Check the avatar on YouTube and select “Switch account” if needed. Close the window and click “Check YouTube access” in Flow.
+Sign in to YouTube in the new, separate Chrome profile. Close the window and click “Check YouTube access”. To undo the switch, choose “Switch back to the previous account…” in Flow settings.
 
 ## How do I play a video in IINA or a browser?
 Watch → Select a video → IINA or browser

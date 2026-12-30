@@ -29,7 +29,7 @@ def test_youtube_private_start_waits_for_queued_media_and_loads_empty_core_once(
             path = "ours"
         elif state == "queued":
             idle, count = False, 1
-            if clock[0] >= .7:
+            if clock[0] >= 3:
                 path = "ours"
         if sent and state != "stuck" and clock[0] - sent[0][0] >= .1:
             path = "ours"
@@ -51,6 +51,28 @@ def test_youtube_private_start_waits_for_queued_media_and_loads_empty_core_once(
             assert sent[0][0] >= 2
         else:
             assert .25 <= sent[0][0] <= .35
+
+
+def test_private_stream_uses_short_socket_for_long_home_and_cleans_up(monkeypatch, tmp_path):
+    monkeypatch.setattr(p, "HOME", tmp_path / ("Д" * 60))
+    player = p.PlayerSync(streaming=True)
+    player.socket_path = path = player._launch_socket()
+    try:
+        assert len(p.os.fsencode(path)) <= 103
+        assert path.parent.stat().st_mode & 0o777 == 0o700
+        path.touch()
+    finally:
+        player.stop_stream("ours")
+    assert not path.parent.exists()
+
+
+def test_iina_loopback_proxy_exemption_is_process_local(monkeypatch):
+    monkeypatch.setenv("no_proxy", "example.org")
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    env = p._loopback_environment()
+    assert env["no_proxy"] == "127.0.0.1,example.org"
+    assert env["NO_PROXY"] == "localhost,127.0.0.1"
+    assert p.os.environ["no_proxy"] == "example.org"
 
 
 @pytest.mark.parametrize('idle', [True, False])

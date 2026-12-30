@@ -168,15 +168,21 @@ def test_profile_launcher_never_opens_personal_chrome_for_login(tmp_path, monkey
     yp.open_signin()
     assert calls[-1] == calls[-2]
     yp.open_signin(change_account=True)
-    from urllib.parse import parse_qs, urlparse
-    assert calls[-1][:-1] == calls[-2][:-1]
-    chooser = urlparse(calls[-1][-1])
-    assert (chooser.scheme, chooser.netloc, chooser.path) == ("https", "accounts.google.com", "/AccountChooser")
-    query = parse_qs(chooser.query)
-    assert set(query) == {"service", "continue"} and query["service"] == ["youtube"]
-    target = urlparse(query["continue"][0])
-    assert (target.scheme, target.netloc, target.path) == ("https", "www.youtube.com", "/signin")
-    assert parse_qs(target.query) == {"app": ["desktop"], "action_handle_signin": ["true"], "next": ["/"]}
+    other = yp.profile(create=True)
+    assert other != bound and other.parent == root and other.name.startswith("Flow YouTube-")
+    assert f"--profile-directory={other.name}" in calls[-1]
+    assert calls[-1][-1] == yp.SIGNIN_URL and yp.previous_available()
+    with pytest.raises(FlowError):
+        yp.profile()  # The new profile is not ready. Never fall back to the old account.
+    (other / "Network").mkdir(parents=True)
+    (other / "Network/Cookies").touch()
+    yp.open_signin()
+    assert calls[-1] == calls[-2] and yp.profile() == other
+    save_config({"youtube_chrome_flow": True})
+    with process.cookie_options(source=VIDEO) as args:
+        assert args[args.index("--cookies-from-browser") + 1] == "chrome:" + str(other)
+    yp.open_signin(previous=True)
+    assert f"--profile-directory={bound.name}" in calls[-1]
     with pytest.raises(FlowError):
         yp.open_signin(change_account=True, video_id="example_123")
     yp.open_signin(video_id="example_123")
@@ -409,3 +415,75 @@ def test_manual_check_never_discloses_a_path_on_failure(monkeypatch):
     with pytest.raises(FlowError) as exc:
         yp.check_access()
     assert "private" not in str(exc.value)
+
+
+def test_switch_is_reversible_and_failed_launcher_does_not_move_the_binding(tmp_path, monkeypatch):
+    import subprocess
+    from flow import youtube_profile as yp, youtube_history as history
+
+    monkeypatch.setattr(yp, "HOME", tmp_path)
+    monkeypatch.setattr(yp, "_chrome_root", lambda: tmp_path.resolve() / "Chrome")
+    monkeypatch.setattr(yp, "chrome", lambda: "Chrome.app")
+    save_config({"youtube_chrome_flow": True})
+    original = yp.profile(create=True)
+    original.mkdir(parents=True)
+    (original / "Cookies").touch()
+    login = history.binding(VIDEO)
+    with pytest.raises(FlowError):
+        yp.open_signin(previous=True)
+
+    def failed(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, "open")
+
+    monkeypatch.setattr(yp.subprocess, "run", failed)
+    with pytest.raises(FlowError):
+        yp.open_signin(change_account=True)
+    assert yp.profile() == original and login == history.binding(VIDEO)
+    assert not yp.previous_available()
+
+    monkeypatch.setattr(yp.subprocess, "run", lambda *a, **kw: None)
+    yp.open_signin(change_account=True)
+    selected = yp.profile(create=True)
+    switched = history.binding(VIDEO)
+    assert selected != original and switched != login
+    assert yp.previous_available()
+    assert (tmp_path / "youtube-chrome-previous").stat().st_mode & 0o077 == 0
+    yp.open_signin(previous=True)
+    assert yp.profile() == original
+    assert history.binding(VIDEO) not in (switched, login)
+    assert not yp.previous_available()  # the cancelled profile was never created by Chrome
+
+
+@pytest.mark.parametrize("target", ["Default", "../Default", "Profile 1", "Flow YouTube-" + "a"*32])
+def test_previous_cannot_select_a_personal_profile_or_redirect(tmp_path, monkeypatch, target):
+    from flow import youtube_profile as yp
+    root = tmp_path.resolve() / "Chrome"
+    root.mkdir()
+    monkeypatch.setattr(yp, "HOME", tmp_path)
+    monkeypatch.setattr(yp, "_chrome_root", lambda: root)
+    monkeypatch.setattr(yp, "chrome", lambda: "Chrome.app")
+    monkeypatch.setattr(yp.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected launch"))
+    (tmp_path / "youtube-chrome-previous").write_text(target)
+    if target.startswith("Flow YouTube-"):
+        (root / target).symlink_to(tmp_path.resolve())
+    assert not yp.previous_available()
+    with pytest.raises(FlowError):
+        yp.open_signin(previous=True)
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_signed_in_response_from_a_different_generation_is_not_success(monkeypatch, tmp_path, code):
+    from subprocess import CompletedProcess
+    from flow import youtube_profile as yp, youtube_history as history
+
+    save_config({"youtube_chrome_flow": True})
+    monkeypatch.setattr(yp, "profile", lambda: tmp_path / "Default")
+    monkeypatch.setattr(yp, "tool", lambda name: name)
+
+    def switched(*a, **kw):
+        history.new_login()
+        return CompletedProcess([], code, yp.CHECK_ID.encode(), b"[debug] [youtube] Found YouTube account cookies")
+
+    monkeypatch.setattr(yp.subprocess, "run", switched)
+    with pytest.raises(FlowError, match="изменился"):
+        yp.check_access()

@@ -21,7 +21,7 @@ from .components import BREW_RELEASE, IINA_SITE, PACKAGES, brew_page, check_tool
 from .config import config, save_config, tool
 from .db import Database
 from .update_view import VideoUpdater
-from .permission_view import ACCOUNT_HINT, YouTubeCheck, check_outcome, chrome_action, launch_chrome
+from .permission_view import ACCOUNT_HINT, PREVIOUS_HINT, YouTubeCheck, check_outcome, chrome_action, launch_chrome
 from .dialogs import choose_folder
 from .safety import FlowError, redacted, remote, volume_identity
 from .i18n import translate as _t, SWITCH, OTHER_LANGUAGE, set_language
@@ -168,7 +168,7 @@ class YouTubeDialog(ModalScreen):
         self.youtube_busy = bool(stage)
         for key in ("login", "use", "check", "folder"):
             self.query_one("#setup-youtube-" + key).disabled = self.youtube_busy
-        for widget in self.query("#setup-youtube-account"):
+        for widget in self.query("#setup-youtube-account, #setup-youtube-previous"):
             widget.disabled = self.youtube_busy
         result = self.query_one("#setup-youtube-result", YouTubeCheck)
         result.show_result(message, state=state, stage=stage)
@@ -246,6 +246,8 @@ class YouTubeSetup(YouTubeDialog):
         account_actions = (
             Button(_t("Войти заново…") if check_first else chrome_action(), id="setup-youtube-login", classes="text-action"),
             initial(Button(_t("Сменить аккаунт…"), id="setup-youtube-account", classes="text-action"), check_first),
+            initial(Button(_t("Вернуться к предыдущему аккаунту…"), id="setup-youtube-previous", classes="text-action"),
+                    check_first and youtube_profile.previous_available()),
         )
         if not installed:
             intro = _t("Установите Chrome, затем вернитесь сюда, чтобы войти в YouTube.")
@@ -297,21 +299,27 @@ class YouTubeSetup(YouTubeDialog):
         use = self.query_one("#setup-youtube-use", Checkbox)
         if key == "setup-youtube-tools" and event.button.display:
             self.dismiss(True)
-        elif key in ("setup-youtube-login", "setup-youtube-account") and event.button.display:
+        elif key in ("setup-youtube-login", "setup-youtube-account", "setup-youtube-previous") and event.button.display:
+            from . import youtube_profile
+
             change = key == "setup-youtube-account"
-            message = launch_chrome(self.query_one("#setup-youtube-login", Button),
-                                    **({"change_account": True} if change else {}))
+            previous = key == "setup-youtube-previous"
+            options = {"change_account": True} if change else {"previous": True} if previous else {}
+            message = launch_chrome(self.query_one("#setup-youtube-login", Button), **options)
             if message:
                 self.youtube_result(message)
                 return
             use.display = True
             self.query_one("#setup-youtube-intro", Static).update(
-                ACCOUNT_HINT if change else _t("Войдите в YouTube в отдельном окне и закройте его."))
+                ACCOUNT_HINT if change else PREVIOUS_HINT if previous else
+                _t("Войдите в YouTube в отдельном окне и закройте его."))
+            self.query_one("#setup-youtube-previous").display = (self.cfg["youtube_chrome_flow"]
+                                                                and youtube_profile.previous_available())
             if self.cfg["youtube_chrome_flow"]:
                 self.query_one("#setup-youtube-login", Button).label = _t("Войти заново…")
             self.query_one("#setup-youtube-account").display = self.cfg["youtube_chrome_flow"]
             self.youtube_controls()
-            if change:
+            if change or previous:
                 self.youtube_result(_t("Затем нажмите «Проверить доступ к YouTube»."))
             elif self.cfg["youtube_chrome_flow"]:
                 self.youtube_result(_t("После входа закройте окно Chrome и проверьте доступ к YouTube."))

@@ -1,6 +1,6 @@
 """Session-only, read-only range relay for IINA and optional simultaneous export."""
 from collections import OrderedDict
-from concurrent.futures import Future
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from contextlib import closing, contextmanager, suppress
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -148,6 +148,39 @@ class Stream:
             for name in ("video", "audio"):
                 if name in self._tracks:
                     self._page(name, 0, 2 * _PAGE, prime=True)
+
+    def prepare_playback(self, *, timeout=18):
+        """Prove both selected streams work before opening a waiting player.
+
+        A cover and preview frames come from different servers. Join the
+        existing first-page reads, including any speculative warm-up, and
+        keep those bytes for IINA. Never wait for optional subtitles here.
+        """
+        deadline = time.monotonic() + timeout
+        pending = {}
+        names = [key for key in ("video", "audio") if key in self.urls]
+        try:
+            while names or pending:
+                for name in names:
+                    page = self._page(name, 0, _PAGE, startup=True)
+                    if isinstance(page, Future):
+                        pending[page] = name
+                names.clear()
+                if not pending:
+                    return
+                ready, _ = wait(pending, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+                if not ready:
+                    raise TimeoutError
+                for future in ready:
+                    name = pending.pop(future)
+                    if future.result() is None:
+                        # A speculative read failed. Retry with the normal
+                        # playback policy, including one shared URL refresh.
+                        names.append(name)
+        except TimeoutError:
+            raise FlowError(_t("YouTube не ответил вовремя. Проверьте подключение и нажмите «Повторить».")) from None
+        except FlowError:
+            raise FlowError(_t("YouTube не передал видео или звук. Нажмите «Повторить» или выберите другое качество.")) from None
 
     def activate(self, tracks, refresh, *, cache_mb):
         """Adopt a pending or completed warm-up, including its open connections."""
@@ -410,6 +443,12 @@ class Stream:
                     elif status in (200, 206):
                         if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                             raise _failure()
+                        # Captive portals and provider error pages can return
+                        # HTTP 200. Do not offer HTML to IINA as a movie.
+                        mime = response.headers.get("Content-Type", "").partition(";")[0].lower().strip()
+                        if name != "sub" and (mime.startswith("text/") or mime in {
+                                "application/json", "application/xml", "application/xhtml+xml"}):
+                            raise _failure()
                         length = response.headers.get("Content-Length")
                         match = _CONTENT.fullmatch(response.headers.get("Content-Range", ""))
                         if status == 206 and match:
@@ -486,7 +525,7 @@ class Stream:
             if speculative:
                 self._ahead.release()
 
-    def _page(self, name, offset, stop, *, prime=False, background=False):
+    def _page(self, name, offset, stop, *, prime=False, background=False, startup=False):
         key = (name, offset)
         if self._disk:
             # A slow volume cannot hold up UI snapshots, seeks or retirement.
@@ -542,6 +581,8 @@ class Stream:
                     if speculative:
                         self._ahead.release()
                     raise _failure() from None
+        if startup:
+            return waiting
         if not prime:
             data = waiting.result()
             return self._page(name, offset, stop) if data is None and not background else data

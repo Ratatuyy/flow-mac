@@ -183,6 +183,7 @@ class YouTubeView(VerticalScroll):
                 self._preferences[key] = value
                 field.value = value
         self.show_destination(self.folder or cfg["destination"])
+        self.discard_stale_draft()
         self.refresh_controls()
         self.download_hint()
 
@@ -463,8 +464,22 @@ class YouTubeView(VerticalScroll):
             if not request.is_set():
                 self.app.call_from_thread(self.ready, request, media)
 
+    def discard_stale_draft(self):
+        url = single(self.draft) if self.draft else ""
+        if not url or self.login == history.binding(url):
+            return False
+        # Neither show an old account's result nor silently send its link
+        # to a new account. Retry is an explicit user action.
+        self.reset(self.draft)
+        self.retry = True
+        self.set_note(_t("Способ входа в YouTube изменился. Повторите попытку."))
+        self.refresh_controls()
+        return True
+
     def ready(self, request, media, message="", problem=None):
         if not self.is_mounted or request is not self.request or request.is_set():
+            return
+        if self.discard_stale_draft():
             return
         self.resolving = False
         self.retry = media is None
@@ -704,6 +719,9 @@ class YouTubeView(VerticalScroll):
         self.opening = False
         if not session and self.show_refresh_problem(problem):
             return
+        # Re-resolve the same link in place if the CDN rejected our signed
+        # media URLs. Leave Play available for a simple player restart.
+        self.retry = session is None
         self.set_note(notice)
         self.refresh_controls()
         if notice:
@@ -785,12 +803,21 @@ class YouTubeView(VerticalScroll):
     def save(self, session=None, plan=None):
         if self.saving:
             return
+        if session and session.login != history.binding(session.source):
+            self.pending = None
+            self.app.notify(_t("Вход в YouTube изменился. Чтобы скачать видео, откройте его заново."), severity="warning")
+            return
+        if not session and self.media and self.login != history.binding(history.link(self.media.video_id)):
+            self.inspect(self.draft, force=True)
+            self.set_note(_t("Способ входа изменился. Обновляем сведения о видео."))
+            return
         try:
             plan = plan or self.download_plan()
             media = session.media if session else self.media
             tracks = media.select(*plan.choice)
             session = None
-            if self.active and self.active.media.video_id == media.video_id:
+            if (self.active and self.active.media.video_id == media.video_id
+                    and (media is self.active.media or self.active.login == self.login)):
                 self.pending = None
                 session = self.active
         except FlowError as exc:
@@ -804,6 +831,8 @@ class YouTubeView(VerticalScroll):
     def queue_video(self, session, media, tracks, plan):
         try:
             extra = {"markers": plan.markers} if plan.markers else {}
+            if session and session.login != history.binding(session.source):
+                raise FlowError(_t("Вход в YouTube изменился. Чтобы скачать видео, откройте его заново."))
             if session and tracks == session.tracks:
                 _, created = session.save(plan.folder, mode=plan.mode, **extra)
             else:

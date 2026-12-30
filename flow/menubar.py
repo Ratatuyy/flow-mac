@@ -18,6 +18,7 @@ from . import i18n, desktop
 from .appearance import PALETTES
 from .config import HOME, DEFAULTS, config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
+from .history import pause_times
 from .i18n import translate as _t
 from .queue_stats import transfer_eta
 from .safety import FlowError
@@ -279,6 +280,7 @@ def item(db, conn, job, now):
     from .torrent_stats import waiting
     stage = waiting(job, now) or STATES[state]
     if encoding.is_encoding(job):
+        phase = "encoding"
         stage = _t("Сжатие")
         info = encoding.status(job, db, now)
         if info:
@@ -303,8 +305,12 @@ def item(db, conn, job, now):
                 peak = max(graph, key=lambda p: p["value"])["rate"]
     if progress is not None:
         progress = min(1.0, max(0.0, progress))
+    pauses = []
+    if graph:
+        end = graph[-1]["at"] if state == "paused" else now
+        pauses = [dict(at=at, age=end-at) for at in pause_times(conn, job["id"], phase, end-60, end)]
     return dict(id=job["id"], title=name[:240], stage=stage, state=state, fraction=progress, at=job["progress_at"] or 0,
-                amount=amount, rate=rate, eta=time_text(eta, i18n.LANGUAGE == "en"), graph=graph,
+                amount=amount, rate=rate, eta=time_text(eta, i18n.LANGUAGE == "en"), graph=graph, pauses=pauses,
                 peak=peak, action=action_for(job), encoding=encoding.is_encoding(job) or phase == "encoding")
 
 

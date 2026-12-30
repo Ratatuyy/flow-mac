@@ -1,11 +1,13 @@
 """A separate, user-controlled Chrome profile. Never discover personal profiles."""
 from contextlib import ExitStack, contextmanager
+import fcntl
 import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import subprocess
-from urllib.parse import urlencode
+import tempfile
 
 from .config import HOME, tool
 from .i18n import translate as _t
@@ -13,12 +15,8 @@ from .safety import FlowError
 
 INSTALL_URL = "https://www.google.com/chrome/"
 SIGNIN_URL = "https://www.youtube.com/signin"
-# YouTube's desktop return handler, reached via Google's explicit chooser.
-# Neither the destination nor an account hint comes from a pasted URL.
-ACCOUNT_URL = "https://accounts.google.com/AccountChooser?" + urlencode({
-    "service": "youtube",
-    "continue": SIGNIN_URL + "?" + urlencode({"action_handle_signin": "true", "app": "desktop", "next": "/"}),
-})
+_ACTIVE = "youtube-chrome-profile"
+_PREVIOUS = "youtube-chrome-previous"
 CHECK_ID = "jNQXAC9IVRw"
 
 
@@ -39,8 +37,12 @@ def _unavailable():
 
 
 def _binding(create):
+    return _read_marker(_ACTIVE, create)
+
+
+def _read_marker(key, create=False):
     """Only use a fresh Flow-specific directory name, never a personal Chrome profile."""
-    marker = HOME.resolve() / "youtube-chrome-profile"
+    marker = HOME.resolve() / key
     root = _chrome_root()
     try:
         if create and not os.path.lexists(marker):
@@ -80,6 +82,10 @@ def profile(*, create=False):
             # launching Chrome with --profile-directory=Default.
             raise _unavailable()
         user = directory / "Default"
+    return _checked(user, create=create)
+
+
+def _checked(user, *, create=False):
     stores = (user / "Cookies", user / "Network/Cookies")
     if "::" in str(user) or any(p.is_symlink() for p in (user.parent, user, user / "Network", *stores)):
         raise _unavailable()
@@ -112,28 +118,85 @@ def read_profile():
         yield user
 
 
-def open_signin(*, change_account=False, video_id="", second=0):
-    """Use only a known YouTube destination in the profile bound to this installation."""
-    if video_id and (change_account or not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id)):
+def previous_available():
+    """Never enumerate Chrome profiles or expose a profile identifier to the UI."""
+    try:
+        old = _read_marker(_PREVIOUS)
+        return bool(old and old != _binding(False) and old.is_dir() and not old.is_symlink())
+    except (OSError, FlowError):
+        return False
+
+
+@contextmanager
+def _switch_lock():
+    home = HOME.resolve()
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(home / "youtube-chrome.lock", flags, 0o600), "wb") as fp:
+        fcntl.flock(fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def _activate(current, target):
+    from .youtube_history import new_login
+    # Chrome owns the directories. Only swap private, validated names. A failed
+    # launch leaves the active binding and the previous sign-in untouched.
+    home = HOME.resolve()
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        def stage(key, folder):
+            path = Path(tmp) / key
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as fp:
+                fp.write(folder.name.encode("ascii"))
+            return path
+
+        active = stage(_ACTIVE, target)
+        previous = stage(_PREVIOUS, current) if current else None
+        if _binding(False) != current:
+            raise _unavailable()
+        new_login()
+        if previous:
+            previous.replace(home / _PREVIOUS)
+        active.replace(home / _ACTIVE)
+
+
+def _launch(app, folder, url):
+    args = [INSTALL_URL] if app is None else [
+        "-n", "-a", str(app), "--args", f"--profile-directory={folder.name}",
+        "--new-window", "--no-default-browser-check", url,
+    ]
+    subprocess.run(["/usr/bin/open", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=True, timeout=10)
+
+
+def open_signin(*, change_account=False, previous=False, video_id="", second=0):
+    """A Google chooser in an existing profile can leave its first account as default."""
+    if (previous and change_account) or (video_id and (
+            change_account or previous or not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id))):
         raise _unavailable()
     app = chrome()
-    if app is None:
-        args = [INSTALL_URL]
-    else:
-        url = ACCOUNT_URL if change_account else SIGNIN_URL
-        if video_id:
-            from .youtube_history import link
-            url = link(video_id, second)
-        args = ["-n", "-a", str(app), "--args", f"--profile-directory={profile(create=True).name}",
-                "--new-window", "--no-default-browser-check", url]
     try:
-        subprocess.run(["/usr/bin/open", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=True, timeout=10)
-    except subprocess.SubprocessError:
-        raise FlowError(_t("Не удалось открыть отдельный профиль Chrome для Flow.")) from None
-    if app and not video_id:
-        from .youtube_history import new_login
-        new_login()
+        if app is None:
+            return _launch(None, None, None)
+        from .youtube_history import link, new_login
+        with _switch_lock():
+            if change_account or previous:
+                current = _binding(False)
+                if previous:
+                    target = _read_marker(_PREVIOUS)
+                    if not target or target == current or not target.is_dir():
+                        raise _unavailable()
+                else:
+                    target = _chrome_root() / ("Flow YouTube-" + secrets.token_hex(16))
+                    if os.path.lexists(target) or target.parent.resolve() != target.parent:
+                        raise _unavailable()
+                _launch(app, _checked(target, create=True), SIGNIN_URL)
+                _activate(current, _checked(target, create=True))
+            else:
+                _launch(app, profile(create=True), link(video_id, second) if video_id else SIGNIN_URL)
+                if not video_id:
+                    new_login()
+    except (OSError, sqlite3.Error, subprocess.SubprocessError):
+        raise _unavailable() from None
 
 
 def account_message(name):
@@ -143,10 +206,12 @@ def account_message(name):
 def check_access(*, expected=None, progress=None):
     """Explicit diagnostic only. A successful public lookup does not prove a login."""
     from .chrome_access import QueueUnavailable, verify_background
+    from .youtube_history import binding
     from .process import PUBLIC_YOUTUBE, cookie_options, yt_dlp_env
     from .source_issues import explain
 
     source = "https://www.youtube.com/watch?v=" + CHECK_ID
+    login = binding(source)
     if progress:
         progress("profile")
     try:
@@ -179,12 +244,16 @@ def check_access(*, expected=None, progress=None):
     except (OSError, subprocess.SubprocessError):
         raise FlowError(_t("Не удалось проверить доступ к YouTube. Попробуйте позже.")) from None
     except FlowError as error:
+        if login != binding(source):
+            raise FlowError(_t("Способ входа в YouTube изменился. Повторите попытку.")) from None
         if str(error) == _t("Способ входа в YouTube изменился. Повторите попытку."):
             raise
         info = explain(error, source)
         if info["action"]:
             raise FlowError(info["title"] + ". " + info["steps"]) from None
         raise FlowError(info["title"]) from None
+    if login != binding(source):
+        raise FlowError(_t("Способ входа в YouTube изменился. Повторите попытку."))
     if result.stdout.strip() != CHECK_ID.encode():
         raise FlowError(_t("Не удалось проверить доступ к YouTube. Попробуйте позже."))
     if not args:

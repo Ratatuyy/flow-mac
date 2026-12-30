@@ -105,6 +105,56 @@ def test_cloud_torrent_only_selected_file_then_cleanup(transmission, monkeypatch
     assert "torrent-remove" in transmission.calls
 
 
+@pytest.mark.parametrize("suffix,free", [("", 2), (".part", 2), (".part", 1)])
+def test_resumed_cloud_torrent_reserves_physical_bytes_but_counts_preallocation_once(
+        transmission, monkeypatch, suffix, free):
+    from types import SimpleNamespace
+    from flow import safety
+    from flow.config import GIB
+
+    db, jid = add("gdrive:owned")
+    cfg = config()
+    directory = Path(cfg["temp_dir"]) / jid / "torrent"
+    transmission.directory = directory
+    db.update_meta(jid, torrent_directory=str(directory), torrent_exclusive=True)
+    item = transmission.files[1]
+    item["bytesCompleted"] = 1
+    pending = directory / (item["name"] + suffix)
+    pending.parent.mkdir(parents=True)
+    pending.write_bytes(b"a\0\0")  # Only one of the three bytes has arrived.
+    monkeypatch.setattr(safety, "workspace_bytes", lambda stage: cfg["temp_limit_gib"] * GIB)
+    monkeypatch.setattr(safety.shutil, "disk_usage", lambda _: SimpleNamespace(free=cfg["min_free_gib"] * GIB + free))
+    monkeypatch.setattr("flow.worker.transfer", lambda *args, **kw: {"sha256": "verified"})
+    perform(db.claim_next())
+    job = db.get(jid)
+    if free == 2:
+        assert job["state"] == "done" and transmission.started, job["error"]
+    else:
+        assert job["state"] == "waiting_space" and not transmission.started
+        assert "workspace_limit" not in job["meta"] and pending.read_bytes() == b"a\0\0"
+
+
+def test_torrent_preallocation_ignores_ambiguity_and_rejects_links(tmp_path):
+    from flow.worker import torrent_workspace_growth
+
+    directory = tmp_path / "torrent"
+    directory.mkdir()
+    wanted = [{"name": "video", "length": 10, "bytesCompleted": 3}]
+    part = directory / "video.part"
+    part.write_bytes(b"x" * 7)
+    assert torrent_workspace_growth(directory, wanted) == 3
+    (directory / "video").write_bytes(b"x" * 10)
+    assert torrent_workspace_growth(directory, wanted) == 7
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"x" * 10)
+    (directory / "alias").symlink_to(outside)
+    (directory / "linked.part").hardlink_to(outside)
+    (directory / "escape").symlink_to(tmp_path, target_is_directory=True)
+    for path in ("alias", "linked", "escape/outside", "../outside", str(outside)):
+        with pytest.raises(FlowError):
+            torrent_workspace_growth(directory, [dict(wanted[0], name=path)])
+
+
 def test_failed_cloud_torrent_keeps_payload_and_pauses(transmission, monkeypatch):
     def fail(*a, **kw):
         raise ConnectionError("network unavailable")

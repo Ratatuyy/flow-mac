@@ -12,6 +12,21 @@ def install_history(c):
             UNIQUE(job_id,phase,at)
         );
         CREATE INDEX IF NOT EXISTS sample_window ON transfer_samples(job_id,phase,at);
+        CREATE TABLE IF NOT EXISTS transfer_pauses (
+            job_id TEXT NOT NULL, phase TEXT NOT NULL, at REAL NOT NULL,
+            PRIMARY KEY(job_id,phase,at)
+        ) WITHOUT ROWID;
+        -- Only a confirmed user pause, never zero speed, shutdown or recovery.
+        -- Keep the event separate so it cannot alter peaks or averages.
+        CREATE TRIGGER IF NOT EXISTS record_transfer_pause AFTER UPDATE OF state ON jobs
+        WHEN NEW.state='paused' AND OLD.control='pause'
+        BEGIN
+            INSERT OR IGNORE INTO transfer_pauses(job_id,phase,at)
+            SELECT job_id,phase,at FROM transfer_samples WHERE job_id=OLD.id AND at=OLD.progress_at
+                AND phase IN (OLD.state, CASE WHEN OLD.state='processing' THEN 'encoding' END);
+        END;
+        CREATE TRIGGER IF NOT EXISTS forget_transfer_pauses AFTER DELETE ON jobs
+        BEGIN DELETE FROM transfer_pauses WHERE job_id=OLD.id; END;
         CREATE TRIGGER IF NOT EXISTS record_transfer_sample AFTER UPDATE OF progress_at ON jobs
         WHEN NEW.progress_at > 0 AND NEW.progress_at != OLD.progress_at AND NEW.state = OLD.state
             AND NEW.state IN ('downloading','uploading','processing')
@@ -37,6 +52,12 @@ def install_history(c):
                 0,0,NEW.progress);
         END;
     """)
+
+
+def pause_times(c, jid, phase, start, end):
+    return [row[0] for row in c.execute(
+        "SELECT at FROM transfer_pauses WHERE job_id=? AND phase=? AND at BETWEEN ? AND ? ORDER BY at",
+        (jid, phase, start, end))]
 
 
 def history_window(c, jid, phase, seconds, columns, *, now=None, live=False, minute=0, zoom=None, auto_minute=False):
@@ -91,7 +112,7 @@ def history_window(c, jid, phase, seconds, columns, *, now=None, live=False, min
     count = sum(r['count'] for r in buckets)
     peak = max((r['high'] for r in buckets), default=0)
     return dict(start=start, end=end, plot_end=plot_end, step=step, columns=columns, seconds=seconds,
-                buckets=buckets, count=count, peak=peak,
+                buckets=buckets, count=count, peak=peak, pauses=pause_times(c, jid, phase, start, end),
                 average=sum(r['total'] for r in buckets) / count if count else 0,
                 first=first, last=last, minute=minute, minutes=minutes, zoomed=zoomed)
 

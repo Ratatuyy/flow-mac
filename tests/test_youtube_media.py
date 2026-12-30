@@ -147,6 +147,9 @@ def test_progressive_audio_is_not_lost_to_a_silent_format():
     media = yt.Media(info(video(1080), video(360, "18", acodec="aac")), VIDEO)
     assert media.heights == [360] and not media.audio
     assert list(media.select()) == ["video"] and media.select()["video"]["format_id"] == "18"
+    assert not media.select()["video"].get("silent")
+    assert yt.Media(info(video()), VIDEO).select()["video"]["silent"] is True
+    assert not yt.Media(info(video(), audio()), VIDEO).select()["video"].get("silent")
 
 
 def storyboard(pages=4):

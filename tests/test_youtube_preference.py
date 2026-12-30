@@ -80,3 +80,48 @@ def test_setup_uses_priority_only_after_visible_consent(visible, selected):
     setup_view.QuickSetup.finish(wizard)
     assert config()["youtube_chrome_first"] is (visible and selected)
     assert config()["youtube_chrome_flow"] is (visible and selected)
+
+
+@pytest.mark.asyncio
+async def test_settings_switch_reopen_and_return_in_dedicated_profiles(monkeypatch, tmp_path):
+    from flow import youtube_history
+
+    save_config({"check_updates": False, "youtube_chrome_flow": True, "youtube_chrome_first": True})
+    monkeypatch.setattr("flow.ui.remotes", lambda: [])
+    monkeypatch.setattr("flow.capacity.mounted_volumes", lambda: [])
+    monkeypatch.setattr(youtube_profile, "HOME", tmp_path)
+    monkeypatch.setattr(youtube_profile, "chrome", lambda: "Chrome.app")
+    root = tmp_path.resolve() / "Chrome"
+    monkeypatch.setattr(youtube_profile, "_chrome_root", lambda: root)
+    launches = []
+
+    def launch(app, folder, url):
+        assert folder.parent == root and url == youtube_profile.SIGNIN_URL
+        folder.mkdir(exist_ok=True, parents=True)
+        (folder / "Cookies").touch()
+        launches.append(folder)
+
+    monkeypatch.setattr(youtube_profile, "_launch", launch)
+    youtube_profile.open_signin()
+    link = youtube_history.link("example_123")
+    stamp = youtube_history.binding(link)
+    app = Workspace()
+
+    def fields():
+        return {item["key"]: item for item in app.view()["fields"]}
+
+    async with app.run_test(size=(140, 45)) as pilot:
+        assert app.apply(dict(op="tab", value="settings", id="tools"))
+        async with asyncio.timeout(6):
+            while "youtube-account" not in fields():
+                await pilot.pause(.02)
+        assert "youtube-previous" not in fields()
+        prefs = app.query_one(Preferences)
+        for name in ("youtube-account", "youtube-login", "youtube-previous"):
+            prefs.query_one("#" + name).press()
+            await pilot.pause()
+            assert name != "youtube-account" or "youtube-previous" in fields()
+        original, other, reopened, restored = launches
+        assert original != other == reopened and original == restored == youtube_profile.profile()
+        assert youtube_history.binding(link) != stamp
+        assert not prefs.youtube_unsaved()

@@ -126,12 +126,15 @@ def local_video(path, *, with_binding=False):
     return result
 
 
-def mark_watched(video, browser):
+def mark_watched(video, browser, login=None):
     """One explicit request for the current browser account. No account ID or server acknowledgement."""
     url = link(video)
     if browser not in ("chrome", "safari") or youtube_browser(url) != browser:
         return False
     with cookie_options(source=url, expected=browser) as args:
+        # The profile can change between scheduling and acquiring browser access.
+        if login is not None and (binding(url) != login or not reporting()):
+            return False
         if "--cookies-from-browser" not in args:
             return False
         cmd = [tool("yt-dlp"), "--ignore-config", "--no-cache-dir", "--no-playlist", "--simulate",
@@ -205,7 +208,7 @@ class Observation:
 
     def _report(self):
         try:
-            ok = reporting() and binding(link(self.video)) == self.login and mark_watched(self.video, self.browser)
+            ok = reporting() and binding(link(self.video)) == self.login and mark_watched(self.video, self.browser, self.login)
         except (FlowError, OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
             ok = False
         if self.notify:

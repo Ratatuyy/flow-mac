@@ -12,7 +12,7 @@ from .cache_view import CachePanel
 from .config import GIB, STRIP_LIMITS, config, set_strip_folder
 from . import skip, torrent_preferences, youtube_profile
 from .permission_view import (
-    ACCOUNT_HINT, CHROME_HINT, YOUTUBE_HINT, SafariAccess, YouTubeCheck, check_outcome, chrome_action, launch_chrome,
+    ACCOUNT_HINT, CHROME_HINT, PREVIOUS_HINT, YOUTUBE_HINT, SafariAccess, YouTubeCheck, check_outcome, chrome_action, launch_chrome,
 )
 from .safety import FlowError, redacted
 from .update_view import UpdatePanel, VideoUpdater
@@ -48,7 +48,7 @@ GROUPS = {
         ("playlist_folders", _t("Предлагать папку для плейлиста")),
         ("naming", _t("Шаблон имени")),
     )),
-    "space": (_t("Место на диске"), _t("При достижении лимита Flow подождёт, пока освободится место."), (
+    "space": (_t("Место на диске"), _t("Общий лимит временных файлов. Укажите 0, чтобы Flow использовал свободное место сверх резерва."), (
         ("min_free_gib", _t("Оставлять свободно, ГБ")),
         ("temp_limit_gib", _t("Для временных файлов, ГБ")),
         ("temp_dir", _t("Рабочая папка Flow")),
@@ -171,6 +171,7 @@ class Preferences(Vertical):
                             if key == "youtube_chrome_first":
                                 yield Button(chrome_action(), id="youtube-login", classes="text-action")
                                 yield Button(_t("Сменить аккаунт YouTube…"), id="youtube-account", classes="text-action")
+                                yield Button(_t("Вернуться к предыдущему аккаунту…"), id="youtube-previous", classes="text-action")
                                 yield Button(_t("Разрешить доступ к профилю Chrome…"), id="youtube-folder", classes="text-action")
                                 yield Static(_t("Если macOS блокирует профиль, выберите только папку «Flow YouTube-…». Полный доступ к диску для Chrome не нужен."), id="youtube-folder-note", classes="muted")
                                 yield Static("", id="youtube-session-note")
@@ -413,7 +414,9 @@ class Preferences(Vertical):
         first.parent.display = chosen
         if not chosen:
             first.value = False
-        self.query_one("#youtube-account").display = chosen and youtube_profile.chrome() is not None
+        linked = chosen and youtube_profile.chrome() is not None
+        self.query_one("#youtube-account").display = linked
+        self.query_one("#youtube-previous").display = linked and youtube_profile.previous_available()
         self.show_chrome_folder()
         if not chosen:
             self.query_one("#youtube-session-note", Static).update("")
@@ -461,10 +464,15 @@ class Preferences(Vertical):
             self.query_one("#youtube-session-note", Static).update(Text(message))
 
     @on(Button.Pressed, "#youtube-account")
+    @on(Button.Pressed, "#youtube-previous")
     @on(Button.Pressed, "#youtube-login")
     def open_login(self, event):
         event.stop()
-        if event.button.id == "youtube-account":
+        if not event.button.display:
+            return
+        if event.button.id == "youtube-previous":
+            self.open_youtube(previous=True)
+        elif event.button.id == "youtube-account":
             self.open_youtube(change_account=True)
         else:
             self.open_youtube()
@@ -482,6 +490,8 @@ class Preferences(Vertical):
                 self.query_one("#setting-youtube_chrome_first", Switch).value = True
             if destination.get("change_account"):
                 message = ACCOUNT_HINT
+            elif destination.get("previous"):
+                message = PREVIOUS_HINT
             elif destination.get("video_id"):
                 message = _t("Пройдите проверку на странице ролика и закройте окно Chrome.")
             else:
@@ -511,7 +521,8 @@ class Preferences(Vertical):
     def show_youtube_check(self, result, *, state="", stage=""):
         pending = self.youtube_unsaved()
         busy = self.youtube_busy or self.chrome_folder_busy
-        self.query_one("#youtube-login").disabled = self.query_one("#youtube-account").disabled = busy
+        for key in ("youtube-login", "youtube-account", "youtube-previous"):
+            self.query_one("#" + key).disabled = busy
         self.query_one("#youtube-check").disabled = self.query_one("#youtube-folder").disabled = pending or busy
         note = self.query_one("#youtube-check-result", YouTubeCheck)
         if pending:
@@ -604,7 +615,7 @@ class Preferences(Vertical):
             try:
                 if key in SPACE:
                     value = float(w.value.strip().replace(",", ".")) * 10**9 / GIB
-                    if not math.isfinite(value) or value < 1:
+                    if not math.isfinite(value) or (value < 1 and not (key == "temp_limit_gib" and value == 0)):
                         raise ValueError
                 elif key in ("torrent_upload_kbps", "strip_limit_mb"):
                     value = int(w.value)
@@ -620,6 +631,8 @@ class Preferences(Vertical):
                 result[key] = value
             except (ValueError, OverflowError):
                 hint = _t("Укажите не меньше 1,074 ГБ.") if key in SPACE else _t("Введите целое число в указанном диапазоне.")
+                if key == "temp_limit_gib":
+                    hint = _t("Укажите 0 для автоматического режима или не меньше 1,074 ГБ.")
                 self.error(label + ". " + hint, key)
                 return None
         for key, value in (("theme", self.preview_theme), ("ui_layout", self.layout_name)):

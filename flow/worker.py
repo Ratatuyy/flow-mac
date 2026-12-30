@@ -23,6 +23,7 @@ from .safety import (
     Lock,
     WaitDisk,
     WaitSpace,
+    WorkspaceLimit,
     join,
     remote,
     require_volume,
@@ -32,6 +33,7 @@ from .safety import (
     space_message,
     synced,
     transfer_file,
+    tree_size,
 )
 from .services import notify
 from .storage import DestinationOccupied, remove_original, transfer, verify
@@ -43,6 +45,38 @@ from . import i18n
 from .i18n import translate as _t
 
 STOP = threading.Event()
+
+
+def torrent_workspace_growth(directory, wanted):
+    """Sparse pieces already count toward the logical cap, not toward free disk space."""
+    if directory.is_symlink():
+        raise FlowError(_t("Небезопасный временный файл назначения"))
+    growth = 0
+    seen = set()
+    for item in wanted:
+        rel = safe_relative(item["name"])
+        target = directory / rel
+        if not rel or any((directory / p).is_symlink() for p in reversed(Path(rel).parents)):
+            raise FlowError(_t("Небезопасный временный файл назначения"))
+        existing = []
+        for path in (target, target.with_name(target.name + ".part")):
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise FlowError(_t("Небезопасный временный файл назначения"))
+            existing.append(info)
+        counted = item.get("bytesCompleted", 0)
+        # If both names exist it is ambiguous which one will be extended.
+        if len(existing) == 1:
+            info = existing[0]
+            identity = (info.st_dev, info.st_ino)
+            if identity not in seen:
+                seen.add(identity)
+                counted = max(counted, info.st_size)
+        growth += max(0, item["length"] - counted)
+    return growth
 
 
 class Executor:
@@ -64,13 +98,13 @@ class Executor:
         self.source_volume = self.options.get("source_volume") if job["kind"] == "upload" else None
         self.source_checked_at = 0
 
-    def guard(self):
+    def guard(self, *, stage_growth=0):
         if STOP.is_set() or self.db.job_control(self.job["id"]) in (None, "pause", "cancel"):
             raise Interrupted(_t("Остановлено"))
         # A full staging area must stop new downloads, not prevent draining an
         # already downloaded file to the cloud (including after a retry).
         if self.writing_stage:
-            space_guard(self.root, float(self.cfg["min_free_gib"]), float(self.cfg["temp_limit_gib"]))
+            space_guard(self.root, float(self.cfg["min_free_gib"]), float(self.cfg["temp_limit_gib"]), stage_growth)
         now = time.monotonic()
         # Record zero *reported* throughput only while the engine is polling an
         # active transfer. Never fill history across a pause, exit or sleep.
@@ -444,6 +478,17 @@ class Executor:
                 size = ready.stat().st_size
                 self.state("verifying", progress=1, bytes_done=size, bytes_total=size)
             else:
+                if kind == "video":
+                    # Check before resetting counters or contacting YouTube.
+                    # Only an exact input size can block a new transfer; the
+                    # muxer and Flow Skip check their own additional output.
+                    expected = 0
+                    if self.job["bytes_total"] and not self.job["bytes_approx"]:
+                        staged = tree_size(self.stage, include=lambda p: (
+                            p.name.startswith("media.") and not p.name.endswith((".json", ".ytdl"))
+                            and not p.is_symlink() and p.is_file()))
+                        expected = max(0, self.job["bytes_total"] - staged)
+                    space_guard(self.root, float(self.cfg["min_free_gib"]), float(self.cfg["temp_limit_gib"]), expected)
                 self.state("downloading")
             self.writing_stage = not ready
             if kind == "video":
@@ -454,8 +499,7 @@ class Executor:
                     )
                 def before_mux(expected):
                     self.writing_stage = True
-                    self.guard()
-                    space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
+                    self.guard(stage_growth=expected)
                 from . import skip, skip_media
                 if not ready and skip.youtube_video_id(self.job["source"]):
                     from .youtube_history import binding
@@ -683,7 +727,11 @@ class Executor:
             self.db.update(self.job["id"], meta=meta)
             expected = sum(f["length"] - f.get("bytesCompleted", 0) for f in wanted)
             if remote(self.job["dest"]):
-                space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
+                limit = float(self.cfg["temp_limit_gib"])
+                growth = None
+                if limit and owned and info.get("downloadDir") == str(directory):
+                    growth = torrent_workspace_growth(directory, wanted)
+                space_guard(self.root, self.cfg["min_free_gib"], limit, expected, logical_growth=growth)
             elif shutil.disk_usage(directory).free < expected + self.cfg["min_free_gib"] * GIB:
                 raise WaitSpace(_t("Торрент не помещается с учётом резерва; выберите другой накопитель"))
             self.state("downloading", progress=info["percentDone"], bytes_done=total_size - expected,
@@ -851,7 +899,9 @@ def perform(job):
         if disk or code in (errno.ENXIO, errno.ENODEV, errno.ESTALE):
             state = "waiting_disk"
             message = redacted(str(disk)) if disk else _t("Накопитель недоступен. Проверьте подключение.")
-        elif isinstance(e, WaitSpace) or code in (errno.ENOSPC, errno.EDQUOT):
+        elif (isinstance(e, WaitSpace) or code in (errno.ENOSPC, errno.EDQUOT)
+              or (isinstance(e, FlowError) and any(text in technical.lower() for text in
+                  ("no space left on device", "disk quota exceeded", "[errno 28]")))):
             state = "waiting_space"
             if not isinstance(e, WaitSpace):
                 message = _t("Не хватает места для записи. Освободите место на накопителе.")
@@ -891,7 +941,8 @@ def perform(job):
             limited = any(s in technical.lower() for s in ('429', 'quota', 'ratelimit', 'rate_limit', 'rate limit', 'ограничил'))
             base = 60 if limited else 1 if isinstance(e, TorrentRetry) else 15
             delay = min(900, base * 2 ** min(attempts - 1, 6))
-        if not db.fail_attempt(job['id'], state, message, time.time() + delay, retry):
+        if not db.fail_attempt(job['id'], state, message, time.time() + delay, retry,
+                               workspace_limit=e.limit if isinstance(e, WorkspaceLimit) else None):
             return
         if state != 'waiting_network' and job["options"].get("notifications", True):
             notify(_t("Flow · требуется внимание"), message[:180], key=state, cooldown=300)

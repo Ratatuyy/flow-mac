@@ -119,11 +119,12 @@ def recorded_chart(window, phase):
     points = sorted({(b[f"{k}_at"], b[k]) for b in window["buckets"] for k in ("low", "high")})
     data = chart_data(points, window["start"], window["plot_end"], encoding=phase == "encoding")
     data["span"] = window["last"] - window["first"]
+    scale = 60 / max(.001, window["plot_end"] - window["start"])
+    data["pauses"] = [dict(at=at, age=(window["plot_end"]-at) * scale) for at in window["pauses"]]
     data["average"] = quantity(encoding_status.rate_label(window["average"]) if phase == "encoding"
                                else pretty_bytes(window["average"]) + i18n.translate("/с"))
     # The marker follows the curve. Compute the peak from measured samples.
     if window["seconds"] != 60 and window["count"] > 90:
-        scale = 60 / max(.001, window["plot_end"] - window["start"])
         buckets = window["buckets"]
         data["trend"] = [
             dict(age=(window["plot_end"] - (b["first_at"] + b["last_at"]) / 2) * scale,
@@ -283,6 +284,9 @@ def playback_field(screen, graph):
         trace = session.trace
         period, start, readings = trace.window()
         result.update(period=period, automatic=trace.period is None, span=trace.span, paused=trace.paused)
+        scale = 60 / max(.001, trace.span - start)
+        result["pauses"] = [dict(at=p.at, age=(trace.span-p.elapsed) * scale)
+                            for p in trace.pauses if p.elapsed >= start]
         plot = {}
         if readings:
             # A refresh between observations must not shift the wall clocks
@@ -291,7 +295,7 @@ def playback_field(screen, graph):
                 plot = chart_data([(r.at, r.rate) for r in readings], readings[0].at, readings[-1].at,
                                   wall_offset=time.time() - time.monotonic())
                 for sample, r in zip(plot["samples"], readings, strict=True):
-                    sample["age"] = 60 * (trace.span - r.elapsed) / max(.001, trace.span - start)
+                    sample["age"] = (trace.span - r.elapsed) * scale
                 graph._menu_readings, graph._menu_plot = readings, plot
             plot = graph._menu_plot
     else:

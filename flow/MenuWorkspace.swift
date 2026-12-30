@@ -72,6 +72,7 @@ struct Field: Decodable, Equatable, Identifiable {
     let period: Int?
     let automatic: Bool?
     let paused: Bool?
+    let pauses: [GraphPause]?
     let samples: [Sample]?
     let span: Double?
     let trend: [GraphPoint]?
@@ -1562,6 +1563,9 @@ private struct ProblemNote: View {
             }
             if info["action"] == "updates" {
                 Button(en ? "Check components…" : "Проверить компоненты…", action: diagnostics)
+                    .buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
+            } else if info["action"] == "space" {
+                Button(en ? "Disk space…" : "Место на диске…") { hub.show("settings", section: "space") }
                     .buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
             }
             FlowFold(value: expanded ? info["steps"] : nil) { steps in
@@ -3997,7 +4001,7 @@ private extension FormBody {
         // Without samples the controller may send a multi-line terminal note instead of a peak.
         let item = Item(id: f.id, title: "", stage: "", state: f.paused == true ? "paused" : "", amount: "", rate: "", eta: "",
                         action: "", fraction: nil, graph: f.samples ?? [], peak: empty ? "" : f.label,
-                        encoding: f.style == "encoding")
+                        encoding: f.style == "encoding", pauses: f.pauses)
         // Reserve the chart's own height so the selector stays under the pointer
         // when switching to a range with no measurements, or awaiting the first one.
         SpeedGraph(model: model, job: item, tint: tint, range: title, height: height, trend: f.trend,

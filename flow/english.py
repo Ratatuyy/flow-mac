@@ -1,6 +1,16 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Вход в YouTube изменился. Чтобы скачать видео, откройте его заново.': 'YouTube sign-in changed. Reopen the video to download it.',
+    'YouTube не передал видео или звук. Нажмите «Повторить» или выберите другое качество.': 'YouTube did not send the video or audio. Click Retry or choose another quality.',
+    'YouTube не ответил вовремя. Проверьте подключение и нажмите «Повторить».': 'YouTube timed out. Check your connection and click Retry.',
+    'На Mac не хватает места для запуска просмотра. Освободите место и попробуйте снова.': 'There is not enough space on this Mac to start playback. Free up space and try again.',
+    'IINA не подключила видео или звук. Попробуйте другое качество или перезапустите IINA.': 'IINA could not open the video or audio. Try another quality or restart IINA.',
+    'Общий лимит временных файлов. Укажите 0, чтобы Flow использовал свободное место сверх резерва.': 'The temporary file limit is shared by all downloads. Enter 0 to use available space above the reserve.',
+    'Укажите 0 для автоматического режима или не меньше 1,074 ГБ.': 'Enter 0 for automatic mode or at least 1.074 GB.',
+    'Временные файлы занимают {} при лимите {}.': 'Temporary files use {} of the {} limit.',
+    'Временные файлы занимают {}. Нужно ещё {}, а лимит {}.': 'Temporary files use {}. Another {} is needed, but the limit is {}.',
+    'Лимит общий для всех загрузок. В настройках «Место на диске» увеличьте «Для временных файлов» или укажите 0. Flow сохранит резерв и повторит попытку.': 'All downloads share this limit. In Disk space, increase Temporary files or enter 0. Flow will keep your reserve and retry.',
     'Минимальный · 15 с': 'Minimum · 15 s',
     'YouTube и диагностика': 'YouTube & Diagnostics',
     'История просмотра': 'Watch history',
@@ -288,7 +298,9 @@ EN = {
     'Flow откроет отдельный профиль Chrome. Войдите только на YouTube. Синхронизация Chrome не нужна. Загрузчик использует cookies этого профиля, пока вход действует. YouTube может ограничить аккаунт.': 'Flow opens a separate Chrome profile. Sign in only to YouTube. Chrome sync is optional. The downloader uses this profile’s cookies while the session is valid. YouTube may restrict your account.',
     'Сменить аккаунт YouTube…': 'Switch YouTube account…',
     'Войти в YouTube через Chrome…': 'Sign in to YouTube with Chrome…',
-    'Выберите аккаунт Google или добавьте другой. Проверьте аватар на YouTube. Если нужно, нажмите на него и выберите «Сменить аккаунт». Закройте это окно Chrome.': 'Choose a Google Account or add another one. Check the avatar on YouTube. If needed, click it and select “Switch account”. Close this Chrome window.',
+    'Выберите аккаунт Google в новом профиле Flow. Войдите только в нужный аккаунт YouTube и закройте это окно. Прежний вход можно вернуть в настройках Flow.': 'Choose a Google Account in the new Flow profile. Sign in to just that YouTube account and close the window. You can switch back in Flow settings.',
+    'Выбран предыдущий профиль Chrome. Проверьте аватар на YouTube и закройте окно.': 'The previous Chrome profile is selected. Check your YouTube avatar and close the window.',
+    'Вернуться к предыдущему аккаунту…': 'Switch back to the previous account…',
     'Проверяем способ входа…': 'Checking the sign-in method…',
     'Проверяем доступ для очереди загрузок…': 'Checking download queue access…',
     'Запрашиваем данные ролика на YouTube…': 'Requesting video details from YouTube…',

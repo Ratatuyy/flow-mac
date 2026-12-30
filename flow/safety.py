@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import sys
 import unicodedata
 from functools import lru_cache
@@ -27,6 +28,37 @@ class WaitDisk(FlowError):
 
 class WaitSpace(FlowError):
     pass
+
+
+class WorkspaceLimit(WaitSpace):
+    """The user's staging cap is independent of available disk space."""
+
+    def __init__(self, used, limit, expected):
+        from .config import GIB, pretty_bytes
+
+        self.limit = limit
+        cap = pretty_bytes(limit * GIB)
+        if expected:
+            message = _t("Временные файлы занимают {}. Нужно ещё {}, а лимит {}.").format(
+                pretty_bytes(used), pretty_bytes(expected), cap)
+        else:
+            message = _t("Временные файлы занимают {} при лимите {}.").format(pretty_bytes(used), cap)
+        super().__init__(message)
+
+
+# Jobs from before structured wait reasons can still be in the queue after an update.
+LEGACY_WORKSPACE_ERRORS = ("Достигнут лимит временной рабочей области Flow", "Flow workspace limit reached")
+
+
+def space_problem(job):
+    if job["error"] in LEGACY_WORKSPACE_ERRORS or job.get("meta", {}).get("workspace_limit"):
+        return dict(title=job["error"], action="space", steps=_t(
+            "Лимит общий для всех загрузок. В настройках «Место на диске» увеличьте «Для временных файлов» или укажите 0. Flow сохранит резерв и повторит попытку."))
+    assembling = (job["kind"] == "video" and job["bytes_done"] > 0
+                  and job["bytes_done"] >= job["bytes_total"] > 0)
+    return dict(title=job["error"], steps=_t(
+        "Полученные части сохранены. Для сборки видео и звука нужно место под итоговый файл. После освобождения места нажмите «Продолжить».")
+        if assembling else _t("Освободите место и нажмите «Продолжить»."))
 
 
 class Interrupted(FlowError):
@@ -179,16 +211,61 @@ def space_message(free, reserve, expected=0):
         amount, pretty_bytes(free), pretty_bytes(reserve))
 
 
-def space_guard(stage: Path, reserve: float, limit: float, expected=0) -> None:
+def workspace_bytes(stage: Path) -> int:
+    """Count all Flow job data, including old partials, once and without following links."""
+    total = 0
+    linked = set()
+    for folder, dirs, files in os.walk(stage, followlinks=False):
+        if Path(folder) == stage:
+            # A custom workspace can contain other app data. Flow writes only
+            # per-job folders and Transmission's temporary metadata directories.
+            dirs[:] = [d for d in dirs if re.fullmatch(r"[a-f0-9]{32}|metadata-[a-f0-9]{16}", d)]
+            continue
+        for name in files:
+            try:
+                info = (Path(folder) / name).lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_nlink > 1:
+                key = (info.st_dev, info.st_ino)
+                if key in linked:
+                    continue
+                linked.add(key)
+            total += info.st_size
+    return total
+
+
+def extra_output_bytes(target: Path, size: int) -> int:
+    """FFmpeg rewrites its own partial output. Count only the additional bytes."""
+    if target.parent.is_symlink():
+        raise FlowError(_t("Небезопасный временный файл назначения"))
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return size
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise FlowError(_t("Небезопасный временный файл назначения"))
+    # A sparse file doesn't reclaim its entire advertised length when truncated.
+    allocated = getattr(info, "st_blocks", 0) * 512
+    return max(0, size - min(info.st_size, allocated))
+
+
+def space_guard(stage: Path, reserve: float, limit: float, expected=0, *, logical_growth=None) -> None:
     from .config import GIB
 
+    reserve, limit = float(reserve), float(limit)
     safe_staging(stage)
     stage.mkdir(parents=True, exist_ok=True, mode=0o700)
     free = shutil.disk_usage(stage).free
     if free < reserve * GIB + expected:
         raise WaitSpace(space_message(free, reserve * GIB, expected))
-    if tree_size(stage) + expected > limit * GIB:
-        raise WaitSpace(_t("Достигнут лимит временной рабочей области Flow"))
+    if limit:
+        used = workspace_bytes(stage)
+        growth = expected if logical_growth is None else logical_growth
+        if used + growth > limit * GIB:
+            raise WorkspaceLimit(used, limit, growth)
 
 
 def hashes(path: Path, *, guard=None, algorithms=("md5", "sha1", "sha256"), progress=None) -> dict:

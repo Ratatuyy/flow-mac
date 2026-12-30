@@ -1,10 +1,13 @@
 """One Flow-owned IINA player and private local IPC for shared resume positions."""
+from contextlib import suppress
 import json
 import math
+import os
 import socket
 import secrets
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
@@ -25,6 +28,16 @@ def iina_cli():
         if path.is_file():
             return path
     return None
+
+
+def _loopback_environment():
+    """Do not let FFmpeg send a private localhost capability to an HTTP proxy."""
+    env = os.environ.copy()
+    for key in ("no_proxy", "NO_PROXY"):
+        value = env.get(key, "")
+        if "127.0.0.1" not in value.split(","):
+            env[key] = "127.0.0.1" + ("," + value if value else "")
+    return env
 
 
 def activate_player(pid):
@@ -67,6 +80,18 @@ class PlayerSync:
         saved = ('iina-' + secrets.token_hex(8) + '.sock' if streaming else
                  Database().setting(self.socket_key, 'iina-' + secrets.token_hex(8) + '.sock' if local else 'iina.sock'))
         self.socket_path = HOME / (saved if isinstance(saved, str) and re.fullmatch(r'iina(?:-[a-f0-9]{16})?\.sock', saved) else 'iina.sock')
+        self._short_directory = None
+
+    def _launch_socket(self):
+        filename = 'iina-' + secrets.token_hex(8) + '.sock'
+        path = HOME / filename
+        if self.streaming and len(os.fsencode(path)) > 103:
+            # Darwin's sockaddr_un.sun_path has 104 bytes including the
+            # terminator. A long or non-ASCII home path can exceed that.
+            if not self._short_directory:
+                self._short_directory = Path(tempfile.mkdtemp(prefix="flow-iina-", dir="/tmp"))
+            path = self._short_directory / filename
+        return path
 
     def exchange(self, commands):
         """The caller holds self.lock. Send one packet and match replies by ID."""
@@ -252,6 +277,7 @@ class PlayerSync:
     def _start_private_stream(self, url, options):
         """Give IINA first chance at the URL, then wake a confirmed empty core once."""
         deadline = time.monotonic() + 2
+        queued_deadline = deadline + 13
         empty_since = None
         sent = False
         while True:
@@ -273,8 +299,8 @@ class PlayerSync:
             if not sent and (quiet or (now >= deadline and not count and idle is not False)):
                 self.request(['loadfile', url, 'replace', -1, options])
                 sent = True
-                deadline = time.monotonic() + 2
-            elif now >= deadline:
+                deadline = now + 2
+            elif now >= (queued_deadline if count or idle is False else deadline):
                 break
             else:
                 time.sleep(.05)
@@ -295,7 +321,7 @@ class PlayerSync:
                 options['force-media-title'] = drive_links.folder_title(root, rel).rsplit('/', 1)[-1] or drive_links.title(root)
             options.update(PLAYBACK_OPTIONS)
         with self.lock:
-            if not self.sock:
+            if not self.sock and not self.streaming:
                 try:
                     self.connect()
                 except OSError:
@@ -332,11 +358,12 @@ class PlayerSync:
                     self.disconnect()
             if not reused:
                 # A fresh private socket cannot attach to a closing/old core.
-                self.socket_path = HOME / ('iina-' + secrets.token_hex(8) + '.sock')
+                self.socket_path = self._launch_socket()
                 args = [str(cli), '--no-stdin', '--mpv-input-ipc-server=' + str(self.socket_path),
                         '--mpv-start=' + str(position),
                         *['--mpv-' + k + '=' + v for k, v in options.items()], url]
-                result = subprocess.run(args, capture_output=True, timeout=10)
+                result = subprocess.run(args, capture_output=True, timeout=10,
+                                        env=_loopback_environment() if self.streaming else None)
                 if result.returncode:
                     raise FlowError(_t('Не удалось открыть IINA.'))
                 deadline = time.monotonic() + 20
@@ -351,7 +378,9 @@ class PlayerSync:
                 # IPC can become ready before IINA has delivered its initial
                 # URL. A live, empty core is not a successful movie opening.
                 if self.streaming:
+                    self.sock.settimeout(20)
                     self._start_private_stream(url, {**options, 'start': str(position)})
+                    self.sock.settimeout(2)
                 else:
                     deadline = time.monotonic() + 2
                     loaded = False
@@ -369,7 +398,7 @@ class PlayerSync:
                 from .db import Database
                 if not self.streaming:
                     Database().set_setting(self.socket_key, self.socket_path.name)
-                if old_socket != self.socket_path:
+                if old_socket != self.socket_path and not self.streaming:
                     old_socket.unlink(missing_ok=True)
             if self.streaming and start_stream:
                 try:
@@ -406,7 +435,12 @@ class PlayerSync:
             except (OSError, ValueError, FlowError):
                 pass
             self.close()
-            self.socket_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                self.socket_path.unlink(missing_ok=True)
+            if self._short_directory:
+                with suppress(OSError):
+                    self._short_directory.rmdir()
+                self._short_directory = None
 
     def handoff_to_browser(self, root, rel):
         """Pause only our matching movie and stop publishing its old position."""

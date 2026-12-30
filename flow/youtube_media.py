@@ -157,6 +157,10 @@ class Media:
         if self._sounds and separate:
             default = self.audio[0][0] if self.audio else next(reversed(self._sounds))
             streams["audio"] = self._sounds[audio or default]
+        elif separate:
+            # Only an explicitly silent source may start without a selected
+            # audio track. Missing audio on a normal movie remains an error.
+            streams["video"] = {**picture, "silent": True}
         if subtitle:
             streams["sub"] = self._captions[subtitle]
         return {k: {**s, "headers": s["headers"].copy()} for k, s in streams.items()}

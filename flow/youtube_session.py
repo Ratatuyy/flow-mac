@@ -1,6 +1,7 @@
 """One IINA playback session. Only expiring loopback endpoints reach the player."""
 from __future__ import annotations
 
+import errno
 import json
 from dataclasses import dataclass
 import re
@@ -63,6 +64,29 @@ def stream_options(title, mode, policy=None):
             "cache-pause-initial": "yes", "cache-pause": "yes", "cache-pause-wait": str(policy.minimum),
             "cache-on-disk": "no", "network-timeout": "45",
             "ytdl": "no", "save-position-on-quit": "no", "pause": "yes"}
+
+
+def _track_failure():
+    return FlowError(_t("IINA не подключила видео или звук. Попробуйте другое качество или перезапустите IINA."))
+
+
+def _wait_for_tracks(cmd, url, closed, required, *, timeout=15):
+    """The private path is visible before mpv has opened its demuxer."""
+    deadline = time.monotonic() + timeout
+    while not closed.is_set():
+        if cmd(["get_property", "path"]) != url:
+            raise FlowError(_t("Не удалось открыть IINA."))
+        try:
+            tracks = cmd(["get_property", "track-list"]) or []
+        except FlowError:
+            tracks = []  # Property unavailable during loading.
+        selected = {t.get("type") for t in tracks if isinstance(t, dict) and t.get("selected")}
+        if required <= selected:
+            return selected
+        if time.monotonic() >= deadline:
+            raise _track_failure()
+        time.sleep(.05)
+    raise FlowError(_t("Не удалось открыть IINA."))
 
 
 def entry(media, tracks):
@@ -134,7 +158,7 @@ class Session:
         self.notice = ""
         self.notify = notify
         self.browser = ""
-        self.login = None
+        self.login = history.binding(self.source)
         self.skip_options = {}
         self.warmup = None
         self.download = None
@@ -155,13 +179,27 @@ class Session:
         # The local stream deliberately hides upstream errors from IINA.
         # Keep only the resolver's public recovery card for this video in Flow.
         self.refresh_problem = None
+
+        def cancelled():
+            return self.closed.is_set() or self.login != history.binding(self.source)
+
+        def check_login():
+            if cancelled():
+                message = _t("Способ входа в YouTube изменился. Повторите попытку.")
+                if not self.closed.is_set():
+                    self.refresh_problem = {"youtubeID": self.media.video_id, "title": "YouTube", "steps": message}
+                raise FlowError(message)
+
+        check_login()
         try:
-            fresh = resolve(self.source, cancel=self.closed.is_set)
+            fresh = resolve(self.source, cancel=cancelled)
         except FlowError as exc:
+            check_login()
             problem = getattr(exc, "problem", None)
             if problem and problem.get("youtubeID") == self.media.video_id and not self.closed.is_set():
                 self.refresh_problem = problem
             raise
+        check_login()
         return fresh.select(*self.choice)
 
     def open(self, at):
@@ -181,13 +219,18 @@ class Session:
                 # SponsorBlock and IINA can start together. Never hold up the
                 # first frame indefinitely if the optional service is offline.
                 threading.Thread(target=self._fetch_marks, name="Flow Skip", daemon=True).start()
+            self.stream.prepare_playback()
             options = stream_options(self.media.title, self.buffer, self.policy)
             self.player.open(history.ROOT, self.media.video_id, self.stream.urls["video"], self.start_at,
                              stream_options=options, start_stream=self.attach)
             self.player.playback_snapshot(history.ROOT, self.media.video_id)
             return self
-        except Exception:
+        except Exception as exc:
             self.close()
+            if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise FlowError(_t("На Mac не хватает места для запуска просмотра. Освободите место и попробуйте снова.")) from None
+            if isinstance(exc, FlowError) and str(exc).startswith("IINA: "):
+                raise _track_failure() from None
             raise
 
     def attach(self, player):
@@ -196,10 +239,18 @@ class Session:
         if cmd(["get_property", "path"]) != urls["video"]:
             raise FlowError(_t("Не удалось открыть IINA."))
         cmd(["set_property", "pause", True])
+        required = {"video"} if self.tracks["video"].get("silent") else {"video", "audio"}
+        _wait_for_tracks(cmd, urls["video"], self.closed, {"video"} if "audio" in urls else required)
         # Some IINA versions ignore per-file external audio options at launch.
         # Attach over this player's own socket and verify selection before play.
         if "audio" in urls:
-            cmd(["audio-add", urls["audio"], "select"])
+            if self.closed.is_set() or cmd(["get_property", "path"]) != urls["video"]:
+                raise FlowError(_t("Не удалось открыть IINA."))
+            try:
+                cmd(["audio-add", urls["audio"], "select"])
+            except FlowError:
+                raise _track_failure() from None
+            _wait_for_tracks(cmd, urls["video"], self.closed, required)
         if "sub" in urls:
             if self.closed.is_set() or cmd(["get_property", "path"]) != urls["video"]:
                 raise FlowError(_t("Не удалось открыть IINA."))
@@ -207,19 +258,10 @@ class Session:
                 cmd(["sub-add", urls["sub"], "select"])
             except FlowError:
                 self.notice = _t("Субтитры недоступны. Видео открыто без них.")
-        deadline = time.monotonic() + 15
-        while True:
-            if self.closed.is_set() or cmd(["get_property", "path"]) != urls["video"]:
-                raise FlowError(_t("Не удалось открыть IINA."))
-            selected = {track.get("type") for track in cmd(["get_property", "track-list"]) or []
-                        if track.get("selected")}
-            if {"video", "audio"} <= selected:
-                break
-            if time.monotonic() >= deadline:
-                raise FlowError(_t("IINA не подключила видео или звук. Очистите поле и вставьте ссылку ещё раз."))
-            time.sleep(.1)
-        if "sub" in urls and "sub" not in selected:
-            self.notice = _t("Субтитры недоступны. Видео открыто без них.")
+            else:
+                selected = _wait_for_tracks(cmd, urls["video"], self.closed, required)
+                if "sub" not in selected:
+                    self.notice = _t("Субтитры недоступны. Видео открыто без них.")
         if self.smart:
             self.install_marks(cmd, urls["video"])
         # Never leave playback sitting ahead of the selected timestamp while

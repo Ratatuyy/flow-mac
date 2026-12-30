@@ -83,8 +83,13 @@ class HistoryGraph(Static):
             previous_bucket = b
         result = Text(no_wrap=True)
         color = self.app.current_theme.primary
+        pauses = {round((at - w['start']) / (w['plot_end'] - w['start']) * (width - 1))
+                  for at in w['pauses']}
         for row, cells in enumerate(canvas):
             for col, value in enumerate(cells):
+                if row == height - 1 and col in pauses:
+                    result.append('Ⅱ', style=color + ' bold')
+                    continue
                 faint = extrema[row][col]
                 result.append(chr(0x2800 + (value or faint)) if value or faint else ' ',
                               style=color if value else color + ' dim')

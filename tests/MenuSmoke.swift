@@ -100,10 +100,55 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(stopped.markers(selected: stopped.line.last, paused: true, in: size)?.pause == hover.pause)
     precondition(stopped.markers(selected: nil, paused: false, in: size)?.pause == nil)
 
+    let last = GraphPause(at: 12, age: 0)
+    let frozen = GraphFrame(line: [.init(age: 60, value: 4, at: 10), .init(age: 0, value: 8, at: 12)],
+                            top: 8, pauses: [last]).stopped()
+    let active = frozen.markers(selected: frozen.line.first, paused: true, in: size)!.pause
+    precondition(frozen.pauseCenters(current: active, in: size).count == 1)
+    let resumed = GraphFrame(line: [.init(age: 60, value: 4, at: 10), .init(age: 0, value: 7, at: 14)],
+                             top: 8, pauses: [.init(at: 12, age: 30)])
+    let origins = GraphFrame(line: resumed.line, top: 8, pauses: resumed.pauseOrigins(from: frozen, zoom: nil))
+    let halfway = resumed.moving(from: origins, fraction: 0.5).pauseCenters(current: nil, in: size)
+    let positions = resumed.fittedTimeline(minimumGap: 60).pauseCenters(current: nil, in: size)
+    precondition(positions.count == 1 && positions[0].x == size.width / 2)
+    precondition(halfway.count == 1 && halfway[0].x < active!.x && halfway[0].x > positions[0].x)
+    let old = GraphFrame(line: resumed.line, top: 8, pauses: [.init(at: 9, age: 5)])
+    precondition(resumed.sliding(from: old, direction: 1, fraction: 0.25)
+        .pauseCenters(current: nil, in: size).count == 1)
+
+    precondition(Delegate.rateParts("10,2 МБ/с").unit == Delegate.rateParts("9 МБ/с").unit)
+    precondition(Delegate.rateParts("0 MB/s").unit != Delegate.rateParts("25 KB/s").unit)
+    precondition(Delegate.rateParts("0 MB/s").digits == "0")
+
     let ranges = PlaybackCacheRanges.spans("[[0.7,0.8],[0,0.2],[0.1,0.25],[0.9,0.4],[0.9,1.1]]")
     precondition(ranges == [0..<0.25, 0.7..<0.8, 0.9..<1])
     precondition(!ranges.contains { $0.contains(0.5) })
     precondition(PlaybackCacheRanges.spans("[]").isEmpty && PlaybackCacheRanges.spans("invalid").isEmpty)
+}
+
+@MainActor private func verifyRateAnimation(_ app: Delegate) {
+    let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+    // Compare the same right-aligned unit across the whole width change,
+    // independently of the screen scale or the shape of the system font.
+    func unit(_ end: String, _ fraction: CGFloat) -> [CGFloat] {
+        let image = app.indicatorImage(end, font: font, previous: "9 МБ/с", blend: fraction, rolling: true)
+        let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
+        let width = Int(("МБ/с" as NSString).size(withAttributes: [.font: font]).width)
+        let start = bitmap.pixelsWide - (width + 6) * bitmap.pixelsHigh / 20
+        var alpha: [CGFloat] = []
+        for x in start..<bitmap.pixelsWide {
+            for y in 0..<bitmap.pixelsHigh {
+                alpha.append(bitmap.colorAt(x: x, y: y)!.alphaComponent)
+            }
+        }
+        return alpha
+    }
+    let still = unit("12,4 МБ/с", 0)
+    precondition(still.contains { $0 > 0 })
+    for frame: CGFloat in [0.25, 0.5, 0.75, 1] {
+        precondition(unit("12,4 МБ/с", frame) == still)
+    }
+    precondition(unit("12 КБ/с", 0.5) != still)
 }
 
 @MainActor private func verifyGrainProgress(_ panel: NSPanel) async {
@@ -1051,6 +1096,7 @@ private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage 
         #endif
         let monitorHeight = app.panel.frame.height
         capture(host, "monitor")
+        verifyRateAnimation(app)
         await verifySegments(app.panel)
         await verifyGrainProgress(app.panel)
         await verifyHistory(app.panel, model: model)
@@ -1460,7 +1506,7 @@ private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage 
         let stream = watching
             .replacingOccurrences(of: #""source":"Cloud""#,
                 with: #""origin":"youtube","source":"YouTube","ranges":"[[0,0.25],[0.7,0.84]]","diskCache":"72 МБ / 512 МБ","targetReserve":"01:30""#)
-            .replacingOccurrences(of: #""paused":false"#, with: #""paused":true"#)
+            .replacingOccurrences(of: #""paused":false"#, with: #""paused":true,"pauses":[{"at":11,"age":0}]"#)
             .replacingOccurrences(of: "Playing", with: "Пауза")
             .replacingOccurrences(of: #"{"id":"iina","key":"play-iina""#,
                                   with: #"{"id":"save","key":"yt-monitor-save","text":"Скачать""#)
@@ -1471,6 +1517,14 @@ private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage 
         model.chartAge = 30
         try? await Task.sleep(nanoseconds: 380_000_000)
         capture(host, "youtube-paused-hover")
+        let resumed = stream
+            .replacingOccurrences(of: #""paused":true"#, with: #""paused":false"#)
+            .replacingOccurrences(of: #""at":11,"age":0"#, with: #""at":11,"age":30"#)
+            .replacingOccurrences(of: #""at":11,"wall":111,"age":0"#, with: #""at":12,"wall":112,"age":0"#)
+            .replacingOccurrences(of: "Пауза", with: "Просмотр")
+        model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(resumed.utf8))
+        try? await Task.sleep(nanoseconds: 960_000_000)
+        capture(host, "youtube-resumed-hover")
         model.chartAge = nil
         toggleFacts()
         await verifyTransition(growing: true)

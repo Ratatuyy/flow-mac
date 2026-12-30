@@ -138,8 +138,73 @@ def test_one_refresh_for_concurrent_tracks_and_no_url_leaks(monkeypatch, caplog)
         return serve(req, b"new")
 
     with relay(monkeypatch, cdn, tracks, refresh) as (client, stream), ThreadPoolExecutor(2) as pool:
+        stream.prepare_playback()
         assert [r.content for r in pool.map(client.get, stream.urls.values())] == [b"new", b"new"]
         assert renewed == [True] and "test-only" not in caplog.text and "test-only" not in str(stream.snapshot())
+
+
+def test_playback_checks_audio_before_publishing_and_redacts_failed_urls(monkeypatch, caplog):
+    tracks = dict(video=track(size=5), audio=track("audio", 5),
+                  sub=dict(ext="vtt", format_id="fr", url="https://www.youtube.com/api/timedtext?test-only"))
+    calls = []
+
+    def cdn(req):
+        calls.append(req.url.params["test-only"])
+        return serve(req, b"video") if req.url.params["test-only"] == "video" else httpx.Response(403)
+
+    with relay(monkeypatch, cdn, tracks) as (_, stream):
+        with pytest.raises(FlowError, match="YouTube") as failure:
+            stream.prepare_playback()
+        assert "test-only" not in str(failure.value) + caplog.text
+        assert calls.count("audio") == 1 and set(calls) <= {"video", "audio"}
+        assert stream.snapshot()["delivered"] == 0
+
+
+def test_playback_deadline_does_not_wait_for_a_blocked_cdn(monkeypatch):
+    release = threading.Event()
+
+    def stalled(req):
+        release.wait(2)
+        return serve(req, b"late")
+
+    with relay(monkeypatch, stalled) as (_, stream):
+        try:
+            with pytest.raises(FlowError, match="YouTube"):
+                stream.prepare_playback(timeout=.05)
+        finally:
+            release.set()
+
+
+def test_playback_does_not_publish_a_portal_as_video(monkeypatch):
+    def portal(req):
+        return httpx.Response(200, headers={"Content-Type": "text/html; charset=utf-8"},
+                              content=b"<html>not a video</html>")
+
+    with relay(monkeypatch, portal) as (_, stream):
+        with pytest.raises(FlowError, match="YouTube"):
+            stream.prepare_playback()
+        assert stream.snapshot()["cached"] == 0
+
+
+def test_playback_with_no_disk_room_serves_cached_headers_and_data(monkeypatch):
+    from types import SimpleNamespace
+    from flow import youtube_buffer as yb
+    monkeypatch.setattr(yb.shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+    calls = []
+
+    def cdn(req):
+        calls.append(req.headers["Range"])
+        return serve(req, b"play")
+
+    with relay(monkeypatch, cdn, {"video": track(), "audio": track("audio")}) as (client, stream):
+        stream.configure("example_123", yb.BufferPolicy(keep=True), full=True)
+        stream.prepare_playback()
+        assert stream._disk is None
+        for url in stream.urls.values():
+            assert client.head(url).headers["content-length"] == "4"
+            result = client.get(url, headers={"Range": "bytes=0-"})
+            assert result.status_code == 206 and result.content == b"play"
+        assert len(calls) == 2
 
 
 def test_renewal_rejects_mismatched_format(monkeypatch):

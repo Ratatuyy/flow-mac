@@ -1,5 +1,6 @@
 """Exercise the YouTube playback and queue boundary without IINA or an account."""
 
+import errno
 import json
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -97,6 +98,9 @@ class FakeStream:
     def configure(self, video, policy, *, full):
         self.policy = policy
 
+    def prepare_playback(self):
+        self.prepared = True
+
     def observe(self, metrics):
         self.observed = metrics
 
@@ -152,6 +156,7 @@ def test_session_opens_paused_attaches_tracks_marks_then_resumes(playback, track
     calls = []
     monkeypatch.setattr(session, "resolve", lambda url, cancel: calls.append((url, cancel())) or playback.media)
     assert playback.open(12) is playback
+    assert playback.stream.prepared
     assert playback.stream.refresh() == tracks
     assert calls == [(history.link(VIDEO), False)]
     assert playback.stream.cache_mb == session.BUFFERS["short"][2]
@@ -172,6 +177,81 @@ def test_session_opens_paused_attaches_tracks_marks_then_resumes(playback, track
     playback.close()
     playback.close()
     assert player.stopped == [RELAY + "/video.mp4"] and playback.stream.closed
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_refresh_refuses_to_switch_profile(playback, monkeypatch, when):
+    monkeypatch.setattr(history, "youtube_browser", lambda _: "chrome")
+    playback.login = history.binding(playback.source)
+    calls = []
+
+    def resolve(url, cancel):
+        calls.append(url)
+        assert not cancel()
+        history.new_login()
+        assert cancel()
+        return playback.media
+
+    monkeypatch.setattr(session, "resolve", resolve)
+    if when == "before":
+        history.new_login()
+    with pytest.raises(FlowError, match="YouTube"):
+        playback.refresh()
+    assert calls == ([] if when == "before" else [playback.source])
+    assert playback.refresh_problem["youtubeID"] == VIDEO
+
+
+@pytest.mark.parametrize("error", [FlowError("CDN rejected"), OSError(errno.ENOSPC, "private path")])
+def test_failed_handoff_never_opens_iina_or_leaks_local_paths(playback, monkeypatch, error):
+    def fail(self):
+        raise error
+    monkeypatch.setattr(FakeStream, "prepare_playback", fail)
+    monkeypatch.setattr(FakeIINA, "open", lambda *a, **kw: pytest.fail("IINA must not start"))
+    with pytest.raises(FlowError) as failure:
+        playback.open(0)
+    assert "private path" not in str(failure.value)
+    assert playback.closed.is_set() and playback.stream.closed and not playback._lease
+
+
+def test_audio_waits_for_the_demuxer_not_just_a_path(playback, monkeypatch):
+    request = FakeIINA.request
+    states = iter([None, [], [{"type": "video", "selected": True}]])
+    ready = []
+
+    def delayed(player, cmd):
+        if cmd == ["get_property", "track-list"] and not ready:
+            value = next(states)
+            if value is None:
+                raise FlowError("property unavailable")
+            if value:
+                ready.append(True)
+            return value
+        if cmd[0] == "audio-add":
+            assert ready
+        return request(player, cmd)
+
+    monkeypatch.setattr(FakeIINA, "request", delayed)
+    playback.open(0)
+    assert ready and playback.player.commands[-1] == ["set_property", "pause", False]
+    playback.close()
+
+
+def test_explicitly_silent_source_can_play_without_waiting_for_missing_sound(playback, tracks, monkeypatch):
+    tracks.pop("audio")
+    tracks["video"]["silent"] = True
+    request = FakeIINA.request
+
+    def silent(player, cmd):
+        if cmd == ["get_property", "track-list"]:
+            return [{"type": "video", "selected": True}]
+        return request(player, cmd)
+
+    monkeypatch.setattr(FakeIINA, "request", silent)
+    playback.open(0)
+    assert playback.player.commands[-1] == ["set_property", "pause", False]
+    with pytest.raises(FlowError, match="IINA"):
+        session._wait_for_tracks(playback.player.request, playback.player.url, playback.closed, {"video", "audio"}, timeout=0)
+    playback.close()
 
 
 def test_session_shares_ticket_only_and_keeps_queue_after_close(playback, tmp_path, monkeypatch):
@@ -292,7 +372,7 @@ def test_history_only_reports_observed_completion_once(monkeypatch, browser):
         position(p)
     position(96)
     position(99)
-    assert calls == ([(VIDEO, browser)] if browser == "chrome" else [])
+    assert calls == ([(VIDEO, browser, observed.login)] if browser == "chrome" else [])
 
 
 def test_history_retains_only_recent_valid_positions():
@@ -384,13 +464,13 @@ def test_verified_download_login_and_no_replay_on_account_switch(monkeypatch):
     old_stream = history.Observation(VIDEO, "Test", browser="chrome")
     for i in range(41):
         tracked("local", "movie", i / 10, 4)
-    assert calls == [(VIDEO, "chrome")]
+    assert calls == [(VIDEO, "chrome", stamp)]
     history.new_login()
     old_file = history.Observation(VIDEO, "Test", downloaded=stamp)
     for i in range(41):
         old_stream(history.ROOT, VIDEO, i / 10, 4)
         old_file("local", "movie", i / 10, 4)
-    assert calls == [(VIDEO, "chrome")]
+    assert calls == [(VIDEO, "chrome", stamp)]
     assert history.recent()[0]["completed"]
 
 

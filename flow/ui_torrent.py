@@ -77,7 +77,7 @@ class TorrentPicker(ModalScreen[dict | None]):
         cfg = config()
         warning = ""
         if self.cloud:
-            if total > float(cfg["temp_limit_gib"]) * GIB:
+            if float(cfg["temp_limit_gib"]) and total > float(cfg["temp_limit_gib"]) * GIB:
                 warning = _t(' Превышен лимит временной области {:g} ГБ: выберите часть файлов или измените лимит в настройках.').format(cfg['temp_limit_gib'] * 1024**3 / 10**9)
             elif total + float(cfg["min_free_gib"]) * GIB > shutil.disk_usage(self.disk_path(cfg["temp_dir"])).free:
                 warning = _t(" На Mac не хватает временного места с учётом защитного резерва. Выберите меньше файлов или сохранение на внешний диск.")

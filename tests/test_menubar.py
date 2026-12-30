@@ -61,6 +61,54 @@ def test_explicit_pause_freezes_both_charts_but_zero_speed_does_not():
     assert job["graph"][-1]["age"] == 0
 
 
+def test_pause_survives_resume_in_queue_compact_view_and_paged_history():
+    from flow.history import history_window
+    from flow.menu_ui import queue_chart, recorded_chart
+
+    db = Database()
+    jid = add(db, "downloading")
+    now = time.time()
+    db.update(jid, speed=1000, bytes_total=100000, progress_at=now-90)
+    db.update(jid, speed=0, progress_at=now-85)
+    db.update(jid, speed=2000, progress_at=now-80)
+    db.control(jid, "pause")
+    db.interrupted(jid)
+    db.control(jid, "resume")
+    db.update(jid, state="downloading")
+    db.update(jid, speed=3000, progress_at=now-20)
+    db.control(jid, "pause")
+    db.fail_attempt(jid, "waiting_network", "", now, {})
+    db.control(jid, "resume")
+    db.update(jid, state="downloading")
+    db.update(jid, speed=4000, progress_at=now)
+    compact = menubar.snapshot(db, now)["items"][0]
+    assert compact["pauses"] == [dict(at=now-20, age=20)]
+    all_time = queue_chart(jid, 0)
+    assert not all_time["paused"]
+    assert [p["at"] for p in all_time["pauses"]] == [now-80, now-20]
+    assert [p["age"] for p in all_time["pauses"]] == pytest.approx([60*80/90, 60*20/90])
+    db.update(jid, state="done")
+    with Database().connect() as conn:
+        data = history_window(conn, jid, "downloading", None, 2)
+        assert data["count"] == 5 and data["average"] == 2000
+        assert recorded_chart(data, "downloading")["pauses"] == all_time["pauses"]
+        assert history_window(conn, jid, "downloading", 60, 10, minute=1)["pauses"] == [now-80]
+        assert history_window(conn, jid, "downloading", None, 10, zoom=(now-30, now))["pauses"] == [now-20]
+    db.control(jid, "forget")
+    with db.connect() as conn:
+        assert not conn.execute("SELECT 1 FROM transfer_pauses WHERE job_id=?", (jid,)).fetchone()
+
+
+def test_recovery_pause_is_not_a_user_marker():
+    db = Database()
+    jid = db.add("torrent", "https://example.invalid/a", "Example", "/dest", {})
+    db.update(jid, state="downloading")
+    db.update(jid, progress_at=10, bytes_total=1000, speed=100)
+    db.interrupted(jid)
+    assert db.get(jid)["state"] == "paused"
+    assert not menubar.snapshot(db, 20)["items"][0]["pauses"]
+
+
 def test_companion_rechecks_pause_and_resume_inside_transaction(monkeypatch):
     db = Database()
     jid = add(db, "downloading")

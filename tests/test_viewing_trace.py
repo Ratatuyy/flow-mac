@@ -1,4 +1,5 @@
 from itertools import pairwise
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,6 +43,37 @@ def test_idle_player_without_rate_continues_at_zero_after_resume():
     trace.observe({"idle": True}, local, 100)
     assert not trace.paused
     assert [p.rate for p in trace.window()[2]] == [40, 0]
+
+
+@pytest.mark.parametrize("source", ["local", "cloud", "youtube"])
+def test_resumed_pause_uses_active_axis_even_if_downsampling_drops_its_reading(source):
+    from flow.menu_ui import playback_field
+    trace = ViewingTrace()
+    session = SimpleNamespace(trace=trace)
+    graph = SimpleNamespace()
+    screen = SimpleNamespace(web=False, entry=dict(youtube=source == "youtube"), session=session)
+
+    def tick(at, paused=False):
+        player = dict(fresh=True, paused=paused, input_speed=4, state="playing")
+        transfer = dict(source=source, speed=4)
+        screen.playback = dict(player=player, transfer=transfer)
+        trace.observe(player, transfer, at)
+
+    for i in range(5):
+        tick(i)
+    tick(5, True)
+    tick(90, True)
+    assert playback_field(screen, graph)["pauses"] == [dict(at=4, age=0)]
+    tick(100)
+    field = playback_field(screen, graph)
+    assert not field["paused"] and field["pauses"] == [dict(at=4, age=12)]
+    for i in range(101, 396):
+        tick(i)
+    assert not playback_field(screen, graph)["pauses"]
+    trace.period = 0
+    field = playback_field(screen, graph)
+    assert not any(p["at"] == 4 for p in field["samples"])
+    assert field["pauses"] == [dict(at=4, age=pytest.approx(59.2))]
 
 
 def test_long_viewing_is_bounded_with_recent_detail_and_early_peak():

@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.39.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.39.1</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Install
 
-**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.39.0/Flow-1.39.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.39.0/Flow-1.39.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
+**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.39.1/Flow-1.39.1-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.39.1/Flow-1.39.1-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 or later, Apple silicon.** This test build is signed locally and has no Apple Developer ID or notarization. The DMG includes Python. You can install it without Git or Terminal. For Intel Macs, expand the source installation instructions below.
 
@@ -38,7 +38,7 @@ Open a new Terminal window and type `flow`. Flow appends a single guarded line t
 You need Git and Python 3.11–3.13. No GitHub account is required. Open Terminal in a folder that does not already contain `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.39.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.39.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 Run `~/.local/bin/flow` for the Terminal interface. The menu bar requires macOS 13+ and Apple Command Line Tools. The installer adds a shortcut in `~/Applications` if the name is free. If you switch methods, check which app the old shortcut opens.
@@ -237,7 +237,11 @@ After granting access, click **Check YouTube access** in the same window or in *
 
 **If a video fails to open**, check the video in your browser. If the selected format is unavailable, choose Best quality and automatic audio. If Flow could not read the page, click **Check components…**. Return to **YouTube** and click **Retry**. The link stays in the form.
 
-**Switching accounts.** Open **Settings → YouTube & Diagnostics → Switch YouTube account…**. Select a Google Account or add another one. You can stay signed in to the previous account. Check the avatar on YouTube. If it shows the wrong account, click it and choose **Switch account**. Close that Chrome window and click **Check YouTube access** in Flow. Changing accounts in your regular Chrome profile has no effect on Flow. Use the Flow profile only for YouTube.
+**Switching accounts.** Open **Settings → YouTube & Diagnostics → Switch YouTube account…**. Flow immediately selects a new, separate Chrome profile. Sign in to one YouTube account, check the avatar, close the window and click **Check YouTube access** in Flow. macOS may ask for access to the new profile folder. If you change your mind, click **Switch back to the previous account…**. This option appears when the previous profile is available. Flow leaves the profiles in Chrome. Keep just one YouTube account in each.
+
+**If IINA cannot open the stream.** Click Cancel if IINA shows a dialog with a `127.0.0.1` address. Do not enter your Google password there. Check the message in Flow, click Retry or select another quality.
+
+**If the queue is waiting for space.** Open **Settings → Disk space → Temporary files, GB**. This limit applies to all downloads combined. Increase it or enter 0 to use available space above the reserve. Flow will recheck jobs waiting for a higher limit. If the disk itself is full, free up space and click **Resume**. The playback buffer has a separate setting.
 
 **If Chrome sign-in failed in a previous version of Flow**, follow these steps once after updating. Flow does not transfer data from the old profile. If the error persists, try **Settings → Updates → Check components**.
 

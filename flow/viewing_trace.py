@@ -1,5 +1,6 @@
 """In-memory read history for one native viewing session."""
 from bisect import bisect_left
+from collections import deque
 from math import isfinite
 from typing import NamedTuple
 
@@ -35,6 +36,7 @@ class ViewingTrace:
         self.period = None
         self.paused = False
         self._points = []
+        self.pauses = deque(maxlen=4096)
         self._resume = False
         self._cache = None
 
@@ -44,6 +46,8 @@ class ViewingTrace:
 
     def observe(self, player, transfer, now):
         if player.get("paused"):
+            if self._points and not self._resume:
+                self.pauses.append(self._points[-1])
             self.paused = self._resume = True
             return
         self.paused = False

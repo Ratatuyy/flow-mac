@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import threading
@@ -37,7 +38,7 @@ DEFAULTS = {
     "metadata": True,
     "thumbnail": False,
     "min_free_gib": 15,
-    "temp_limit_gib": 20,
+    "temp_limit_gib": 0,  # Automatic: only the mandatory free-space reserve applies.
     "retries": 4,
     "rate_limit": "",
     "temp_dir": str(HOME / "staging"),
@@ -89,12 +90,14 @@ def config() -> dict:
     return result
 
 
-def save_config(values: dict) -> None:
+def save_config(values: dict) -> int:
+    """Persist preferences and return the number of workspace waits to recheck."""
     from .db import Database
 
     # Background folder changes and the settings form share a config row.
     with _CONFIG_WRITE:
         current = config()
+        old_limit = float(current["temp_limit_gib"])
         changed = any(k in values and current[k] != values[k] for k in ("youtube_chrome_flow", "youtube_safari"))
         current.update(values)
         if not current["youtube_chrome_flow"] and "youtube_chrome_first" not in values:
@@ -106,7 +109,12 @@ def save_config(values: dict) -> None:
         if changed:
             from .youtube_history import new_login
             new_login()
-        Database().set_setting("config", current)
+        db = Database()
+        db.set_setting("config", current)
+        limit = float(current["temp_limit_gib"])
+        if old_limit and (not limit or limit > old_limit):
+            return db.recheck_workspace()
+        return 0
 
 
 def valid_strip_folder(folder: object) -> bool:
@@ -166,8 +174,11 @@ def validate_config(c: dict) -> None:
         raise ValueError(_t("Режим: safe, fast или stream"))
     if not 1 <= int(c["parallelism"]) <= 4:
         raise ValueError(_t("Параллелизм должен быть от 1 до 4"))
-    if float(c["min_free_gib"]) < 1 or float(c["temp_limit_gib"]) < 1:
-        raise ValueError(_t("Резерв и рабочая область должны быть не меньше 1.074 ГБ"))
+    reserve, limit = float(c["min_free_gib"]), float(c["temp_limit_gib"])
+    if isinstance(c["min_free_gib"], bool) or not math.isfinite(reserve) or reserve < 1:
+        raise ValueError(_t("Укажите не меньше 1,074 ГБ."))
+    if isinstance(c["temp_limit_gib"], bool) or not math.isfinite(limit) or (limit != 0 and limit < 1):
+        raise ValueError(_t("Укажите 0 для автоматического режима или не меньше 1,074 ГБ."))
     if str(c["quality"]) not in ("best", "2160", "1440", "1080", "720", "480", "360"):
         raise ValueError(_t("Качество: best или 2160/1440/1080/720/480/360"))
     from .appearance import PALETTES, LAYOUTS

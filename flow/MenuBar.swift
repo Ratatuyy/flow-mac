@@ -29,6 +29,10 @@ struct GraphPoint: Decodable, Equatable {
     }
 }
 
+struct GraphPause: Decodable, Equatable {
+    let at, age: Double
+}
+
 struct Sample: Decodable, Equatable {
     let age, value: Double
     let clock, rate: String
@@ -53,6 +57,7 @@ struct Item: Decodable, Identifiable {
     let peak: String
     var at: Double? = nil
     var encoding: Bool? = nil
+    var pauses: [GraphPause]? = nil
 
     static func percent(_ fraction: Double?, en: Bool) -> String {
         guard let fraction else { return "…" }
@@ -335,6 +340,7 @@ private struct Mark: View {
 struct GraphFrame: Equatable {
     let line: [GraphPoint]
     let top: Double
+    var pauses: [GraphPause] = []
 
     // A single report can evict several points. Animate all the outgoing
     // segments past the 4 pt drawing inset, including one point beyond the
@@ -352,7 +358,7 @@ struct GraphFrame: Equatable {
             age = shifted
             if point.age > 62 { break }
         }
-        return prefix.isEmpty ? self : Self(line: prefix.reversed() + line, top: top)
+        return prefix.isEmpty ? self : Self(line: prefix.reversed() + line, top: top, pauses: pauses)
     }
 
     // Keep this short stop on the display side: it is a state marker,
@@ -362,7 +368,8 @@ struct GraphFrame: Equatable {
         var points = line.map { GraphPoint(age: 6 + ($0.age - end.age) * 0.9, value: $0.value, at: $0.at) }
         points.append(GraphPoint(age: 3.8, value: 0, at: end.at))
         points.append(GraphPoint(age: 1.2, value: 0, at: end.at))
-        return Self(line: points, top: top)
+        let marks = pauses.map { GraphPause(at: $0.at, age: $0.at >= end.at ? 1.2 : 6 + ($0.age - end.age) * 0.9) }
+        return Self(line: points, top: top, pauses: marks)
     }
 
     // Early all-time plots stretch a few real seconds across 60 drawing units.
@@ -406,7 +413,7 @@ struct GraphFrame: Equatable {
             guard let p = reading(age, allowedGap: gap) else { return self }
             points.append(p)
         }
-        return Self(line: points, top: top)
+        return Self(line: points, top: top, pauses: pauses)
     }
 
     // Both pages use the same 60-unit time axis. Move the entire trace,
@@ -422,14 +429,32 @@ struct GraphFrame: Equatable {
         let left = direction > 0 ? outgoing : incoming
         let right = direction > 0 ? incoming : outgoing
         let edge = left.last?.age ?? .infinity
+        let marks = old.pauses.map { GraphPause(at: $0.at, age: $0.age + direction * t * 60) }
+            + pauses.map { GraphPause(at: $0.at, age: $0.age + direction * (t-1) * 60) }
         return Self(line: left + right.drop(while: { $0.age >= edge }),
-                    top: old.top + (top - old.top) * t)
+                    top: old.top + (top - old.top) * t, pauses: marks.sorted { $0.age > $1.age })
+    }
+
+    // Match the same pause across rebucketing, a viewport change or a
+    // resumed session. Observation time is stable even on a compressed axis.
+    func pauseOrigins(from old: Self, zoom: HistoryViewport?) -> [GraphPause] {
+        guard !pauses.isEmpty else { return [] }
+        let ages = Dictionary(old.pauses.map { ($0.at, $0.age) }, uniquingKeysWith: min)
+        return pauses.map { mark in
+            if let zoom, zoom.end > zoom.start {
+                return GraphPause(at: mark.at, age: 60 * (zoom.end - mark.at) / (zoom.end - zoom.start))
+            }
+            return GraphPause(at: mark.at, age: ages[mark.at] ?? mark.age)
+        }
     }
 
     func moving(from old: Self?, fraction t: Double) -> Self {
         guard t < 1, let old, old.line.count == line.count else { return self }
+        let marks = zip(old.pauses, pauses).map { a, b in
+            GraphPause(at: b.at, age: a.age + (b.age - a.age) * t)
+        }
         return Self(line: zip(old.line, line).map { $0.toward($1, fraction: t) },
-                    top: old.top + (top - old.top)*t)
+                    top: old.top + (top - old.top)*t, pauses: marks)
     }
 }
 
@@ -446,6 +471,18 @@ extension GraphFrame {
         let last = position(end, in: size)
         let pause = paused ? CGPoint(x: min(last.x, size.width - 7), y: min(last.y, size.height - 7)) : nil
         return (selected.map { position($0, in: size) } ?? last, pause)
+    }
+
+    // Keep the most recent badge when several pauses share a few pixels.
+    // Zooming in reveals the individual events again.
+    func pauseCenters(current: CGPoint?, in size: CGSize) -> [CGPoint] {
+        var result = current.map { [$0] } ?? []
+        for mark in pauses.reversed() where (0...60).contains(mark.age) {
+            let x = max(7, min(size.width - 7, 4 + (1 - mark.age/60) * (size.width-8)))
+            if let last = result.last, last.x - x < 13 { continue }
+            result.append(CGPoint(x: x, y: size.height - 7))
+        }
+        return result
     }
 }
 
@@ -573,7 +610,8 @@ struct SpeedGraph: View {
 
     var body: some View {
         let samples = job.graph
-        let raw = GraphFrame(line: trend ?? samples.map(\.point), top: max(0.001, samples.map(\.value).max() ?? 0))
+        let raw = GraphFrame(line: trend ?? samples.map(\.point), top: max(0.001, samples.map(\.value).max() ?? 0),
+                             pauses: job.pauses ?? [])
         let paused = job.state == "paused"
         let frame = paused ? raw.stopped() : raw
         let wallOffset = (samples.first?.wall ?? samples.first?.at ?? 0) - (samples.first?.at ?? 0)
@@ -602,6 +640,10 @@ struct SpeedGraph: View {
                 GeometryReader { geo in
                     GraphTrace(plot: plot, allowedGap: gap, tint: tint)
                     .equatable()
+                    .mask(LinearGradient(stops: [
+                        .init(color: .black.opacity(0.02), location: 0),
+                        .init(color: .black, location: 0.07)
+                    ], startPoint: .leading, endPoint: .trailing))
                     .overlay {
                         Canvas { ctx, size in
                             guard let markers = plot.markers(selected: selected, paused: paused, in: size) else { return }
@@ -619,7 +661,7 @@ struct SpeedGraph: View {
                             } else if !paused {
                                 ctx.fill(dot(2), with: .color(tint))
                             }
-                            if let center = markers.pause {
+                            for center in plot.pauseCenters(current: markers.pause, in: size) {
                                 ctx.fill(Path(ellipseIn: CGRect(x: center.x-6, y: center.y-6, width: 12, height: 12)),
                                          with: .color(tint))
                                 for dx: CGFloat in [-2.5, 0.75] {
@@ -630,10 +672,7 @@ struct SpeedGraph: View {
                             }
                         }
                     }
-                    .clipped().mask(LinearGradient(stops: [
-                        .init(color: .black.opacity(0.02), location: 0),
-                        .init(color: .black, location: 0.07)
-                    ], startPoint: .leading, endPoint: .trailing))
+                    .clipped()
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
                         if case .active(let p) = phase {
@@ -672,7 +711,8 @@ struct SpeedGraph: View {
                                    value: $0.value, at: $0.at)
                     }
                 }
-                previous = GraphFrame(line: origins, top: displayed.top)
+                previous = GraphFrame(line: origins, top: displayed.top,
+                                      pauses: next.pauseOrigins(from: displayed, zoom: history?.zoomed == true ? prior : nil))
                 target = next
             }
             started = Date()
@@ -1969,9 +2009,16 @@ struct FlowSkipLayout: Codable, Equatable {
     private var displayedRate: String?
     private(set) var displayedTitle: String?
 
-    private func indicatorImage(_ title: String, font: NSFont,
-                                previous: String?, blend: CGFloat, rolling: Bool) -> NSImage {
-        func label(_ value: String, _ alpha: CGFloat) -> NSAttributedString {
+    // The rate has one separator, while indicators have two. Keep the
+    // separator with the unit, including in Russian decimal-comma labels.
+    nonisolated static func rateParts(_ text: String) -> (digits: String, unit: String) {
+        guard let gap = text.lastIndex(of: " ") else { return (text, "") }
+        return (String(text[..<gap]), String(text[gap...]))
+    }
+
+    func indicatorImage(_ title: String, font: NSFont,
+                        previous: String?, blend: CGFloat, rolling: Bool) -> NSImage {
+        nonisolated func label(_ value: String, _ alpha: CGFloat) -> NSAttributedString {
             NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: NSColor.black.withAlphaComponent(alpha)])
         }
         let next = label(title, blend), old = label(previous ?? title, 1-blend)
@@ -1981,26 +2028,36 @@ struct FlowSkipLayout: Codable, Equatable {
             if title.isEmpty {
                 mark.draw(in: rect.insetBy(dx: 6, dy: 2))
             } else {
-                let point = NSPoint(x: 6, y: ((rect.height-size.height)/2).rounded())
+                let point = NSPoint(x: blend < 1 ? 6 : rect.width - 6 - size.width, y: ((rect.height-size.height)/2).rounded())
                 if rolling, blend < 1, let previous {
-                    // Move only the changed speed component. The percentage
-                    // and countdown stay on the baseline on the same tick.
+                    // The system anchors this item on the right. Lay out from
+                    // that edge so 9 → 10 cannot nudge the unit by a digit.
                     let before = previous.components(separatedBy: "  ")
                     let after = title.components(separatedBy: "  ")
-                    var x = point.x
+                    var x = rect.width - 6
                     let space = label("  ", 1).size().width
-                    for (a, b) in zip(before, after) {
+                    func drawPart(_ a: String, _ b: String) {
                         if a == b {
                             let fixed = label(b, 1)
+                            x -= fixed.size().width
                             fixed.draw(at: NSPoint(x: x, y: point.y))
-                            x += fixed.size().width
                         } else {
                             let outgoing = label(a, 1-blend), incoming = label(b, blend)
-                            outgoing.draw(at: NSPoint(x: x, y: point.y + blend * 11))
-                            incoming.draw(at: NSPoint(x: x, y: point.y - (1-blend) * 11))
-                            x += outgoing.size().width * (1-blend) + incoming.size().width * blend
+                            let left = x - outgoing.size().width, right = x - incoming.size().width
+                            outgoing.draw(at: NSPoint(x: left, y: point.y + blend * 11))
+                            incoming.draw(at: NSPoint(x: right, y: point.y - (1-blend) * 11))
+                            x = left * (1-blend) + right * blend
                         }
-                        x += space
+                    }
+                    for (a, b) in zip(before.reversed(), after.reversed()) {
+                        if a == b {
+                            drawPart(a, b)
+                        } else {
+                            let from = Delegate.rateParts(a), to = Delegate.rateParts(b)
+                            drawPart(from.unit, to.unit)
+                            drawPart(from.digits, to.digits)
+                        }
+                        x -= space
                     }
                 } else {
                     func draw(_ value: NSAttributedString, opacity: CGFloat) {
@@ -2058,8 +2115,10 @@ struct FlowSkipLayout: Codable, Equatable {
             : active.contains("speed") ? first?.rate : nil
         let roll = !morph && previousRate != displayedRate &&
             previousRate?.contains(where: \.isNumber) == true && displayedRate?.contains(where: \.isNumber) == true
-        let prior = roll && movie == nil ? active.map { $0 == "speed" ? (previousRate ?? "") : model.indicator($0, first) }
-            .joined(separator: "  ") : last
+        let prior = roll ? active.map {
+            if $0 == "readRate" || $0 == "speed" { return previousRate ?? "" }
+            return movie?.values[$0] ?? model.indicator($0, first)
+        }.joined(separator: "  ") : last
         visibleIndicators = active
         displayedTitle = title
         if !morph && !title.isEmpty && paintMotion.running { return }

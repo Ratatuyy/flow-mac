@@ -267,7 +267,17 @@ class Database:
             c.execute("UPDATE jobs SET state=?,control='',speed=0,eta=0 WHERE id=?", (state, jid))
             c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)", (jid, time.time(), state, ""))
 
-    def fail_attempt(self, jid, state, message, next_try, retry):
+    def recheck_workspace(self):
+        """Bring the next check forward without changing queue order or user controls."""
+        from .safety import LEGACY_WORKSPACE_ERRORS
+
+        with self.connect() as c:
+            return c.execute("""UPDATE jobs SET next_try=0
+                                WHERE state='waiting_space' AND control=''
+                                  AND (json_extract(meta, '$.workspace_limit') > 0 OR error IN (?,?))""",
+                             LEGACY_WORKSPACE_ERRORS).rowcount
+
+    def fail_attempt(self, jid, state, message, next_try, retry, *, workspace_limit=None):
         """Do not strand a pause/cancel that raced with the last I/O failure."""
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -279,6 +289,15 @@ class Database:
                 message, next_try = '', 0
             meta = json.loads(row['meta'])
             meta['network_retry'] = retry
+            meta.pop("workspace_limit", None)
+            if state == "waiting_space" and workspace_limit:
+                meta["workspace_limit"] = workspace_limit
+                # Cover an edit while this attempt was still running, before
+                # recheck_workspace could see the waiting row.
+                saved = c.execute("SELECT value FROM settings WHERE key='config'").fetchone()
+                limit = float(json.loads(saved[0]).get("temp_limit_gib", 0)) if saved else 0
+                if not limit or limit > workspace_limit:
+                    next_try = 0
             c.execute("UPDATE jobs SET state=?, error=?, next_try=?, speed=0, eta=0, control='', meta=? WHERE id=?",
                       (state, message, next_try, json.dumps(meta), jid))
             c.execute("INSERT INTO events(job_id,at,state,message) VALUES(?,?,?,?)", (jid, time.time(), state, message))
@@ -293,8 +312,14 @@ class Database:
             r = next((r for r in rows if r["state"] in ("queued", "waiting_network", "waiting_disk", "waiting_space")
                       and r["next_try"] <= time.time() and not r["control"] and dependency_ready(r, by_id)), None)
             if r:
-                c.execute("UPDATE jobs SET state='analyzing', attempts=attempts+1 WHERE id=?", (r["id"],))
+                self._claim(c, r["id"])
         return self.get(r["id"]) if r else None
+
+    @staticmethod
+    def _claim(c, jid):
+        c.execute("""UPDATE jobs SET state='analyzing', attempts=attempts+1,
+                     meta=CASE WHEN instr(meta, '"workspace_limit"') THEN json_remove(meta,'$.workspace_limit')
+                               ELSE meta END WHERE id=?""", (jid,))
 
     def size_estimate(self, jid, info):
         """Merge a background estimate without overwriting live transfer bytes.
@@ -351,7 +376,7 @@ class Database:
                 if json.loads(head["options"]).get("mode", "safe") != "fast" and any(
                         not r["run_requested"] for r in active):
                     return None
-            c.execute("UPDATE jobs SET state='analyzing', attempts=attempts+1 WHERE id=?", (head["id"],))
+            self._claim(c, head["id"])
             jid = head["id"]
         return self.get(jid)
 

@@ -65,6 +65,7 @@ def test_warmup_parallel_bounded_no_subtitle_or_listener_then_cached_player_read
     with closing(warm.take(tracks, None)) as stream:
         warm.cancel()  # Leaving the editor must not cancel playback.
         assert warm.cached_bytes() == 0
+        stream.prepare_playback()
         for name in tracks:
             assert int(client.head(stream.urls[name]).headers["content-length"]) == len(data[name])
             response = client.get(stream.urls[name], headers={"Range": "bytes=0-262143"})

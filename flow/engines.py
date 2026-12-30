@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 from .config import tool
 from .process import MediaStarted, monitored, run, terminate, video_request, video_session
-from .safety import FlowError, filename, remote, url
+from .safety import FlowError, extra_output_bytes, filename, remote, url
 from .storage import stat_file
 from .i18n import translate as _t
 
@@ -163,7 +163,7 @@ def _video(source, stage, options, guard, progress):
         needed = media.stat().st_size
         if not embedded and not donor:
             needed += sum(path.stat().st_size for path in inputs)
-        options["before_mux"](needed)
+        options["before_mux"](extra_output_bytes(stage / ("media-audio.tmp." + container), needed))
     result = mux(stage, media, inputs, tracks, container, guard, progress)
     (stage / "output.json").write_text(json.dumps({"name": result.name}))
     return result

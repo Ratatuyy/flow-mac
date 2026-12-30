@@ -222,6 +222,31 @@ async def test_timestamp_edit_during_preparation_keeps_one_probe_and_uses_latest
         assert len(calls) == 1 and page.positions[VIDEO] == 45
 
 
+async def test_stream_failure_after_preview_offers_retry_with_the_same_link(app, monkeypatch):
+    seen = []
+
+    def resolve(url, **kwargs):
+        seen.append(url)
+        return sample()
+
+    def rejected(session, at):
+        raise youtube_view.FlowError("YouTube rejected this stream")
+
+    monkeypatch.setattr(youtube_view, "resolve", resolve)
+    monkeypatch.setattr(youtube_view.Session, "open", rejected)
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        page.paste(LINK)
+        await until(pilot, lambda: "yt-play" in fields(app.view()))
+        page.play()
+        await until(pilot, lambda: "yt-inspect" in fields(app.view()))
+        assert page.draft == LINK
+        assert app.apply(event(app.view(), "yt-inspect"))
+        await until(pilot, lambda: len(seen) == 2 and page.media)
+        assert seen[0] == seen[1] and page.positions[VIDEO] == 24
+
+
 async def test_access_failure_when_opening_existing_preview_offers_folder_and_retry(app, monkeypatch):
     from flow import chrome_access, youtube_session
     from flow.source_issues import explain
@@ -575,3 +600,47 @@ async def test_relay_recovery_respects_new_input(app):
         await until(pilot, lambda: page.media)
         assert not page.show_refresh_problem(problem, ended=ended)
         assert page.value("source").endswith(OTHER) and not page.retry
+
+
+async def test_draft_before_switch_cannot_save_old_tracks(app, monkeypatch):
+    from flow import youtube_history
+
+    save_config({"youtube_chrome_flow": True})
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        page.paste(LINK)
+        await until(pilot, lambda: page.media is not None)
+        old = page.media
+        youtube_history.new_login()
+        monkeypatch.setattr(page, "queue_video", lambda *_: pytest.fail("old account"))
+        page.save()
+        await until(pilot, lambda: page.media and page.media is not old)
+        assert page.login == youtube_history.binding(LINK)
+
+
+async def test_account_change_discards_late_results_and_delayed_download(app, monkeypatch):
+    from flow import youtube_history
+
+    save_config({"youtube_chrome_flow": True})
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        monkeypatch.setattr(page, "read_media", lambda *_: None)
+        monkeypatch.setattr(page, "queue_video", lambda *_: pytest.fail("unexpected account"))
+        page.paste(LINK)
+        await until(pilot, lambda: page.resolving)
+        old = page.request
+        stale = SimpleNamespace(login=page.login, source=LINK)
+        youtube_history.new_login()
+        page.ready(old, sample())
+        assert old.is_set() and not page.media and page.retry and not page.resolving
+        page.pending = object()
+        page.save(stale)
+        assert not page.pending and not page.saving
+        page.inspect(LINK, force=True)
+        page.ready(page.request, sample())
+        assert page.media
+        youtube_history.new_login()
+        page.activate()
+        assert page.retry and not page.media and not page.cover

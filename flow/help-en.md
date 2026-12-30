@@ -1,4 +1,4 @@
-# Flow 1.39.0 · User guide
+# Flow 1.39.1 · User guide
 
 ## Get started
 
@@ -178,7 +178,11 @@ After granting access, click **Check YouTube access** in the same window or in *
 
 **If a video fails to open**, check the video in your browser. If the selected format is unavailable, choose Best quality and automatic audio. If Flow could not read the page, click **Check components…**. Return to **YouTube** and click **Retry**. The link stays in the form.
 
-**Switching accounts.** Open **Settings → YouTube & Diagnostics → Switch YouTube account…**. Select a Google Account or add another one. You can stay signed in to the previous account. Check the avatar on YouTube. If it shows the wrong account, click it and choose **Switch account**. Close that Chrome window and click **Check YouTube access** in Flow. Changing accounts in your regular Chrome profile has no effect on Flow.
+**Switching accounts.** Open **Settings → YouTube & Diagnostics → Switch YouTube account…**. Flow immediately selects a new, separate Chrome profile. Sign in to one YouTube account, check the avatar, close the window and click **Check YouTube access** in Flow. macOS may ask for access to the new profile folder. If you change your mind, click **Switch back to the previous account…**. This option appears when the previous profile is available. Flow leaves the profiles in Chrome. Keep just one YouTube account in each.
+
+**If IINA cannot open the stream.** Click Cancel if IINA shows a dialog with a `127.0.0.1` address. Do not enter your Google password there. Check the message in Flow, click Retry or select another quality.
+
+**If the queue is waiting for space.** Open **Settings → Disk space → Temporary files, GB**. This limit applies to all downloads combined. Increase it or enter 0 to use available space above the reserve. Flow will recheck jobs waiting for a higher limit. If the disk itself is full, free up space and click **Resume**. The playback buffer has a separate setting.
 
 Flow’s separate profile may appear in Chrome’s profile list. Use it only for YouTube. Flow reuses your session while it remains valid.
 

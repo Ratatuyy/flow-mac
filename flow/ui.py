@@ -38,7 +38,7 @@ from .catalog import remember_analysis
 from .config import config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
-from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume, redacted
+from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume, redacted, space_problem
 from .source_issues import explain, temporary_failure, youtube_video_id
 from .audio import selection_for
 from .storage import entry_order, listing, mkdir, remotes
@@ -1632,11 +1632,7 @@ class FlowApp(App):
                             if j["state"] == "error" and j["error"]:
                                 table.menu_progress[j["id"]]["problem"] = explain(j["error"], j["source"])
                             elif j["state"] == "waiting_space" and j["error"]:
-                                table.menu_progress[j["id"]]["problem"] = {
-                                    "title": j["error"],
-                                    "steps": _t("Полученные части сохранены. Для сборки видео и звука нужно место под итоговый файл. После освобождения места нажмите «Продолжить».")
-                                    if j["kind"] == "video" else _t("Освободите место и нажмите «Продолжить».")
-                                }
+                                table.menu_progress[j["id"]]["problem"] = space_problem(j)
                         percent = int(fraction * 100)
                         percent_text = ("≈" if encoded and encoded["approximate_progress"] else "") + encoding.percent_label(fraction)
                         filled = min(5, max(0, round(fraction * 5)))
@@ -1883,6 +1879,8 @@ class FlowApp(App):
                 text += "\n" + problem["title"] + "\n" + problem["steps"]
             elif job["error"]:
                 text += "\n" + job["error"]
+                if job["state"] == "waiting_space" and not self.companion:
+                    text += "\n" + space_problem(job)["steps"]
             if job["state"] == "waiting_network":
                 text += _t('\nАвтоматическая попытка через {} с. Можно нажать «Продолжить» сейчас.').format(max(0, int(job['next_try'] - time.time())))
         summary = self.query_one("#job-summary", Static)
@@ -3289,7 +3287,7 @@ class FlowApp(App):
             if "watch_root" in changes:
                 changes["watch_root"] = destination(changes["watch_root"])
             invalid = "temp_dir" if "temp_dir" in changes else None
-            save_config(changes)
+            recheck_workspace = save_config(changes)
         except (ValueError, OSError, FlowError) as exc:
             prefs.error(str(exc), invalid)
             return
@@ -3320,6 +3318,8 @@ class FlowApp(App):
         if changes.get("background"):
             from .services import ensure_worker
             ensure_worker()
+        elif recheck_workspace:
+            self.start_worker()
         if changes.get("menu_bar"):
             from .menubar import start_if_enabled
             start_if_enabled()

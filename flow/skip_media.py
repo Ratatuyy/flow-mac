@@ -5,7 +5,7 @@ from . import skip
 from .config import tool
 from .i18n import translate as _t
 from .process import json_run, monitored
-from .safety import FlowError
+from .safety import FlowError, extra_output_bytes
 
 
 def probe(path):
@@ -191,7 +191,7 @@ def prepare(executor, path, lookup, reserve):
     if not data["duration"] or (data["mode"] == "cut" and not data["spans"]):
         return path
     executor.state("processing")
-    reserve(path.stat().st_size)
+    reserve(extra_output_bytes(target, path.stat().st_size))
     target = render(path, info, data, folder, executor.guard, executor.progress, executor.job["meta"].get("chapters"))
     if fingerprint(path) != source:
         raise FlowError(_t("Проверка дорожек Flow Skip не пройдена. Оригинал сохранён."))
