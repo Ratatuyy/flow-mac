@@ -88,6 +88,19 @@ def test_clean_profile_only_sees_standard_setup_even_after_later_updates(updatin
     assert not setup_view.first_run() and not setup_view.claim_youtube_welcome()
 
 
+async def ready_dialog(app, pilot, kind=setup_view.YouTubeSetup):
+    # Textual pops the previous screen before scheduling the next one.
+    # A single idle frame between the two is not a completed transition.
+    async with asyncio.timeout(10):
+        while not isinstance(app.screen, kind) or not app.screen.is_mounted:
+            await pilot.pause(.05)
+        dialog = app.screen
+        if isinstance(dialog, setup_view.QuickSetup):
+            while dialog.checking or not dialog.tools:
+                await pilot.pause(.05)
+    return dialog
+
+
 async def test_prewarm_and_dismiss_never_change_profile_or_repeat(access):
     setup_view.register_youtube_welcome(updating=True)
     app = Workspace()
@@ -95,7 +108,7 @@ async def test_prewarm_and_dismiss_never_change_profile_or_repeat(access):
     async with app.run_test(size=(100, 38)) as pilot:
         assert not app.view()["modal"] and setup_view.youtube_welcome_pending()
         app.apply({"op": "visible", "value": True})
-        await pilot.pause()
+        await ready_dialog(app, pilot)
         assert app.view()["modal"] == "YouTubeSetup" and not setup_view.youtube_welcome_pending()
         assert app.apply({"op": "tab", "value": "new"})
         assert not access.mock_calls
@@ -136,9 +149,7 @@ async def test_terminal_install_sign_in_save_and_check_with_explicit_consent(acc
     monkeypatch.setattr(youtube_profile, "chrome", lambda: None)
     app = FlowApp()
     async with app.run_test(size=(100, 38)) as pilot:
-        await pilot.pause()
-        setup = app.screen
-        assert isinstance(setup, setup_view.YouTubeSetup)
+        setup = await ready_dialog(app, pilot)
         use = setup.query_one("#setup-youtube-use", Checkbox)
         assert "Скачать" in str(setup.query_one("#setup-youtube-login", Button).label)
         assert "Установите Chrome" in await press(setup, pilot, "login")
@@ -167,8 +178,7 @@ async def test_already_connected_preserves_preference_and_explicit_folder_recove
     setup_view.register_youtube_welcome(updating=True)
     app = Workspace()
     async with app.run_test(size=(100, 38)) as pilot:
-        await pilot.pause()
-        setup = app.screen
+        setup = await ready_dialog(app, pilot)
         keys = [field["key"] for field in app.view()["fields"]]
         assert keys.index("setup-youtube-check") < keys.index("setup-youtube-login") < keys.index("setup-youtube-account")
         assert not setup.query_one("#setup-youtube-folder").display
@@ -193,16 +203,17 @@ async def test_missing_downloader_opens_standard_quick_setup_without_overwriting
     monkeypatch.setattr(setup_view, "tool", Mock(side_effect=RuntimeError()))
     app = Workspace()
     async with app.run_test(size=(100, 38)) as pilot:
-        await pilot.pause()
-        setup = app.screen
+        setup = await ready_dialog(app, pilot)
         await press(setup, pilot, "login")
         setup.query_one("#setup-youtube-use", Checkbox).value = True
         await pilot.pause()
         assert "yt-dlp" in await press(setup, pilot, "check")
         assert config()["youtube_safari"] and not access.check.called
         setup.query_one("#setup-youtube-tools", Button).press()
-        await pilot.pause()
-        assert isinstance(app.screen, setup_view.QuickSetup) and not setup_view.youtube_welcome_pending()
+        wizard = await ready_dialog(app, pilot, setup_view.QuickSetup)
+        assert wizard.step == 0 and "yt-dlp" in wizard.tools
+        assert app.view()["modal"] == "QuickSetup" and not setup_view.youtube_welcome_pending()
+        assert config()["youtube_safari"] and not config()["youtube_chrome_flow"]
 
 
 async def test_clean_install_first_link_after_finishing_and_relaunch(access, monkeypatch, tmp_path):
@@ -219,10 +230,7 @@ async def test_clean_install_first_link_after_finishing_and_relaunch(access, mon
     assert setup_view.first_run()
     app = Workspace()
     async with app.run_test(size=(128, 46)) as pilot:
-        async with asyncio.timeout(10):
-            while not isinstance(app.screen, setup_view.QuickSetup) or app.screen.checking or not app.screen.tools:
-                await pilot.pause(.05)
-        wizard = app.screen
+        wizard = await ready_dialog(app, pilot, setup_view.QuickSetup)
         await press(wizard, pilot, "login")
         folder = youtube_profile.profile(create=True)
         folder.mkdir(parents=True)
