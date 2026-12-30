@@ -164,6 +164,10 @@ class Media:
     def frame(self, seconds):
         return self._board.frame(seconds, self.duration)
 
+    def preload_frames(self, at, cancel):
+        """Warm small YouTube contact sheets only. Runs on a caller-owned worker."""
+        self._board.preload(at, self.duration, cancel)
+
 
 def resolve(source: str, *, cancel=None) -> Media:
     url = canonical(source)
@@ -216,7 +220,7 @@ def resolve(source: str, *, cancel=None) -> Media:
     return Media(data, video_id)
 
 
-def _read(url, *, headers=None, expected=0):
+def _read(url, *, headers=None, expected=0, limit=2 * 1024**2, cancel=None):
     # Restrict both compressed size and time. No redirects or local proxy.
     data = bytearray()
     until = time.monotonic() + (12 if expected else 4)
@@ -230,8 +234,11 @@ def _read(url, *, headers=None, expected=0):
                 return b""
         elif response.status_code != 200:
             return b""
+        limit = expected or min(limit, 2 * 1024**2)
+        if int(response.headers.get("content-length", "0")) > limit:
+            return b""
         for block in response.iter_raw(32768):
-            if len(data) + len(block) > (expected or 2 * 1024**2) or time.monotonic() > until:
+            if len(data) + len(block) > limit or time.monotonic() > until or (cancel and cancel()):
                 return b""
             data.extend(block)
     return data if not expected or expected == len(data) else b""
@@ -256,8 +263,8 @@ def _decode(data, demuxer, filters, count):
     return tuple(f + b"\xff\xd9" for f in frames)
 
 
-def _fetch_board(url, cols, rows):
-    data = _read(url)
+def _fetch_board(url, cols, rows, *, read=None):
+    data = (read or _read)(url)
     if data.startswith(b"\xff\xd8"):
         demuxer = "mjpeg"
     elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
@@ -267,11 +274,25 @@ def _fetch_board(url, cols, rows):
     return _decode(data, demuxer, f"untile={cols}x{rows}", cols * rows)
 
 
+_SHEET_ERRORS = (OSError, RuntimeError, subprocess.SubprocessError, httpx.HTTPError, ValueError)
+
+
 class _Storyboard:
+    # At one image every five seconds a one-hour video takes 29 sheets
+    # of 5x5. Bound both the compressed transfer and the retiled JPEGs.
+    MAX_SHEETS = 48
+    MAX_NETWORK = 8 * 1024**2
+    MAX_CACHE = 10 * 1024**2
+
     def __init__(self, formats, pictures, duration):
         self.pages = []
         self.cache = OrderedDict()
+        self.capacity = 3
+        self.cached_bytes = 0
         self.lock = threading.Lock()
+        self.hover = threading.Lock()
+        self.warming = threading.Lock()
+        self.pending = {}
         self.latest = None
         self.retry = 0
         best = 0
@@ -308,6 +329,75 @@ class _Storyboard:
         fmt = "matroska" if self.short["ext"] == "webm" else "mov"
         return _decode(data, fmt, f"fps={self.fps},scale=240:136:force_original_aspect_ratio=decrease", 60)
 
+    def store(self, page, frames, *, background=False):
+        size = sum(map(len, frames))
+        with self.lock:
+            if page in self.cache:
+                return True
+            while len(self.cache) >= self.capacity or self.cached_bytes + size > self.MAX_CACHE:
+                if background or not self.cache:
+                    return False  # Never displace a hovered sheet for speculative work.
+                _, old = self.cache.popitem(last=False)
+                self.cached_bytes -= sum(map(len, old))
+            self.cache[page] = frames
+            self.cached_bytes += size
+            return True
+
+    def preload(self, at, duration, cancel):
+        if (not self.pages or type(at) not in (int, float) or not 0 <= at <= duration
+                or cancel() or not self.warming.acquire(blocking=False)):
+            return
+        try:
+            self._preload(at, duration, cancel)
+        except _SHEET_ERRORS:
+            # A failed optimization shouldn't start the foreground retry timer.
+            pass
+        finally:
+            self.warming.release()
+
+    def _preload(self, at, duration, cancel):
+        deadline = time.monotonic() + 25
+        left = self.MAX_NETWORK
+
+        def stopped():
+            return cancel() or time.monotonic() >= deadline
+
+        def read(url):
+            nonlocal left
+            data = _read(url, limit=left, cancel=stopped)
+            left -= len(data)
+            return b"" if stopped() else data
+
+        cells = self.cols * self.rows
+        count = max(1, round(duration * self.fps))
+        pages = min(len(self.pages), (count + cells - 1) // cells)
+        first = min(pages - 1, int(at * self.fps) // cells)
+        with self.lock:
+            self.capacity = self.MAX_SHEETS
+        # Nearest sheets first, preferring the next one on ties. Do not
+        # allocate or sort a list proportional to an untrusted video length.
+        for distance in range(min(pages, self.MAX_SHEETS)):
+            for page in ((first + distance, first - distance) if distance else (first,)):
+                if not 0 <= page < pages:
+                    continue
+                while self.hover.locked() and not stopped():
+                    time.sleep(.025)
+                if not left or stopped() or time.monotonic() < self.retry:
+                    return
+                with self.lock:
+                    if page in self.cache:
+                        continue
+                    if len(self.cache) >= self.MAX_SHEETS:
+                        return
+                    self.pending[page] = threading.Event()
+                try:
+                    frames = _fetch_board(self.pages[page], self.cols, self.rows, read=read)
+                    if not frames or stopped() or not self.store(page, frames, background=True):
+                        return
+                finally:
+                    with self.lock:
+                        self.pending.pop(page).set()
+
     def frame(self, seconds, duration):
         if not (self.pages or self.short) or type(seconds) not in (float, int) or not 0 <= seconds <= duration:
             return None
@@ -317,22 +407,28 @@ class _Storyboard:
         if not self.short and page >= len(self.pages):
             return None
         self.latest = page
-        with self.lock:
+        with self.hover:
+            # Only join the exact same sheet. A slow background read never
+            # holds the cache lock or delays a request elsewhere on the bar.
+            with self.lock:
+                pending = self.pending.get(page)
+            if pending:
+                pending.wait(.08)
             if page != self.latest:
                 return None
-            if page not in self.cache:
-                if time.monotonic() < self.retry:
-                    return None
-                try:
-                    frames = self.load(page)
-                except (OSError, RuntimeError, subprocess.SubprocessError, httpx.HTTPError, ValueError):
-                    frames = ()
-                if not frames:
-                    self.retry = time.monotonic() + 8
-                    return None
-                self.cache[page] = frames
-                if len(self.cache) > 3:
-                    self.cache.popitem(last=False)
-            self.cache.move_to_end(page)
-            frames = self.cache[page]
+            with self.lock:
+                frames = self.cache.get(page)
+                if frames:
+                    self.cache.move_to_end(page)
+                    return frames[min(index, len(frames) - 1)]
+            if time.monotonic() < self.retry:
+                return None
+            try:
+                frames = self.load(page)
+            except _SHEET_ERRORS:
+                frames = ()
+            if not frames:
+                self.retry = time.monotonic() + 8
+                return None
+            self.store(page, frames)
             return frames[min(index, len(frames) - 1)]

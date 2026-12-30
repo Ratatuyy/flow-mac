@@ -3,6 +3,7 @@ import json
 import logging
 import shutil
 import subprocess
+import threading
 
 import pytest
 
@@ -168,6 +169,88 @@ def test_sheet_cache_is_local_bounded_and_does_not_request_video(monkeypatch):
     bad = storyboard()
     bad["fragments"][0]["url"] = "https://evil.invalid/invalid"
     assert yt.Media(info(video(), bad), VIDEO).frame(1) is None and len(calls) == 5
+
+
+def test_preload_hour_near_resume_then_all_sheets_in_ram(monkeypatch):
+    board = storyboard(29) | dict(columns=5, rows=5, fps=.2)
+    media = yt.Media(info(video(), board, duration=3600), VIDEO)
+    calls = []
+
+    def request(self, req):
+        assert req.url.host == "i.ytimg.com" and "cookie" not in req.headers
+        page = int(req.url.path.rsplit("/", 1)[1].split(".")[0])
+        calls.append(page)
+        return yt.httpx.Response(200, stream=yt.httpx.ByteStream(b"\xff\xd8" + bytes([page])))
+
+    monkeypatch.setattr(yt.httpx.HTTPTransport, "handle_request", request)
+    monkeypatch.setattr(yt, "_decode", lambda data, fmt, filters, count:
+                        tuple(bytes([data[-1], tile]) for tile in range(count)))
+    media.preload_frames(1800, lambda: False)
+    assert calls[:5] == [14, 15, 13, 16, 12] and sorted(calls) == list(range(29))
+    assert media.frame(3600) == bytes([28, 19]) and media.frame(0) == bytes([0, 0])
+    media.preload_frames(100, lambda: False)
+    assert len(calls) == 29
+
+
+def test_preload_only_verified_sheets_never_short_video(monkeypatch):
+    monkeypatch.setattr(yt, "_read", lambda *a, **kw: pytest.fail("Attempted background video read"))
+    fake = storyboard(1)
+    fake["fragments"][0]["url"] = "https://i.ytimg.com@other.invalid/test.jpg"
+    for fmt in [None, fake]:
+        media = yt.Media(info(video(240, filesize=5000), fmt, duration=14), VIDEO)
+        media.preload_frames(0, lambda: False)
+    media = yt.Media(info(video(), storyboard()), VIDEO)
+    media.preload_frames(0, lambda: True)
+    for at in [True, -1, 20, float("nan")]:
+        media.preload_frames(at, lambda: False)
+
+
+def test_slow_preload_does_not_block_hover_or_publish_after_cancel(monkeypatch):
+    media = yt.Media(info(video(), storyboard(), duration=16), VIDEO)
+    pending, proceed, cancel = threading.Event(), threading.Event(), threading.Event()
+
+    def fetch(url, cols, rows, **kwargs):
+        if url.endswith("/0.jpg"):
+            pending.set()
+            assert proceed.wait(4)
+            return (b"old",)
+        return (b"new",)
+
+    monkeypatch.setattr(yt, "_fetch_board", fetch)
+    thread = threading.Thread(target=media.preload_frames, args=(0, cancel.is_set))
+    thread.start()
+    try:
+        assert pending.wait(2)
+        assert media.frame(9) == b"new"
+        cancel.set()
+    finally:
+        proceed.set()
+        thread.join(3)
+    assert not thread.is_alive() and list(media._board.cache) == [2] and not media._board.pending
+
+
+def test_preload_budgets_and_hover_after_background_error(monkeypatch):
+    media = yt.Media(info(video(), storyboard(), duration=16), VIDEO)
+    board = media._board
+    limits = []
+
+    def request(self, req):
+        limits.append(req.url.path)
+        return yt.httpx.Response(200, stream=yt.httpx.ByteStream(b"\xff\xd8image"))
+
+    monkeypatch.setattr(yt.httpx.HTTPTransport, "handle_request", request)
+    monkeypatch.setattr(yt, "_decode", lambda *args: (b"frame",))
+    board.MAX_NETWORK = 6
+    media.preload_frames(0, lambda: False)
+    assert not board.cache and media.frame(0) == b"frame"
+    board.MAX_NETWORK = 14
+    media.preload_frames(0, lambda: False)
+    assert list(board.cache) == [0, 1, 2] and len(limits) == 4
+    board.MAX_CACHE = 15
+    media.preload_frames(0, lambda: False)
+    assert list(board.cache) == [0, 1, 2]
+    assert media.frame(13) == b"frame" and list(board.cache) == [1, 2, 3]
+    assert board.cached_bytes == 15
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg required for synthetic tiles")

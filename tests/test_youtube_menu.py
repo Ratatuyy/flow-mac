@@ -98,10 +98,11 @@ async def test_empty_youtube_form_keeps_choices_through_paste_and_play(app, monk
         session, at, parallel = launches.pop()
         assert session.buffer == "short" and session.smart and at == 24 and parallel
         assert session.download == youtube_view.DownloadPlan(str(tmp_path), (0, "", ""), "original", 120)
-        assert not session.browser
+        assert session.browser == "chrome"
 
 
-async def test_add_jump_selection_stale_video_and_signin(app):
+async def test_add_jump_selection_stale_video_and_signin(app, monkeypatch):
+    monkeypatch.setattr("flow.ui.analyze", lambda *args, **kwargs: None)
     async with app.run_test(size=(140, 46)) as pilot:
         assert app.apply(event(app.view(), "sources", "edit", LINK))
         await until(pilot, lambda: "youtube-open" in fields(app.view()))
@@ -112,7 +113,8 @@ async def test_add_jump_selection_stale_video_and_signin(app):
         assert view["page"] == "youtube" and items["yt-source"]["value"] == LINK
         assert {"yt-play", "yt-save", "yt-download", "yt-quality", "yt-audio", "yt-subtitle",
                 "yt-buffer", "yt-skip", "yt-account", "yt-parallel"} <= items.keys()
-        assert {"yt-history", "yt-inspect", "yt-folder", "yt-sync", "yt-poster"}.isdisjoint(items)
+        assert "yt-history" in items
+        assert {"yt-inspect", "yt-folder", "yt-sync", "yt-poster"}.isdisjoint(items)
         assert base64.b64decode(items["yt-video"]["facts"]["cover"]) == JPEG
         assert app.apply(event(view, "yt-download", "check", True))
         assert app.apply(event(app.view(), "yt-account", "check", True))
@@ -136,7 +138,7 @@ async def test_add_jump_selection_stale_video_and_signin(app):
         assert not app.apply(event(view, "yt-video", "youtube-position", 50))
         assert not app.apply(event(view, "yt-quality", "choose", 1))
         assert not app.apply(event(view, "yt-sync", "check", True))
-        assert not page.value("sync")
+        assert page.value("sync")
         assert not app.apply(event(view, "yt-play"))
         assert not page.positions[OTHER]
         page.reset(LINK)
@@ -447,3 +449,129 @@ async def test_return_to_latest_viewer_and_monitor_frames_use_playing_video(app,
         app.viewing_changed(page)
         assert app.playing["id"] == older.key
         library.viewing = None
+
+
+async def test_history_pages_and_old_click_cannot_open_another_video(app):
+    history = youtube_view.history
+    for i in range(youtube_view.PAGE_SIZE + 1):
+        history._save(dict(id=f"{i:011d}", title=f"Example {i}", at=25, duration=100))
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        await until(pilot, lambda: "yt-history" in fields(app.view()))
+        assert app.apply(event(app.view(), "yt-history"))
+        await until(pilot, lambda: fields(app.view()).get("yt-recent-0", {}).get("facts", {}).get("cover"))
+        listing = app.view()
+        assert fields(listing)["yt-recent-0"]["progress"] == .25
+        assert "yt-play" not in fields(listing)
+        assert app.apply(event(listing, "yt-older"))
+        await until(pilot, lambda: "yt-newer" in fields(app.view()))
+        assert not app.apply(event(listing, "yt-recent-0"))
+        assert app.apply(event(app.view(), "yt-recent-0"))
+        await until(pilot, lambda: "yt-video" in fields(app.view()))
+        page = app.query_one("#youtube-view")
+        assert page.media.video_id == "00000000000" and page.positions[page.media.video_id] == 25
+        assert page.history_page is None
+        page.clear_history(True)
+        assert not history.recent() and "yt-recent-0" not in fields(app.view())
+
+
+async def test_segment_selection_follows_video_and_export_but_not_next_link(app, monkeypatch):
+    rows = [dict(category="sponsor", segment=[a, a + 12], actionType="skip", videoDuration=120)
+            for a in (0, 65)]
+    monkeypatch.setattr(youtube_view.skip, "fetch", lambda video: rows)
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        page.paste(LINK)
+        await until(pilot, lambda: "yt-marks" in fields(app.view()))
+        assert page.value("skip") == "smart"
+        assert app.apply(event(app.view(), "yt-marks", "check", True))
+        await until(pilot, lambda: fields(app.view()).get("yt-exclude", {}).get("options"))
+        assert app.apply(event(app.view(), "yt-exclude", "choose", 0))
+        await until(pilot, lambda: page.excluded)
+        assert [row[-1] for row in fields(app.view())["yt-summary"]["rows"]] == ["off", "on"]
+        launches = []
+        monkeypatch.setattr(page, "launch", lambda *args: launches.append(args))
+        page.play()
+        session = launches[0][0]
+        assert session.skip_options == json.loads(session.download.markers)
+        assert session.skip_options["skip_excluded"] == ["0-12000-sponsor"]
+        page.opening = False
+        page.paste("https://youtu.be/" + OTHER)
+        await until(pilot, lambda: page.media and page.media.video_id == OTHER)
+        assert page.download_plan().markers == "" and not page.excluded
+
+
+async def test_buffer_controls_and_opt_out_survive_a_draft(app):
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        page.paste(LINK)
+        await until(pilot, lambda: "yt-video" in fields(app.view()))
+        for key in ("yt-buffer-settings", "yt-account"):
+            assert app.apply(event(app.view(), key, "check", True))
+        await until(pilot, lambda: "yt-sync" in fields(app.view()))
+        assert page.value("sync")
+        assert app.apply(event(app.view(), "yt-sync", "check", False))
+        assert app.apply(event(app.view(), "yt-buffer", "choose", 5))
+        await until(pilot, lambda: "yt-policy-minimum" in fields(app.view()))
+        assert app.apply(event(app.view(), "yt-policy-maximum", "choose", 8))
+        assert app.apply(event(app.view(), "yt-policy-disk_mb", "choose", 0))
+        await until(pilot, lambda: page.policy.maximum == 1800 and page.policy.disk_mb == 0)
+        assert page.query_one("#yt-policy-keep").disabled
+        page.paste("https://youtu.be/" + OTHER)
+        await until(pilot, lambda: page.media and page.media.video_id == OTHER)
+        assert not page.value("sync") and not youtube_view.history.reporting()
+        assert youtube_view.BufferPolicy.load("custom") == page.policy
+
+
+async def test_clear_only_after_success_and_confirm_switch(app, monkeypatch):
+    launches = []
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        monkeypatch.setattr(page, "launch", lambda *args: launches.append(args))
+        monkeypatch.setattr(page, "return_to_viewing", lambda key: True)
+        page.paste(LINK)
+        await until(pilot, lambda: page.media)
+        page.play()
+        page.started(None, False, "Failed")
+        assert page.draft == LINK and page.value("source") == LINK
+        page.play()
+        session = launches[-1][0]
+        player = dict(fresh=True, state="playing", position=24, sampled=100, duration=120)
+        monkeypatch.setattr(session, "snapshot", lambda: dict(player=player, transfer={}))
+        page.started(session, False, "")
+        assert not page.draft and not page.value("source") and page.media is None
+        page.paste(LINK)
+        await until(pilot, lambda: page.media)
+        page.play()
+        assert len(launches) == 2 and page.viewing and not page.draft
+        page.paste("https://youtu.be/" + OTHER)
+        await until(pilot, lambda: page.media and page.media.video_id == OTHER)
+        page.play()
+        await until(pilot, lambda: app.view()["modal"] == "Confirm")
+        app.screen.dismiss(False)
+        await pilot.pause()
+        assert len(launches) == 2 and page.active is session
+        page.play()
+        await until(pilot, lambda: app.view()["modal"] == "Confirm")
+        app.screen.dismiss(True)
+        await until(pilot, lambda: len(launches) == 3)
+        assert launches[-1][0].media.video_id == OTHER and page.active is session
+
+
+async def test_relay_recovery_respects_new_input(app):
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        ended = SimpleNamespace(media=sample())
+        problem = dict(youtubeID=VIDEO, title="Access", steps="Retry", recovery="signin")
+        assert page.show_refresh_problem(problem, ended=ended)
+        await pilot.pause()
+        assert page.value("source") == youtube_view.history.link(VIDEO)
+        assert page.retry and not page.resolving and page.media is None
+        page.paste("https://youtu.be/" + OTHER)
+        await until(pilot, lambda: page.media)
+        assert not page.show_refresh_problem(problem, ended=ended)
+        assert page.value("source").endswith(OTHER) and not page.retry

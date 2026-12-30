@@ -79,13 +79,35 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     return try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
 }
 
-@MainActor private func verifyGrainProgress(_ panel: NSPanel) async {
-    var installation = ReleaseBar(progress: 0, tint: .green)
-    precondition(installation.measured == nil)
+@MainActor private func verifyMenuIndicators() {
+    precondition(ReleaseBar(progress: -1, tint: .green).measured == nil)
+    precondition(ReleaseBar(progress: 0, tint: .green).measured == nil)
     for step in [0.01, 0.2, 0.3, 0.4, 1] {
-        installation.animatableData = step
-        precondition(installation.measured == step)
+        precondition(ReleaseBar(progress: step, tint: .green).measured == step)
     }
+    for step in [-1.0, 0.42, 1] {
+        let view = NSHostingView(rootView: ReleaseBar(progress: step, tint: .green)
+            .environment(\.progressHeight, 12).frame(width: 300))
+        precondition(view.intrinsicContentSize.height == 5, "An update inherited the file download style")
+    }
+
+    let stopped = GraphFrame(line: [.init(age: 60, value: 4, at: 1),
+                                    .init(age: 0, value: 8, at: 2)], top: 8).stopped()
+    let size = CGSize(width: 293, height: 87)
+    let idle = stopped.markers(selected: nil, paused: true, in: size)!
+    let hover = stopped.markers(selected: stopped.line.first, paused: true, in: size)!
+    precondition(hover.point != idle.point && hover.pause != nil && hover.pause == idle.pause)
+    precondition(stopped.markers(selected: stopped.line.last, paused: true, in: size)?.pause == hover.pause)
+    precondition(stopped.markers(selected: nil, paused: false, in: size)?.pause == nil)
+
+    let ranges = PlaybackCacheRanges.spans("[[0.7,0.8],[0,0.2],[0.1,0.25],[0.9,0.4],[0.9,1.1]]")
+    precondition(ranges == [0..<0.25, 0.7..<0.8, 0.9..<1])
+    precondition(!ranges.contains { $0.contains(0.5) })
+    precondition(PlaybackCacheRanges.spans("[]").isEmpty && PlaybackCacheRanges.spans("invalid").isEmpty)
+}
+
+@MainActor private func verifyGrainProgress(_ panel: NSPanel) async {
+    verifyMenuIndicators()
     // Check the actual per-grain path on both runs. A translated texture or
     // an abrupt reversal at the caps must not pass as independent motion.
     var field = FlowGrainField(seed: 791)
@@ -1436,13 +1458,26 @@ private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage 
         try? await Task.sleep(nanoseconds: 600_000_000)
         precondition(panel.frame.height == movieHeight && panel.frame.maxY == top)
         let stream = watching
-            .replacingOccurrences(of: #""source":"Cloud""#, with: #""origin":"youtube","source":"YouTube""#)
+            .replacingOccurrences(of: #""source":"Cloud""#,
+                with: #""origin":"youtube","source":"YouTube","ranges":"[[0,0.25],[0.7,0.84]]","diskCache":"72 МБ / 512 МБ","targetReserve":"01:30""#)
+            .replacingOccurrences(of: #""paused":false"#, with: #""paused":true"#)
+            .replacingOccurrences(of: "Playing", with: "Пауза")
             .replacingOccurrences(of: #"{"id":"iina","key":"play-iina""#,
                                   with: #"{"id":"save","key":"yt-monitor-save","text":"Скачать""#)
         model.hub.page = try! JSONDecoder().decode(WorkspacePage.self, from: Data(stream.utf8))
         try? await Task.sleep(nanoseconds: 500_000_000)
         precondition(panel.frame.height == movieHeight && panel.frame.width == 334)
         capture(host, "youtube-playback")
+        model.chartAge = 30
+        try? await Task.sleep(nanoseconds: 380_000_000)
+        capture(host, "youtube-paused-hover")
+        model.chartAge = nil
+        toggleFacts()
+        await verifyTransition(growing: true)
+        precondition(panel.frame.height > movieHeight)
+        capture(host, "youtube-cache")
+        toggleFacts()
+        await verifyTransition(growing: false)
         mouse(.leftMouseDown, 251, movieHeight - 33)
         mouse(.leftMouseUp, 251, movieHeight - 33)
         try? await Task.sleep(nanoseconds: 440_000_000)

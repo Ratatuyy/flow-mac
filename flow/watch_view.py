@@ -1068,10 +1068,10 @@ class WatchBrowser(Vertical):
                 from . import youtube_history
                 self.local_player.on_position = None
                 try:
-                    identity = youtube_history.local_video(path)
+                    identity = youtube_history.local_video(path, with_binding=True)
                     if identity:
                         target = self.root, rel
-                        observation = youtube_history.Observation(*identity)
+                        observation = youtube_history.Observation(*identity[:2], downloaded=identity[2])
 
                         def record(root, name, position, duration):
                             if (root, name) == target:

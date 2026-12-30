@@ -245,6 +245,17 @@ def playback_field(screen, graph):
                  reserve=video_clock(reserve) if reserve is not None else "—")
     if youtube:
         facts.update(origin="youtube", source="YouTube")
+        if transfer.get("target") is not None:
+            facts["targetReserve"] = video_clock(transfer["target"])
+        if transfer.get("disk_full"):
+            facts["diskCache"] = "Writes paused" if en else "Запись на паузе"
+        elif transfer.get("disk_limit"):
+            facts["diskCache"] = " / ".join(quantity(pretty_bytes(transfer[k])) for k in ("disk_cached", "disk_limit"))
+        elif "disk_limit" in transfer:
+            facts["diskCache"] = "Memory only" if en else "Только в памяти"
+        if duration and duration > 0 and isinstance(p.get("ranges"), list):
+            facts["ranges"] = json.dumps([[max(0, a / duration), min(1, b / duration)]
+                                          for a, b in p["ranges"] if 0 <= a < b and a < duration])
     if duration and at is not None and screen.browser.show_progress:
         facts["time"] = video_clock(at) + " / " + video_clock(duration)
         facts["duration"] = str(duration)
@@ -652,6 +663,10 @@ class Workspace(FlowApp):
             data = dict(kind="toggle", text=label, on=widget.value)
         elif isinstance(widget, Select):
             opts = [(words(label), val) for label, val in widget._options if val != Select.BLANK]
+            if name == "yt-file-skip" and opts:
+                player = self.query_one("#yt-skip", Select)
+                label = next(words(label) for label, val in player._options if val == player.value)
+                opts[0] = (label + (" · Player" if i18n.LANGUAGE == "en" else " · Плеер"), "player")
             if name == "detail-phase" and self.query_one("#tabs").active == "history":
                 opts = [(label, val) for label, val in opts if val in self.screen.recorded_phases]
                 if len(opts) < 2:
@@ -789,7 +804,12 @@ class Workspace(FlowApp):
         if name == "skip-options":
             from .skip import MODES
             data["facts"] = {"mode": MODES[self.query_one("#skip-mode", Select).value]}
-        if name in ("skip-summary", "skip-report"):
+        if name.startswith("yt-recent-"):
+            row = self.query_one("#youtube-view").history_rows[int(name[10:])]
+            data["facts"] = dict(videoID=row["id"], cover=row.get("cover", ""),
+                                 time=video_clock(row["at"]) + " / " + video_clock(row["duration"]))
+            data["progress"] = 1.0 if row.get("completed") else row["at"] / row["duration"]
+        if name in ("skip-summary", "skip-report", "yt-summary"):
             data.update(widget.native())
         if name == "save-heading":
             data["facts"] = download_facts(self)
@@ -921,6 +941,8 @@ class Workspace(FlowApp):
             video = self.handle(media) if media else None
             choices.append(("youtube", video))
             target.append(("youtube", video))
+            pane = self.query_one("#youtube-view")
+            target.append(("recent", pane.history_page, tuple(row["id"] for row in pane.history_rows)))
         for uid, (widget, keys) in self.actions.items():
             if widget.id == "cache-chart":
                 choices.append((uid, widget.parent.generation))
@@ -987,6 +1009,7 @@ class Workspace(FlowApp):
         if op == "visible":
             self.visible_panel = bool(request.get("value"))
             if not self.visible_panel:
+                self.cancel_add_preview()
                 self.workers.cancel_group(self, "audio-tracks")
             if self.visible_panel:
                 if self.prewarmed:

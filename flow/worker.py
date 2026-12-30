@@ -457,6 +457,16 @@ class Executor:
                     self.guard()
                     space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
                 from . import skip, skip_media
+                if not ready and skip.youtube_video_id(self.job["source"]):
+                    from .youtube_history import binding
+                    # Retain the initial generation across retries, even if the account changes.
+                    current_login = binding(self.job["source"])
+                    if self.options.get("youtube_ticket") and meta.get("flow_youtube_login") != current_login:
+                        # A stream prepared under a previous account cannot supply this download.
+                        self.options = dict(self.options, youtube_ticket="")
+                    if "flow_youtube_login" not in meta:
+                        meta["flow_youtube_login"] = current_login
+                        self.db.update(self.job["id"], meta=meta)
                 lookup = skip.begin(self)
                 path = ready or engines.video(self.job["source"], self.stage, dict(self.options, before_mux=before_mux),
                                               self.guard, self.progress)

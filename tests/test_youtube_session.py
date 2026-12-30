@@ -94,6 +94,15 @@ class FakeStream:
         self.urls = {k: f"{RELAY}/{k}.{t['ext']}" for k, t in tracks.items()}
         self.refresh, self.cache_mb, self.closed = refresh, cache_mb, False
 
+    def configure(self, video, policy, *, full):
+        self.policy = policy
+
+    def observe(self, metrics):
+        self.observed = metrics
+
+    def retire(self):
+        self.retired = True
+
     def snapshot(self):
         return {"cached": 75}
 
@@ -353,3 +362,43 @@ def test_local_history_uses_only_verified_uncut_downloads(tmp_path):
     Database().record(meta, str(file), 5, {})
     file.write_bytes(b"replacement")
     assert not history.local_video(file)
+
+
+def test_history_keeps_older_positions_and_deletes_every_page():
+    for i in range(73):
+        history._save(dict(id=f"{i:011d}", title="Example", at=21, duration=100))
+    assert history.resume("00000000000", 100) == 21
+    assert history.recent(6, 72)[0]["id"] == "00000000000"
+    history.clear()
+    assert history.recent() == [] and history.resume("00000000000", 100) == 0
+
+
+def test_verified_download_login_and_no_replay_on_account_switch(monkeypatch):
+    calls = []
+    monkeypatch.setattr(history, "youtube_browser", lambda _: "chrome")
+    monkeypatch.setattr(history, "mark_watched", lambda *args: calls.append(args) or True)
+    monkeypatch.setattr(history, "threading", SimpleNamespace(
+        Thread=lambda target, **kwargs: SimpleNamespace(start=target)))
+    stamp = history.binding(history.link(VIDEO))
+    tracked = history.Observation(VIDEO, "Test", downloaded=stamp)
+    old_stream = history.Observation(VIDEO, "Test", browser="chrome")
+    for i in range(41):
+        tracked("local", "movie", i / 10, 4)
+    assert calls == [(VIDEO, "chrome")]
+    history.new_login()
+    old_file = history.Observation(VIDEO, "Test", downloaded=stamp)
+    for i in range(41):
+        old_stream(history.ROOT, VIDEO, i / 10, 4)
+        old_file("local", "movie", i / 10, 4)
+    assert calls == [(VIDEO, "chrome")]
+    assert history.recent()[0]["completed"]
+
+
+def test_export_never_attributes_an_old_stream_to_new_login(media, tracks, tmp_path, monkeypatch):
+    monkeypatch.setattr(history, "youtube_browser", lambda _: "chrome")
+    source = history.link(media.video_id)
+    stamp = history.binding(source)
+    history.new_login()
+    jid, _ = session.enqueue(media, tracks, str(tmp_path), True, ticket="example", login=stamp)
+    meta = Database().get(jid)["meta"]
+    assert meta["flow_youtube_login"] == stamp != history.binding(source)

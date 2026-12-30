@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sqlite3
 import subprocess
 import threading
@@ -38,12 +39,56 @@ def _valid_rows(rows):
             and r["at"] <= r["duration"]]
 
 
-def recent():
-    return _valid_rows(Database().setting(KEY, []))
+def new_login():
+    # A local generation, never an email, cookie, account ID or browser path.
+    Database().set_setting("youtube_login_generation", secrets.token_hex(16))
+
+
+def binding(source):
+    browser = youtube_browser(source)
+    if browser not in ("chrome", "safari"):
+        return ""
+    return browser + ":" + str(Database().setting("youtube_login_generation", "initial"))
+
+
+def reporting():
+    return Database().setting("youtube_report_completed", True) is True
+
+
+def _migrate(conn):
+    old = conn.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
+    if old:
+        try:
+            rows = _valid_rows(json.loads(old[0]))
+        except (ValueError, RecursionError):
+            rows = []
+        conn.executemany("INSERT OR IGNORE INTO youtube_views VALUES (?,?)",
+                         [(r["id"], json.dumps(r)) for r in reversed(rows)])
+        conn.execute("DELETE FROM settings WHERE key=?", (KEY,))
+
+
+def recent(limit=LIMIT, offset=0):
+    with Database().connect() as conn:
+        if conn.execute("SELECT 1 FROM settings WHERE key=?", (KEY,)).fetchone():
+            conn.execute("BEGIN IMMEDIATE")
+            _migrate(conn)
+        rows = conn.execute("SELECT details FROM youtube_views ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                            (min(LIMIT, limit), offset))
+        return _valid_rows([json.loads(row[0]) for row in rows])
+
+
+def clear():
+    with Database().connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM settings WHERE key=?", (KEY,))
+        conn.execute("DELETE FROM youtube_views")
 
 
 def resume(video, duration):
-    entry = next((r for r in recent() if r["id"] == video), None)
+    with Database().connect() as conn:
+        row = conn.execute("SELECT details FROM youtube_views WHERE video=?", (video,)).fetchone()
+    rows = _valid_rows([json.loads(row[0])]) if row else recent()
+    entry = next((r for r in rows if r["id"] == video), None)
     if not entry or entry.get("completed") or entry["at"] >= duration:
         return 0
     return entry["at"]
@@ -52,13 +97,11 @@ def resume(video, duration):
 def _save(row):
     with Database().connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        old = conn.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
-        items = json.loads(old[0]) if old else []
-        group = [item for item in _valid_rows(items) if item["id"] != row["id"]]
-        conn.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (KEY, json.dumps([row, *group[:LIMIT-1]])))
+        _migrate(conn)
+        conn.execute("INSERT OR REPLACE INTO youtube_views VALUES(?,?)", (row["id"], json.dumps(row)))
 
 
-def local_video(path):
+def local_video(path, *, with_binding=False):
     """Do not infer account activity from a filename or a user-supplied tag."""
     path = Path(path)
     if path.is_symlink() or not path.is_file():
@@ -77,7 +120,10 @@ def local_video(path):
     if (not video or stat.st_size != row["size"] or stat.st_mtime > row["verified"] + 1
             or not isinstance(metadata, dict) or metadata.get("flow_skip_mode") == "cut"):
         return None
-    return video, row["title"] or video
+    result = video, row["title"] or video
+    if with_binding:
+        return (*result, metadata.get("flow_youtube_login", ""))
+    return result
 
 
 def mark_watched(video, browser):
@@ -97,15 +143,21 @@ def mark_watched(video, browser):
 
 
 class Observation:
-    """Keep exact local positions independent of single-playback opt-in reporting.
+    """Keep exact local positions independent of account reporting.
 
     Never send fractional progress. Only request a watched mark after playing
     most of the distinct timeline and reaching the tail in this session.
     """
 
-    def __init__(self, video, title, notify=None, *, browser=""):
+    def __init__(self, video, title, notify=None, *, browser="", downloaded="", login=None):
         self.video, self.title, self.notify = video, title, notify
-        self.browser = browser if browser in ("chrome", "safari") and youtube_browser(link(video)) == browser else ""
+        current = binding(link(video)) if browser or downloaded else ""
+        self.login = current if login is None else login
+        self.downloaded = bool(downloaded and current == downloaded)
+        if self.downloaded:
+            browser = current.partition(":")[0]
+        self.browser = browser if (browser and current == self.login and current.startswith(browser + ":")
+                                   and reporting()) else ""
         self.previous = self.wall = self.duration = None
         self.ranges = []
         self.reported = False
@@ -144,7 +196,7 @@ class Observation:
         # second. Always retain the final fractional sample and any replay.
         _save({"id": self.video, "title": self.title[:320], "at": pos,
                "duration": duration, "completed": end})
-        if root != ROOT or not self.browser or self.reported:
+        if (root != ROOT and not self.downloaded) or not self.browser or self.reported:
             return
         covered = self._coverage(old, pos)
         if end and covered >= .9 * duration:
@@ -153,7 +205,7 @@ class Observation:
 
     def _report(self):
         try:
-            ok = mark_watched(self.video, self.browser)
+            ok = reporting() and binding(link(self.video)) == self.login and mark_watched(self.video, self.browser)
         except (FlowError, OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
             ok = False
         if self.notify:

@@ -55,6 +55,124 @@ async def prepared(app, pilot):
     await pilot.pause()
 
 
+async def wait_until(pilot, ready):
+    async with asyncio.timeout(6):
+        while not ready():
+            await pilot.pause(.03)
+
+
+@pytest.mark.parametrize("details", [False, True])
+async def test_paste_shares_inflight_video_without_writes_or_review(single_video, monkeypatch, details):
+    app, probes, scans, reviews, _ = single_video
+    entered, release = threading.Event(), threading.Event()
+    read = catalog.json_run
+
+    def block(args, **kwargs):
+        entered.set()
+        release.wait(7)
+        return read(args, **kwargs)
+
+    monkeypatch.setattr(catalog, "json_run", block)
+    db = Database()
+    async with app.run_test(size=(120, 45)) as pilot:
+        await pilot.pause()
+        app.query_one("#sources").text = "https://youtu.be/demo0000000?si=SECRET"
+        try:
+            await wait_until(pilot, entered.is_set)
+            draft = app.add_preview
+            assert draft and not app.preparing and not app.results and not app.query_one("#selection").display
+            assert not scans and not reviews and not db.playlists() and not db.jobs()
+            if details:
+                app.analyze_sources()
+            else:
+                app.start_download()
+            app.cancel_add_preview()  # Hiding an already confirmed operation is safe.
+            assert app.preparing and not draft.cancel.is_set()
+        finally:
+            release.set()
+        await prepared(app, pilot)
+        assert len(scans) == len(probes) == len(db.playlists()) == 1
+        assert probes[0][-1] == link(0) and "--no-mark-watched" in probes[0] and "--skip-download" in probes[0]
+        assert "SECRET" not in json.dumps([draft.result, db.playlists(), db.jobs()])
+        assert len(reviews) == int(details)
+        if details:
+            assert not db.jobs()
+            app.start_download()
+        job, = db.jobs()
+        assert job["bytes_total"] == 563_000_000 and job["options"]["skip_mode"] == "smart"
+
+
+async def test_paste_only_for_single_secure_link_and_live_folder_check(single_video):
+    app, probes, scans, reviews, files = single_video
+    async with app.run_test(size=(120, 45)) as pilot:
+        await pilot.pause(.28)
+        for text in ("https://youtube.com/playlist?list=demo", link(0).replace("https:", "http:"),
+                     link(0) + "&v=demo0000001", link(0) + "\n" + link(1), "https://example.invalid/"):
+            app.query_one("#sources").text = text
+            await pilot.pause()
+            assert not app.add_preview and not probes
+        app.query_one("#sources").text = link(0)
+        await wait_until(pilot, lambda: app.add_preview and app.add_preview.ready.is_set())
+        assert not Database().playlists() and not Database().jobs() and not scans
+        name = "Sample [demo0000000] · Flow Skip.mkv"
+        files.append(dict(Path=name, Name=name, IsDir=False, Size=384_000_000))
+        app.start_download()
+        await prepared(app, pilot)
+        assert len(probes) == len(scans) == len(reviews) == 1
+        assert app.results[0]["state"] == "present" and not app.results[0]["selected"]
+        assert not Database().jobs()
+
+
+async def test_paste_cancels_draft_and_revalidates_quality_and_account(single_video, monkeypatch):
+    app, probes, scans, _, _ = single_video
+    save_config({"youtube_chrome_flow": True})
+    monkeypatch.setattr(catalog, "video_request", lambda source, cfg, fetch: fetch([]))
+    async with app.run_test(size=(120, 45)) as pilot:
+        await pilot.pause()
+        app.query_one("#sources").text = link(0) + "&t=2"
+        await wait_until(pilot, lambda: app.add_preview and app.add_preview.ready.is_set())
+        draft = app.add_preview
+        app.query_one("#quality").value = "720"
+        await wait_until(pilot, lambda: app.add_preview is not draft and app.add_preview.ready.is_set())
+        assert draft.cancel.is_set() and len(probes) == 2 and probes[1] != probes[0]
+        draft = app.add_preview
+        Database().set_setting("youtube_login_generation", "new")
+        app.start_download()
+        await prepared(app, pilot)
+        assert draft.cancel.is_set() and len(probes) == 3 and len(scans) == 1
+        job, = Database().jobs()
+        assert job["options"]["quality"] == "720"
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_cancel_pasted_request_before_and_after_confirmation(single_video, monkeypatch, explicit):
+    app, _, scans, _, _ = single_video
+    entered, stopped = threading.Event(), threading.Event()
+
+    def block(args, *, cancel, **kw):
+        entered.set()
+        for _ in range(100):
+            if cancel():
+                stopped.set()
+                break
+            stopped.wait(.05)
+        raise FlowError("cancelled")
+
+    monkeypatch.setattr(catalog, "json_run", block)
+    async with app.run_test(size=(120, 45)) as pilot:
+        await pilot.pause()
+        app.query_one("#sources").text = link(0) + "&t=2"
+        await wait_until(pilot, entered.is_set)
+        if explicit:
+            app.start_download()
+            app.cancel_preparation()
+        else:
+            app.query_one("#sources").text = ""
+        await wait_until(pilot, stopped.is_set)
+        assert not app.preparing and not app.add_preview and not app.results and not scans
+        assert not Database().playlists() and not Database().jobs()
+
+
 @pytest.mark.parametrize("details,manual", [(False, False), (True, False), (False, True)])
 async def test_single_video_one_probe_never_discards_track_or_skip_choices(single_video, details, manual):
     app, probes, scans, reviews, _ = single_video

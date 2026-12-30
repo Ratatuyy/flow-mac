@@ -261,7 +261,7 @@ class YouTubeSetup(YouTubeDialog):
                     with Collapsible(title=_t("Зачем подключать Chrome?"), id="setup-youtube-help"):
                         yield Static(_t("Flow откроет отдельный профиль Chrome. Синхронизация не нужна. После входа Chrome можно закрыть. Если macOS запросит доступ, выберите только предложенную папку профиля."))
                         yield Static(_t("Проверка запросит данные ролика без скачивания. Если включить «Сразу использовать вход Chrome», Flow применит профиль к каждой ссылке на видео YouTube. Иначе сначала попробует без входа. YouTube может ограничить аккаунт."), classes="muted")
-                        yield Static(_t("Настроить вход позже можно в разделе «Настройки» → «Диагностика»."), classes="muted")
+                        yield Static(_t("Настроить вход позже можно в разделе «Настройки» → «YouTube и диагностика»."), classes="muted")
                     if not check_first:
                         yield from account_actions
                     label = (_t("Сразу использовать вход Chrome") if linked else

@@ -73,6 +73,22 @@ def manager_with_properties():
     return manager, values, calls
 
 
+def test_seekable_ranges_are_observed_not_interpolated_over_gaps():
+    player, props, _ = manager_with_properties()
+    player.playback_snapshot('cloud:', 'own.mp4')
+    props['demuxer-cache-state']['seekable-ranges'] = [
+        {'start': 50, 'end': 100}, {'start': -.02, 'end': 2}, {'start': 54, 'end': 112},
+        {'start': 590, 'end': 604}, {}, {'start': 125, 'end': 118}, {'start': 114, 'end': float('nan')},
+    ]
+    player.sample()
+    snapshot = player.playback_snapshot('cloud:', 'own.mp4')
+    assert snapshot['ranges'] == [[0, 2], [50, 112], [590, 600]]
+    assert not snapshot['remaining_cached']
+    props['demuxer-cache-state'].pop('seekable-ranges')
+    player.sample()
+    assert not player.playback_snapshot('cloud:', 'own.mp4')['ranges']
+
+
 def test_player_sampling_is_opt_in_read_only_and_snapshot_never_polls():
     manager, props, calls = manager_with_properties()
     manager.sample()

@@ -34,10 +34,11 @@ from textual.widgets import (
 )
 from . import __version__
 from .catalog import analyze, audit, compare_or_wait, episode, folder_key, import_library, output_name, upload_item, video_details, size_details, suggested_folder
+from .catalog import remember_analysis
 from .config import config, pretty_bytes, save_config
 from .db import ACTIVE, Database, STATES
 from .dialogs import choose_folder, choose_file
-from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume
+from .safety import FlowError, destination, join, remote, safe_relative, synced, volume_identity, planned_volume, redacted
 from .source_issues import explain, temporary_failure, youtube_video_id
 from .audio import selection_for
 from .storage import entry_order, listing, mkdir, remotes
@@ -58,6 +59,36 @@ from .i18n import translate as _t, OTHER_LANGUAGE, set_language
 
 
 from . import skip, skip_view
+
+
+class AddPreview:
+    """A single-use, in-memory read shared by a paste and the ensuing click."""
+
+    def __init__(self, source, key):
+        self.source = source
+        self.key = key
+        self.started = False
+        self.cancel = threading.Event()
+        self.ready = threading.Event()
+        self.result = None
+        self.error = None
+        self.expires = time.monotonic() + 90
+
+    def fetch(self, link, settings):
+        try:
+            if not self.cancel.is_set():
+                self.result = analyze(link, cancel=self.cancel.is_set, preview=settings, remember=False)
+        except FlowError as exc:
+            # Don't retain tracebacks holding extractor output or repeat a
+            # challenge immediately if the user clicks during the request.
+            self.error = redacted(str(exc))
+            self.expires = time.monotonic() + 5
+        except Exception:
+            # An optional read must never affect the app or hide a real error
+            # from the normal foreground path.
+            pass
+        finally:
+            self.ready.set()
 
 
 class FormScroll(VerticalScroll):
@@ -797,6 +828,9 @@ class FlowApp(App):
     def __init__(self, sources=None, upload=False):
         super().__init__()
         self.sources = sources or []
+        self.add_preview = None
+        self.add_preview_timer = None
+        self.add_preview_text = "\n".join(self.sources)
         self.upload_mode = upload
         from .setup_view import first_run
         self.show_welcome = (os.environ.pop("FLOW_OPEN_SETUP", "") == "1" or first_run()) and not self.sources
@@ -1134,6 +1168,8 @@ class FlowApp(App):
         if not self.is_running or not self.screen_stack:
             return
         self.refresh_bindings()
+        if event.pane.id != "new":
+            self.cancel_add_preview()
         if event.pane.id == 'library':
             self.query_one('#watch-browser', WatchBrowser).activate()
         elif event.pane.id == 'youtube':
@@ -1197,6 +1233,7 @@ class FlowApp(App):
         prefs.remember(theme=name)
 
     def on_unmount(self):
+        self.cancel_add_preview()
         self.analysis_cancel.set()
         self.size_cancel.set()
         if not self.companion and not config()["background"]:
@@ -1205,6 +1242,7 @@ class FlowApp(App):
             stop_service("worker")
 
     def action_quit_flow(self):
+        self.cancel_add_preview()
         self.analysis_cancel.set()
         self.size_cancel.set()
         if not self.companion and not config()["background"]:
@@ -1377,6 +1415,7 @@ class FlowApp(App):
         self.query_one("#new-form").scroll_home(animate=False)
 
     def clear_submission_fields(self, cfg):
+        self.cancel_add_preview()
         self.query_one(skip_view.Options).reset_options(cfg)
         self.size_cancel.set()
         self.analysis_cancel.set()
@@ -1435,6 +1474,8 @@ class FlowApp(App):
     @on(Select.Changed, "#source-kind")
     def source_kind_changed(self, event):
         if event.value != Select.BLANK:
+            if event.value != "link":
+                self.cancel_add_preview()
             self.set_analysis_problem(None)
             boxes = list(self.query(".variant-row Checkbox"))
             if event.value in ("cloud", "upload") and self.other_profiles is None:
@@ -1471,18 +1512,25 @@ class FlowApp(App):
     @on(Select.Changed, "#quality, #container, #mode, #audio-format")
     def option_changed(self, event):
         self.refresh_download_summary()
-        if self.results and event.select.id in ("quality", "audio-format"):
-            self.start_sizes()
+        if event.select.id in ("quality", "audio-format"):
+            if self.results:
+                self.start_sizes()
+            elif self.add_preview:
+                self.schedule_add_preview()
 
     @on(Checkbox.Changed, "#audio-only")
     def audio_size_changed(self):
         self.refresh_source_ui()
         if self.results:
             self.start_sizes()
+        elif self.add_preview:
+            self.schedule_add_preview()
 
     @on(Input.Changed, "#audio-language, #format-id")
     def format_size_changed(self):
         if not self.results:
+            if self.add_preview:
+                self.schedule_add_preview()
             return
         self.size_cancel.set()
         self.size_marker = None
@@ -2173,6 +2221,8 @@ class FlowApp(App):
     def source_changed(self, event):
         if event.text_area.is_attached and self.screen_stack:
             self.show_youtube_link()
+        edited = event.text_area.text != self.add_preview_text
+        self.add_preview_text = event.text_area.text
         if (not self.is_running or not self.screen_stack or not event.text_area.is_attached
                 or not self.query("#series") or event.text_area.text == self.analysis_source):
             return
@@ -2206,6 +2256,8 @@ class FlowApp(App):
                 self.query_one("#source-kind", Select).value = inferred
         self.query_one("#selection").display = False
         self.refresh_source_ui()
+        if edited:
+            self.schedule_add_preview()
 
     @on(Select.Changed, "#favorite")
     def favorite_changed(self, event):
@@ -2406,7 +2458,9 @@ class FlowApp(App):
         fields = ("quality", "audio_only", "audio_format", "preferred_audio", "format_id",
                   "cookie_file", "youtube_safari", "youtube_chrome_flow", "youtube_chrome_first")
         tracks = tuple(sorted((key, tuple(value)) for key, value in self.audio_selections.items()))
-        return tuple(str(options.get(k) or "") for k in fields) + (tracks,)
+        login = Database().setting("youtube_login_generation") if (
+            options.get("youtube_chrome_flow") or options.get("youtube_safari")) else None
+        return tuple(str(options.get(k) or "") for k in fields) + (tracks, self.query_one(Preferences).youtube_revision, login)
 
     def cache_size(self, source, key, info):
         self.size_cache[(source, key)] = (time.monotonic(), info)
@@ -2566,6 +2620,58 @@ class FlowApp(App):
             Text(_t("Список сохранён. Не удалось проверить новую папку: ") + error)
         )
 
+    def cancel_add_preview(self):
+        if self.add_preview_timer:
+            self.add_preview_timer.stop()
+            self.add_preview_timer = None
+        if self.add_preview:
+            self.add_preview.cancel.set()
+            self.add_preview = None
+
+    def add_preview_source(self):
+        if (self.preparing or self.results or self.upload_mode or not self.visible_panel
+                or len(self.screen_stack) != 1 or self.query_one("#tabs", TabbedContent).active != "new"
+                or self.query_one("#source-kind", Select).value != "link"):
+            return ""
+        return single_youtube(self.query_one("#sources", TextArea).text)
+
+    def schedule_add_preview(self):
+        source = self.add_preview_source()
+        if not source:
+            self.cancel_add_preview()
+            return
+        key = self.size_key(self.size_options())
+        current = self.add_preview
+        if current and current.source == source and current.key == key and time.monotonic() < current.expires:
+            return
+        self.cancel_add_preview()
+        self.add_preview = draft = AddPreview(source, key)
+
+        def begin():
+            if self.add_preview is not draft:
+                return
+            if self.add_preview_source() != source:
+                self.cancel_add_preview()
+                return
+            settings = self.size_options()
+            if self.size_key(settings) != key:
+                self.cancel_add_preview()
+                return
+            settings["audio_tracks"] = selection_for(self.audio_selections, source)
+            draft.started = True
+            self.add_preview_timer = self.set_timer(90, expire)
+            self.fetch_add_preview(draft, self.query_one("#sources", TextArea).text.strip(), settings)
+
+        def expire():
+            if self.add_preview is draft:
+                self.cancel_add_preview()
+
+        self.add_preview_timer = self.set_timer(.2, begin)
+
+    @work(thread=True, group="add-preview")
+    def fetch_add_preview(self, draft, link, settings):
+        draft.fetch(link, settings)
+
     def analyze_sources(self, autostart=False, *, only=None):
         if self.preparing:
             return
@@ -2610,8 +2716,20 @@ class FlowApp(App):
         if not self.upload_mode and all(map(youtube_video_id, targets)):
             settings = self.size_options()
             preview = (settings, self.size_key(settings), self.audio_selections.copy())
+        draft = self.add_preview
+        if (draft and draft.started and preview and only is None and len(entries) == 1
+                and draft.source == single_youtube(raw) and draft.key == preview[1]
+                and time.monotonic() < draft.expires):
+            # Transfer cancellation ownership to the foreground operation.
+            # Hiding the panel no longer cancels a confirmed download.
+            self.add_preview = None
+            self.analysis_cancel = draft.cancel
+        else:
+            draft = None
+        self.cancel_add_preview()
         self._analyze_sources(marker, entries[only] if only is not None else raw,
-                              self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel, preview)
+                              self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel, preview,
+                              draft)
 
     def refresh_preparation(self):
         if self.preparing and self.query("#analysis-status"):
@@ -2695,7 +2813,7 @@ class FlowApp(App):
             self.enqueue()
 
     @work(thread=True, exclusive=True, group="analysis")
-    def _analyze_sources(self, marker, raw, raw_dest, options, autostart, cancel, preview=None):
+    def _analyze_sources(self, marker, raw, raw_dest, options, autostart, cancel, preview=None, draft=None):
         source = ""
         pool = None
         stop = threading.Event()
@@ -2710,6 +2828,21 @@ class FlowApp(App):
             if preview:
                 kwargs["preview"] = {**preview[0], "audio_tracks": selection_for(preview[2], link)}
             try:
+                if draft:
+                    while not draft.ready.wait(.05):
+                        if cancelled():
+                            return
+                    if cancelled():
+                        return
+                    current_key = self.app.call_from_thread(lambda: self.size_key(self.size_options()))
+                    if cancelled():
+                        return
+                    if draft.key == current_key:
+                        if draft.error:
+                            raise FlowError(draft.error)
+                        if draft.result is not None:
+                            remember_analysis(draft.source, draft.result)
+                            return draft.result
                 return analyze(link, cancel=cancelled, **kwargs)
             except FlowError as exc:
                 # Retry only interrupted metadata reads, never a login challenge.
@@ -3382,6 +3515,8 @@ class FlowApp(App):
         self.notify(_t('Выбрано аудиодорожек: {}').format(len(result)) if result else _t("Аудио: автовыбор"))
         if self.results:
             self.start_sizes()
+        elif self.add_preview:
+            self.schedule_add_preview()
 
     @work(thread=True)
     def formats(self):

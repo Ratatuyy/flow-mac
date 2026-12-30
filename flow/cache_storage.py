@@ -206,6 +206,15 @@ def _walk(result, kind, directory, folder, busy):
     elif not nested and kind == "offline" and len(folder) == 1 and re.fullmatch("[a-f0-9]{64}", folder[0]):
         if original := _offline(directory, files, result):
             include((files["video"], files["state.json"]), original)
+    elif kind == "browser" and not folder:
+        from .youtube_buffer import CACHE_NAME, MAGIC
+        if item := files.get(CACHE_NAME):
+            try:
+                with _open(directory, item) as fd:
+                    if os.read(fd, len(MAGIC)) == MAGIC:
+                        include((item,))
+            except (OSError, ValueError):
+                pass  # Active playback or a changed file remains protected.
     elif not nested and kind == "browser" and _batch(directory, folder, files):
         include(tuple(files.values()))
 

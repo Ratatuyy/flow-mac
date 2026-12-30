@@ -200,16 +200,29 @@ class PlayerSync:
         current_position, old_position = number(position), number(previous.get('position'))
         advanced = current_position is not None and old_position is not None and current_position > old_position + .05
         has_played = previous.get('has_played', False) or (advanced and buffering is False and paused is False)
+        # mpv knows packet timestamps. Byte offsets cannot accurately describe
+        # a seek in variable-rate video, especially with separate audio.
+        segments = []
+        ranges = cache.get('seekable-ranges')
+        for region in ranges if isinstance(ranges, list) else []:
+            if not isinstance(region, dict):
+                continue
+            start, end = region.get('start'), number(region.get('end'))
+            if type(start) not in (int, float) or not math.isfinite(start) or end is None:
+                continue
+            start = max(0., start)
+            end = min(end, number(duration) or end)
+            if start < end:
+                segments.append([start, end])
+        merged = []
+        for start, end in sorted(segments):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
         remaining_cached = False
         if cache.get('eof-cached') and current_position is not None and number(duration) is not None:
-            ranges = cache.get('seekable-ranges', [])
-            for region in ranges if isinstance(ranges, list) else []:
-                if not isinstance(region, dict):
-                    continue
-                start, end = number(region.get('start')), number(region.get('end'))
-                if start is not None and end is not None and start <= current_position + .1 and end >= duration - 1:
-                    remaining_cached = True
-                    break
+            remaining_cached = any(start <= current_position + .1 and end >= duration - 1 for start, end in merged)
         # Optional mpv counters. A cache stall and a missed frame are
         # different problems. Do not estimate either from the transfer speed.
         value = {'sampled': now, 'dropped': number(get('frame-drop-count')),
@@ -218,7 +231,7 @@ class PlayerSync:
                  'reserve_peak': peak, 'buffer_bytes': number(cache.get('fw-bytes')),
                  'input_speed': number(cache.get('raw-input-rate')), 'idle': cache.get('idle'),
                  'eof': cache.get('eof-cached'), 'paused': paused, 'buffering': buffering,
-                 'remaining_cached': remaining_cached,
+                 'remaining_cached': remaining_cached, 'ranges': merged,
                  'has_played': has_played, 'stalls': stalls if buffering is not None else None,
                  'width': number(video.get('w')), 'height': number(video.get('h'))}
         with self.metrics_lock:

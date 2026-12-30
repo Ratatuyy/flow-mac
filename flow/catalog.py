@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from .config import tool, config
 from .db import Database
-from .process import json_run, video_request
+from .process import PUBLIC_YOUTUBE, json_run, video_request
 from .safety import FlowError, filename, join, redacted, url, remote
 from .source_issues import youtube_video_id
 from .skip import SUFFIXES, mode_for
@@ -201,7 +201,11 @@ def _youtube_record(data, video_id):
     return record
 
 
-def analyze(source: str, *, cancel=None, preview=None):
+def remember_analysis(source, result):
+    Database().remember_playlist(source, {"title": result["title"], "id": result["id"]}, result["items"])
+
+
+def analyze(source: str, *, cancel=None, preview=None, remember=True):
     kind = classify(source)
     if kind == "video":
         from .engines import video_format_args
@@ -212,12 +216,16 @@ def analyze(source: str, *, cancel=None, preview=None):
         probe = preview is not None and bool(video_id)
         flags = ["--no-playlist"] if video_id else []
         request_url = source
-        if video_id and "list" in parse_qs(urlsplit(source).query, keep_blank_values=True):
+        if video_id and (not remember or "list" in parse_qs(urlsplit(source).query, keep_blank_values=True)):
             request_url = "https://www.youtube.com/watch?v=" + video_id
+        if not remember:
+            flags.append("--no-mark-watched")
         if probe:
             flags.extend(video_format_args(preview))
 
         def fetch(cookie_args):
+            if not remember and video_id and "--use-extractors" not in cookie_args:
+                cookie_args = [*PUBLIC_YOUTUBE, *cookie_args]
             return json_run(
                 [
                     tool("yt-dlp"),
@@ -278,7 +286,8 @@ def analyze(source: str, *, cancel=None, preview=None):
             "items": items,
             "is_playlist": "entries" in data,
         }
-        Database().remember_playlist(source, {"title": result["title"], "id": result["id"]}, items)
+        if remember:
+            remember_analysis(source, result)
         if probe and details.get("formats"):
             # Keep derived facts out of the stored catalog and the job options.
             result["preview"] = size_from_details(items[0], preview, details)

@@ -131,6 +131,9 @@ def open_signin(*, change_account=False, video_id="", second=0):
                        stderr=subprocess.DEVNULL, check=True, timeout=10)
     except subprocess.SubprocessError:
         raise FlowError(_t("Не удалось открыть отдельный профиль Chrome для Flow.")) from None
+    if app and not video_id:
+        from .youtube_history import new_login
+        new_login()
 
 
 def account_message(name):

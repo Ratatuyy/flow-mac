@@ -15,12 +15,8 @@ from .i18n import translate as _t
 from .player_sync import PlayerSync
 from .safety import FlowError, destination, planned_volume
 from .youtube_media import resolve
+from .youtube_buffer import BUFFERS, BufferPolicy
 from .youtube_stream import Stream
-
-
-# Target seconds, upper bounds in MiB for the decoder and our reusable range cache.
-BUFFERS = {"auto": (90, 128, 32), "short": (15, 48, 8),
-           "long": (300, 256, 64), "large": (900, 384, 128)}
 
 
 @dataclass(frozen=True)
@@ -30,6 +26,7 @@ class DownloadPlan:
     choice: tuple
     mode: str
     delay: int = 0
+    markers: str = ""
 
 
 class PlaybackDelay:
@@ -58,11 +55,13 @@ class PlaybackDelay:
         return self.remaining <= 0
 
 
-def stream_options(title, mode):
-    seconds, memory, _ = BUFFERS[mode]
+def stream_options(title, mode, policy=None):
+    policy = policy or BufferPolicy.load(mode)
+    seconds, memory = policy.maximum, BUFFERS[mode][1]
     return {"force-media-title": title[:180], "cache": "yes", "cache-secs": str(seconds),
             "demuxer-readahead-secs": str(seconds), "demuxer-max-bytes": str(memory * 1024**2),
-            "cache-pause-initial": "yes", "cache-pause-wait": "1", "network-timeout": "45",
+            "cache-pause-initial": "yes", "cache-pause": "yes", "cache-pause-wait": str(policy.minimum),
+            "cache-on-disk": "no", "network-timeout": "45",
             "ytdl": "no", "save-position-on-quit": "no", "pause": "yes"}
 
 
@@ -84,7 +83,7 @@ def selector(tracks):
     return "+".join(ids)
 
 
-def enqueue(media, tracks, folder, smart, ticket="", *, mode=None):
+def enqueue(media, tracks, folder, smart, ticket="", *, mode=None, markers="", login=None):
     from .catalog import output_name
     source = history.link(media.video_id)
     cfg = config()
@@ -94,6 +93,8 @@ def enqueue(media, tracks, folder, smart, ticket="", *, mode=None):
     amount = entry(media, tracks)["Size"]
     meta = dict(id=media.video_id, webpage_url=source, title=media.title, duration=media.duration,
                 extractor_key="Youtube", _size={"bytes": amount, "approximate": True})
+    if ticket and login is not None:
+        meta["flow_youtube_login"] = login
     sub = tracks.get("sub", {}).get("format_id", "")
     if not re.fullmatch(r"(auto:)?[A-Za-z0-9_-]{0,50}", sub):
         raise FlowError(_t("Выбранная дорожка или качество недоступны. Очистите поле и вставьте ссылку ещё раз."))
@@ -104,6 +105,8 @@ def enqueue(media, tracks, folder, smart, ticket="", *, mode=None):
                    expected_bytes=amount, youtube_duration=media.duration, youtube_ticket=ticket,
                    skip_mode=mode if mode in skip.MODES else "smart" if smart else "original",
                    **{"skip_" + key: cfg["skip_" + key] for key in skip.CATEGORIES})
+    if markers and options["skip_mode"] != "original":
+        options.update(json.loads(markers))
     output_name(meta, options)
     match = ("format_id", "subtitles", "youtube_auto_sub", "skip_mode")
     with db.connect() as conn:
@@ -111,14 +114,17 @@ def enqueue(media, tracks, folder, smart, ticket="", *, mode=None):
                 "SELECT id,options FROM jobs WHERE kind='video' AND source=? AND dest=? "
                 "AND state NOT IN ('done','cancelled')", (source, folder)):
             previous = json.loads(saved)
-            if all(previous.get(key) == options[key] for key in match):
+            if (all(previous.get(key) == options[key] for key in match)
+                    and previous.get("skip_excluded", []) == options.get("skip_excluded", [])
+                    and (not markers or previous.get("skip_snapshot") == options.get("skip_snapshot"))):
                 return jid, False
     return db.add("video", source, media.title, folder, options, meta), True
 
 
 class Session:
-    def __init__(self, media, choice, buffer, smart, notify=None):
+    def __init__(self, media, choice, buffer, smart, notify=None, *, policy=None):
         self.media, self.choice, self.buffer, self.smart = media, choice, buffer, smart
+        self.policy = policy or BufferPolicy.load(buffer)
         self.source = history.link(media.video_id)
         self.tracks = media.select(*choice)
         self.entry = entry(media, self.tracks)
@@ -128,6 +134,8 @@ class Session:
         self.notice = ""
         self.notify = notify
         self.browser = ""
+        self.login = None
+        self.skip_options = {}
         self.warmup = None
         self.download = None
         self.start_at = 0
@@ -162,14 +170,18 @@ class Session:
             self._lease = handoff.hold_playback(HOME)
             factory = self.warmup.take if self.warmup else Stream
             self.stream = factory(self.tracks, self.refresh, cache_mb=BUFFERS[self.buffer][2])
+            self.stream.configure(self.media.video_id, self.policy, full=self.buffer == "maximum")
             self.player = PlayerSync(streaming=True)
             self.player.on_position = history.Observation(self.media.video_id, self.media.title, self.notify,
-                                                         browser=self.browser)
-            if self.smart:
+                                                         browser=self.browser, login=self.login)
+            if "skip_snapshot" in self.skip_options:
+                self._marks = self.skip_options["skip_snapshot"]
+                self._marks_ready.set()
+            elif self.smart:
                 # SponsorBlock and IINA can start together. Never hold up the
                 # first frame indefinitely if the optional service is offline.
                 threading.Thread(target=self._fetch_marks, name="Flow Skip", daemon=True).start()
-            options = stream_options(self.media.title, self.buffer)
+            options = stream_options(self.media.title, self.buffer, self.policy)
             self.player.open(history.ROOT, self.media.video_id, self.stream.urls["video"], self.start_at,
                              stream_options=options, start_stream=self.attach)
             self.player.playback_snapshot(history.ROOT, self.media.video_id)
@@ -224,7 +236,7 @@ class Session:
         if raw is None:
             self.notice = _t("SponsorBlock недоступен. Видео открыто без пропуска.")
             return
-        report = skip.report(self.media.video_id, self.media.duration, config(), raw)
+        report = skip.report(self.media.video_id, self.media.duration, config() | self.skip_options, raw)
         if not report["segments"]:
             return
         # Scope marker data to this one random relay path. No credentials or
@@ -235,21 +247,24 @@ class Session:
         except FlowError:
             self.notice = _t("Установите последнюю версию Flow Skip в IINA.")
 
-    def save(self, folder, *, mode=None):
+    def save(self, folder, *, mode=None, markers=""):
         from .youtube_reuse import Share
         with self._share_lock:
             if self.share is None and not self.closed.is_set():
                 self.share = Share(self.stream, self.media.video_id, self.tracks)
             ticket = self.share.ticket if self.share else ""
-        jid, created = enqueue(self.media, self.tracks, folder, self.smart, ticket, mode=mode)
+        jid, created = enqueue(self.media, self.tracks, folder, self.smart, ticket, mode=mode, markers=markers, login=self.login)
         self.saved_job = jid
         return jid, created
 
     def snapshot(self):
-        return {"player": self.player.playback_snapshot(history.ROOT, self.media.video_id),
-                "transfer": self.stream.snapshot()}
+        player = self.player.playback_snapshot(history.ROOT, self.media.video_id)
+        self.stream.observe(player)
+        return {"player": player, "transfer": self.stream.snapshot()}
 
     def finished(self):
+        if self.stream:
+            self.stream.retire()
         if self._lease:
             self._lease.close()
             self._lease = None

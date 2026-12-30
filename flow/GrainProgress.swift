@@ -988,20 +988,22 @@ extension EnvironmentValues {
     }
 }
 
-// Release builds report sparse milestones. Only ease these between actual
-// readings. Regular file downloads continue to track each sample directly.
-struct ReleaseBar: View, Animatable {
-    var progress: Double
+// Updates always use the classic 5 pt track, independent of the user's
+// download style. Keep the fill mounted at zero until a real reading arrives.
+struct ReleaseBar: View {
+    let progress: Double
     let tint: Color
-
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var measured: Double? { progress > 0 ? min(1, progress) : nil }
 
     var body: some View {
-        TransferBar(fraction: measured, tint: tint)
+        ZStack {
+            ClassicBar(fraction: measured ?? 0, tint: tint)
+                .opacity(measured == nil ? 0 : 1)
+            if measured == nil { ActivityLine(tint: tint).transition(.opacity) }
+        }.frame(height: 5)
+            .animation(reduced ? nil : .easeInOut(duration: 0.18), value: measured == nil)
+            .accessibilityHidden(true)
     }
 }
 

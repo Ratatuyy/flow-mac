@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import secrets
 import socket
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -16,15 +17,26 @@ import httpx
 from .i18n import translate as _t
 from .playback_stats import PlaybackStats
 from .safety import FlowError
+from .youtube_buffer import DiskBuffer, PAGE as _PAGE
 
 # Deliver small pages as soon as they arrive, in larger, pooled CDN requests.
-_PAGE = 128 * 1024
 _WINDOW = 4 * 1024**2
 _SUB_LIMIT = 4 * 1024**2
 _RANGE = re.compile(r"bytes=([0-9]{0,19})-([0-9]{0,19})", re.I)
 _CONTENT = re.compile(r"bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})", re.I)
 _MIME = {"mp4": "video/mp4", "m4a": "audio/mp4", "webm": "video/webm", "vtt": "text/vtt"}
 _ALLOWED = {"accept", "accept-language", "user-agent"}
+
+
+def _media_priority(response, enabled):
+    # Darwin sys/socket.h: SO_NET_SERVICE_TYPE, NET_SERVICE_TYPE_AV / BE.
+    # Best effort only. Reset a pooled socket when playback catches up.
+    if sys.platform == "darwin":
+        with suppress(AttributeError, OSError, ValueError, TypeError):
+            stream = response.extensions.get("network_stream")
+            if stream:
+                sock = stream.get_extra_info("socket")
+                sock.setsockopt(socket.SOL_SOCKET, 0x1116, 6 if enabled else 0)
 
 
 def _failure():
@@ -101,6 +113,12 @@ class Stream:
         self._cache = OrderedDict()
         self._cached = self._epoch = 0
         self._limit = _cache_limit(cache_mb)
+        self._policy = self._disk = None
+        self._retired = threading.Event()
+        self._accelerated = self._priority = self._preparing_all = False
+        self._full = False
+        self._ahead = threading.BoundedSemaphore(2)
+        self._last_player = None
         self._stats = PlaybackStats()
         self._stats.source("stream", "youtube", None)
         # Use the low-level pool so httpx never logs a signed URL at INFO,
@@ -155,11 +173,121 @@ class Stream:
             self._listen()
         return self
 
+    def configure(self, video_id, policy, *, full=False):
+        """Enable storage only after Play, never while a link is being edited."""
+        with self._lock:
+            self._policy = policy
+            self._priority = policy.priority
+            self._accelerated = policy.adaptive
+        try:
+            self._attach_disk(video_id, full)
+        except BlockingIOError:
+            # Open the new movie first. The previous IINA session releases
+            # its lease only *after* this player successfully starts.
+            with suppress(RuntimeError):
+                threading.Thread(target=self._retry_disk, args=(video_id, full),
+                                 name="Flow video cache handover", daemon=True).start()
+
+    def _retry_disk(self, video_id, full):
+        for delay in (.25, .5, 1, 2, 3, 5, 10, 15):
+            if self._retired.wait(delay):
+                return
+            try:
+                self._attach_disk(video_id, full)
+                return
+            except BlockingIOError:
+                continue
+
+    def _attach_disk(self, video_id, full):
+        store = DiskBuffer.open(self._policy, video_id, report_busy=True)
+        with self._lock:
+            if self._retired.is_set():
+                if store:
+                    store.close(wait=False)
+                return
+            self._disk = store
+            self._full = bool(full and store)
+            if store:
+                for (name, offset), data in self._cache.items():
+                    store.submit(name, offset, data, self._tracks[name])
+
+    def observe(self, player):
+        """Respond to real player pressure, not a low speed on a full buffer."""
+        with self._lock:
+            if self._retired.is_set() or not self._policy or not player.get("fresh"):
+                return
+            policy = self._policy
+            previous, self._last_player = self._last_player, player
+            reserve = player.get("reserve")
+            active = player.get("state") == "playing" and not player.get("paused")
+            low = min(policy.maximum * .5, max(policy.minimum * 2, 5))
+            high = min(policy.maximum * .9, max(policy.minimum * 4, 12))
+            if not active or player.get("remaining_cached"):
+                pressure = False
+            elif player.get("buffering") or reserve is None or reserve < low:
+                pressure = True
+            else:
+                earlier = (previous or {}).get("reserve")
+                falling = earlier is not None and reserve <= earlier - .5
+                pressure = reserve < high and (self._accelerated or self._priority or falling)
+            self._accelerated = policy.adaptive and pressure
+            self._priority = policy.priority and pressure
+            if self._full and active and self._disk and all(
+                    t["size"] for key, t in self._tracks.items() if key != "sub"):
+                self._full = False
+                self._preparing_all = True
+                try:
+                    threading.Thread(target=self._prepare_all, name="Flow YouTube buffer", daemon=True).start()
+                except RuntimeError:
+                    self._preparing_all = False
+
+    def _prepare_all(self):
+        # At most one extra range at a time. Alternate by relative position
+        # so a video larger than the limit also gets its matching audio.
+        try:
+            with self._lock:
+                sizes = {k: t["size"] for k, t in self._tracks.items() if k != "sub"}
+                store = self._disk
+            if not store:
+                return
+            offsets = dict.fromkeys(sizes, 0)
+            budget = store.capacity
+            while offsets and budget >= _PAGE and not self._retired.is_set():
+                if store.full or store.failed:
+                    break
+                if self._priority or store.writes.qsize() > 8:
+                    self._retired.wait(.15)
+                    continue
+                name = min(offsets, key=lambda key: offsets[key] / sizes[key])
+                offset = offsets[name]
+                stop = min(sizes[name], offset + min(_WINDOW, budget))
+                data = self._page(name, offset, stop, background=True)
+                if not data:
+                    break
+                if not store.contains(name, offset) and not self._retired.is_set():
+                    # Revisit hot RAM pages that arrived before disk handover.
+                    store.submit(name, offset, data, self._track(name))
+                offsets[name] += len(data)
+                budget -= _PAGE
+                if offsets[name] >= sizes[name]:
+                    del offsets[name]
+        except (FlowError, OSError, RuntimeError):
+            pass  # The optional fill must never interrupt the player's own request.
+        finally:
+            self._preparing_all = False
+
     def snapshot(self):
         result = self._stats.snapshot("stream")
         with self._lock:
             sizes = [track["size"] for key, track in self._tracks.items() if key != "sub"]
             result.update(size=sum(sizes) if all(sizes) else 0, cached=self._cached)
+            if self._policy:
+                disk = self._disk
+                result.update(minimum=self._policy.minimum, maximum=self._policy.maximum,
+                              target=self._policy.maximum, adaptive=self._policy.adaptive,
+                              priority=self._policy.priority, accelerated=self._accelerated,
+                              preparing_all=self._preparing_all, disk_limit=disk.capacity if disk else 0,
+                              disk_cached=disk.current if disk else 0, disk_full=bool(disk and (disk.full or disk.failed)))
         return result
 
     def clear_cache(self):
@@ -168,7 +296,20 @@ class Stream:
             self._cache.clear()
             self._cached = 0
 
+    def retire(self):
+        """IINA ended. Let an existing export finish without retaining media."""
+        with self._lock:
+            if self._retired.is_set():
+                return
+            self._retired.set()
+            self._accelerated = self._priority = False
+            disk, self._disk = self._disk, None
+            self.clear_cache()
+        if disk:
+            disk.close(wait=False)
+
     def close(self):
+        self.retire()
         with self._lock:
             if self._closed.is_set():
                 return
@@ -229,6 +370,7 @@ class Stream:
             req = httpx.Request("GET", url, headers=headers, extensions={"timeout": timeout.as_dict()})
             with closing(self._pool.handle_request(req)) as response:
                 if response.status_code not in (301, 302, 303, 307, 308):
+                    _media_priority(response, self._priority)
                     yield response
                     return
                 url = _url(name, response.headers.get("location", ""))
@@ -303,7 +445,7 @@ class Stream:
                     break
         raise _failure()
 
-    def _fill(self, name, claims, stop, epoch, prime=False):
+    def _fill(self, name, claims, stop, epoch, prime=False, speculative=False):
         # Read independently of the local socket. A paused IINA process must
         # not stall another reader saving the same movie.
         done = 0
@@ -317,7 +459,9 @@ class Stream:
                             return
                         if prime:
                             self._stats.received("stream", len(data))
-                        if epoch == self._epoch and len(data) <= self._limit:
+                        if epoch == self._epoch and self._disk:
+                            self._disk.submit(name, key[1], data, self._tracks[name])
+                        if epoch == self._epoch and len(data) <= self._limit and not self._retired.is_set():
                             while self._cached + len(data) > self._limit:
                                 self._cached -= len(self._cache.popitem(last=False)[1])
                             self._cache[key] = data
@@ -339,10 +483,22 @@ class Stream:
                         else:
                             waiting.set_exception(_failure())
             self._slots.release()
+            if speculative:
+                self._ahead.release()
 
-    def _page(self, name, offset, stop, *, prime=False):
+    def _page(self, name, offset, stop, *, prime=False, background=False):
+        key = (name, offset)
+        if self._disk:
+            # A slow volume cannot hold up UI snapshots, seeks or retirement.
+            with self._lock:
+                store = self._disk if key not in self._cache and key not in self._pending else None
+            if store and store.contains(name, offset):
+                if prime:
+                    return
+                data = store.read(name, offset)
+                if data and not self._retired.is_set():
+                    return data
         with self._lock:
-            key = (name, offset)
             if self._closed.is_set():
                 raise _failure()
             if key in self._cache:
@@ -352,31 +508,58 @@ class Stream:
             if waiting is None:
                 # Claim one contiguous window. Limit speculative reads after
                 # seeks and split the cache between video, sound and export.
+                speculative = (prime or background) and self._server is not None
+                if speculative and (self._retired.is_set() or not self._ahead.acquire(False)):
+                    return
                 if not self._slots.acquire(False):
+                    if speculative:
+                        self._ahead.release()
+                        return
                     raise _failure()
                 known = self._tracks[name]["size"]
-                window = min(_WINDOW, max(_PAGE, self._limit // 4))
+                window = _PAGE if self._retired.is_set() else min(_WINDOW, max(_PAGE, self._limit // 4))
                 finish = min(stop, offset + window)
                 if known:
                     finish = min(known, (finish + _PAGE - 1) // _PAGE * _PAGE)
                 claims = []
                 for at in range(offset, finish, _PAGE):
                     candidate = (name, at)
-                    if candidate in self._pending or candidate in self._cache:
+                    if candidate in self._pending or candidate in self._cache or (
+                            at != offset and self._disk and self._disk.contains(name, at)):
                         finish = at
                         break
                     claims.append(candidate)
                     self._pending[candidate] = Future()
                 waiting = self._pending[key]
-                threading.Thread(target=self._fill, args=(name, claims, finish, self._epoch, prime),
-                                 name="Flow media range", daemon=True).start()
+                try:
+                    threading.Thread(target=self._fill, args=(name, claims, finish, self._epoch, prime or background,
+                                                             speculative),
+                                     name="Flow media range", daemon=True).start()
+                except RuntimeError:
+                    for claimed in claims:
+                        self._pending.pop(claimed)
+                    self._slots.release()
+                    if speculative:
+                        self._ahead.release()
+                    raise _failure() from None
         if not prime:
             data = waiting.result()
-            return self._page(name, offset, stop) if data is None else data
+            return self._page(name, offset, stop) if data is None and not background else data
 
-    def _pages(self, name, offset, stop):
+    def _pages(self, name, offset, stop, *, export=False):
+        window = min(_WINDOW, max(_PAGE, self._limit // 4))
+        next_ahead = offset
         while offset < stop:
+            if export and self._priority:
+                # Only our own optional save request yields, never IINA. Keep
+                # serving it even when a slow connection cannot fill the buffer.
+                self._retired.wait(.08)
             data = self._page(name, offset, stop)
+            if (not export and name == "video" and self._accelerated and offset >= next_ahead
+                    and offset + window < stop):
+                next_ahead = offset + window
+                with suppress(FlowError):
+                    self._page(name, next_ahead, stop, prime=True)
             yield offset, data
             offset += len(data)
 
@@ -467,7 +650,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._reply(206 if header else 200, **headers)
             offset = 0 if name == "sub" else start // _PAGE * _PAGE
             self.connection.settimeout(None)  # Playback may be paused indefinitely.
-            with closing(stream._pages(name, offset, stop)) as pages:
+            export = self.headers.get("X-Flow-Export") == "1"
+            with closing(stream._pages(name, offset, stop, export=export)) as pages:
                 for at, block in pages:
                     if not started:
                         self._reply(206 if header else 200, **headers)

@@ -433,10 +433,19 @@ struct GraphFrame: Equatable {
     }
 }
 
-private extension GraphFrame {
-    func position(_ sample: GraphPoint, in size: CGSize) -> CGPoint {
+extension GraphFrame {
+    fileprivate func position(_ sample: GraphPoint, in size: CGSize) -> CGPoint {
         CGPoint(x: 4 + (1 - sample.age/60) * (size.width-8),
                 y: 5 + (1 - sample.value/top) * (size.height-10))
+    }
+
+    // The cursor follows the selected sample. The pause symbol always belongs
+    // to the latest point, even while the pointer crosses the symbol itself.
+    func markers(selected: GraphPoint?, paused: Bool, in size: CGSize) -> (point: CGPoint, pause: CGPoint?)? {
+        guard let end = line.last else { return nil }
+        let last = position(end, in: size)
+        let pause = paused ? CGPoint(x: min(last.x, size.width - 7), y: min(last.y, size.height - 7)) : nil
+        return (selected.map { position($0, in: size) } ?? last, pause)
     }
 }
 
@@ -580,45 +589,45 @@ struct SpeedGraph: View {
                 let measured = trend == nil && samples.contains { $0.at == p.at && $0.value == p.value }
                 return (measured ? "" : "≈ ") + rate(p.value)
             }
+            let ink = Color(white: scheme == .dark ? 0.94 : 0.09)
+            let muted = ink.opacity(scheme == .dark ? 0.80 : 0.76)
             VStack(spacing: 5) {
                 HStack(spacing: 4) {
                     RollingRate(value: time ?? mean ?? range ?? model.tr("За минуту", "Last minute"))
-                        .foregroundStyle(selected == nil ? Color.secondary : Color.primary)
+                        .foregroundStyle(selected == nil ? muted : ink)
                     Spacer()
-                    RollingRate(value: estimate ?? (model.tr("Пик", "Peak") + "  " + job.peak))
-                        .foregroundStyle(selected == nil ? Color.secondary : tint)
+                    RollingRate(value: estimate ?? (model.tr("Пик", "Peak") + "  " + (job.peak.isEmpty ? "—" : job.peak)))
+                        .foregroundStyle(selected == nil ? muted : tint)
                 }.font(.system(size: 11.5)).monospacedDigit()
                 GeometryReader { geo in
                     GraphTrace(plot: plot, allowedGap: gap, tint: tint)
                     .equatable()
                     .overlay {
                         Canvas { ctx, size in
-                            guard let sample = selected ?? plot.line.last else { return }
-                            let point = plot.position(sample, in: size)
+                            guard let markers = plot.markers(selected: selected, paused: paused, in: size) else { return }
+                            let point = markers.point
                             func dot(_ r: CGFloat) -> Path {
                                 Path(ellipseIn: CGRect(x: point.x-r, y: point.y-r, width: r*2, height: r*2))
                             }
-                            if selected == nil {
-                                if paused {
-                                    let center = CGPoint(x: min(point.x, size.width - 7), y: min(point.y, size.height - 7))
-                                    ctx.fill(Path(ellipseIn: CGRect(x: center.x-6, y: center.y-6, width: 12, height: 12)),
-                                             with: .color(tint))
-                                    for dx: CGFloat in [-2.5, 0.75] {
-                                        ctx.fill(Path(roundedRect: CGRect(x: center.x+dx, y: center.y-2.8,
-                                                                          width: 1.75, height: 5.6), cornerRadius: 0.6),
-                                                 with: .color(scheme == .dark ? .black : .white))
-                                    }
-                                } else {
-                                    ctx.fill(dot(2), with: .color(tint))
-                                }
-                                return
+                            if selected != nil {
+                                var marker = Path()
+                                marker.move(to: CGPoint(x: point.x, y: 0))
+                                marker.addLine(to: CGPoint(x: point.x, y: size.height))
+                                ctx.stroke(marker, with: .color(.primary.opacity(0.5)), lineWidth: 0.8)
+                                ctx.fill(dot(4), with: .color(scheme == .dark ? .white : .black))
+                                ctx.fill(dot(2.5), with: .color(scheme == .dark ? Color(white: 0.18) : .white))
+                            } else if !paused {
+                                ctx.fill(dot(2), with: .color(tint))
                             }
-                            var marker = Path()
-                            marker.move(to: CGPoint(x: point.x, y: 0))
-                            marker.addLine(to: CGPoint(x: point.x, y: size.height))
-                            ctx.stroke(marker, with: .color(.primary.opacity(0.5)), lineWidth: 0.8)
-                            ctx.fill(dot(4), with: .color(scheme == .dark ? .white : .black))
-                            ctx.fill(dot(2.5), with: .color(scheme == .dark ? Color(white: 0.18) : .white))
+                            if let center = markers.pause {
+                                ctx.fill(Path(ellipseIn: CGRect(x: center.x-6, y: center.y-6, width: 12, height: 12)),
+                                         with: .color(tint))
+                                for dx: CGFloat in [-2.5, 0.75] {
+                                    ctx.fill(Path(roundedRect: CGRect(x: center.x+dx, y: center.y-2.8,
+                                                                      width: 1.75, height: 5.6), cornerRadius: 0.6),
+                                             with: .color(scheme == .dark ? .black : .white))
+                                }
+                            }
                         }
                     }
                     .clipped().mask(LinearGradient(stops: [
@@ -1102,7 +1111,7 @@ struct SettingsHeader: View {
          ("cache", model.tr("Кэш", "Cache")),
          ("folders", model.tr("Папки и имена", "Folders and names")),
          ("space", model.tr("Место на диске", "Storage")), ("system", model.tr("Фоновая работа", "Background")),
-         ("updates", model.tr("Обновления", "Updates")), ("tools", model.tr("Диагностика", "Diagnostics"))]
+         ("updates", model.tr("Обновления", "Updates")), ("tools", model.tr("YouTube и диагностика", "YouTube & Diagnostics"))]
     }
 
     private var selection: String {

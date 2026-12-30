@@ -1,10 +1,10 @@
-# Flow 1.38.1 · User guide
+# Flow 1.39.0 · User guide
 
 ## Get started
 
 After installing from a DMG, open Flow from Applications and use the menu bar icon. Flow checks GitHub about once a minute while the menu or terminal interface is running. Click the down arrow at the top of the window to update. Starting with installed version 1.25.0, torrents and resumable downloads continue automatically after a brief restart. Manual pauses stay in place and playback continues. Flow waits for processing, verification and downloads using browser sign-in to finish. Choose Later to postpone the update while waiting. If macOS requires manual replacement, finish transfers and quit Flow first. The ↻ icon means there is no recent check. Both arrows disappear when Flow has confirmed you are up to date. You can disable checks or check manually in Settings → Updates. Allow Safari access only if using Safari sign-in.
 
-In the menu bar panel, the update bar shows how much of the DMG has downloaded. Flow still needs to verify the build after the download reaches 100%. For source installations, the bar advances as each step finishes. The label below shows the current step.
+Updates use a classic bar to show how much of the DMG has downloaded. Your preferred download indicator stays unchanged. Flow still needs to verify the build after the download reaches 100%. For source installations, the bar advances as each step finishes. The label below shows the current step.
 
 Open **Quick setup** from Help or Settings. A check mark means a tool is ready. Select a missing tool to include it in the installation. A solid dot marks your choices. Install uses Homebrew and shows the current tool. After a manual installation, check again.
 
@@ -18,30 +18,41 @@ Open **Add**. Paste a supported website URL or a direct file link. Change the de
 
 Press **F5** before starting for **Size and details**. Duration, resolution, audio and size depend on the source. The best quality option asks for the best available stream. A different container, audio track or quality setting can change the size. An estimate has a ≈ mark. A ≥ total includes only the known sizes.
 
-For a single video that is missing from the destination, click **Start download** once. Flow checks the video and sends it straight to the queue. For playlists, check the selected destination first. Review existing matches and select missing entries. Refresh the list after a change of folder. Make sure the checked episodes are the ones you want.
+When you paste one YouTube link in **Add**, Flow requests details in advance using your selected sign-in method. This speeds up the next step. The download starts only on your command. For a single video missing from the destination, click **Start download** once. Flow checks the video and sends it straight to the queue. For playlists, check the selected destination first. Review existing matches and select missing entries. Refresh the list after a change of folder. Make sure the checked episodes are the ones you want.
 
 **If the name is taken.** When Flow names a video on your Mac, it checks any existing file with the same name. If the contents match, Flow keeps one copy. If they differ, it keeps both. For example, the next files after “Clip.mp4” become “Clip (2).mp4” and “Clip (3).mp4”. This applies to a single original without compression or a second destination.
 
 ## Watch YouTube in IINA
 
 1. On the main screen, click **YouTube** next to the Flow logo. Inside the panel or in Terminal, open the **YouTube** tab. Before pasting a link, you can choose the buffer, sponsor handling and download options. Paste an HTTPS link to one published video. If the link is already in **Add**, choose **Watch in IINA…**.
-2. Flow loads video details automatically. In the macOS menu, the cover and timeline appear below the link. Hover over the timeline to preview a frame when YouTube provides thumbnails. Click to choose a starting point. A timestamp in the link overrides the saved position.
-3. Choose an available quality, audio track and subtitles. For automatic skips, check **Smart Skip** under **Integrations** in the menu bar or **Sponsor segments** in Terminal and confirm the installation or update of Flow Skip 1.13.0 in IINA.
+2. Flow loads video details automatically. In the macOS menu, the cover and timeline appear below the link. Flow requests thumbnails near your starting point in advance. Hover over the timeline to preview a frame when YouTube provides thumbnails. Click to choose a starting point. A timestamp in the link overrides the saved position.
+3. Choose an available quality, audio track and subtitles. For automatic skips, select **Sponsor segments → Smart Skip** and confirm the installation or update of Flow Skip 1.13.0 in IINA.
 4. Click **Watch in IINA**. Keep Flow running during playback. You need IINA, yt-dlp and Deno. Live streams and DRM-protected videos are unsupported. If a direct stream is unavailable, try a regular download.
 
-**Buffer.** Flow preloads the beginning of the selected tracks into memory before you click **Watch in IINA**. The default target is 90 seconds. Choose 15 seconds for a metered connection or 5 or 15 minutes for an unstable connection. Actual buffering depends on network speed, video quality and memory limits. Flow clears its own buffer two minutes after playback ends. Starting another video can release the previous buffer sooner.
+**Segments on the timeline.** After video details load, choose **Smart Skip** and expand this section. Use **Choose segments to skip** to toggle individual marks. Your choices apply to this video during playback and when saving a copy with sponsor processing. Automatic skipping requires matching SponsorBlock markers.
+
+**Buffer.** Auto targets 90 seconds. Other options include 15 seconds, 5 minutes and 15 minutes. Choose **Custom** and open **Buffer settings**. **Minimum** sets the target for starting or resuming playback. **Ahead** sets how much to prepare in advance. Actual buffering depends on network speed, quality and memory. Grey sections of the timeline show the ranges the player has available.
+
+- **Disk limit** defaults to 256 MB. Select up to 4096 MB or **Memory only**. Flow respects your free space reserve.
+- **Maximum** tries to prepare the whole video within the disk limit when the track sizes are known. This can use substantial data. Download the file for offline playback.
+- **Increase buffering on unstable networks** fetches upcoming segments when the buffer runs low. **Prioritize playback over saving this video** only slows a simultaneous save of the same video when it uses the player’s stream.
+- By default, Flow clears the temporary disk buffer after playback. Enable **Keep the buffer on disk after playback** to reuse segments after Flow checks the source again. Remove saved segments under **Settings → Cache → Browser and YouTube**.
 
 **Save a copy.** Expand **Download options** to choose the folder, file quality and how to handle sponsor segments. For example, you can watch the original and save a copy with marked segments removed.
 
 Enable **Download while watching** to queue the file immediately or after 30 seconds or 2 minutes of playback. Pauses and buffering do not count. **Download** queues the file immediately. Flow reuses buffered data when possible. If the selected tracks change or the buffer expires, the queue may fetch the entire video again.
 
-**Resume playback.** Paste the same link again. Flow keeps positions for the last 50 videos on this Mac. Under **Account and progress**, you can open YouTube at the selected point or clear your YouTube history in Flow. Your history on the website stays intact.
+**Watch history.** In the Mac panel, click the clock with an arrow beside the link in **YouTube**. In Terminal, select **Watch history**. Use **Older** and **Newer** to browse six videos at a time. Select a video or paste its link again to resume. A timestamp in the link takes precedence. Clearing this list leaves your history on the YouTube website intact.
 
-**Watched marks.** If you selected Chrome or Safari for YouTube, you can opt in before each playback to mark the video as watched in the current account. Check which account is active in the selected profile and keep it signed in until playback ends. Flow uses yt-dlp to send a request after you reach the end and play at least 90% of the timeline in this session. Replaying the same section counts once. Partial progress stays in Flow. YouTube may decline the request or omit the mark.
+**Watched marks.** Reporting is on by default when Chrome or Safari sign-in is connected. To turn it off before pasting a link, open **YouTube → Account and progress** and clear **Mark as watched in the current YouTube account when finished**. Flow remembers this choice.
+
+- Flow requests a watched mark after you reach the end and play at least 90% of the video in one session. Repeated sections count once. YouTube may decline. Exact positions stay on this Mac. To continue on the website at a selected time, click **Open on YouTube at this point**.
+- For new local YouTube downloads, open the file through **Watch → IINA** in Flow. Reporting requires a verified file with no segments cut out and the same sign-in connected at download time. Downloading alone sends no mark.
+- Switching accounts through Flow disables reporting for older files. Flow cannot detect a switch made directly in the browser, so the request could reach another account. Check the avatar on YouTube or turn reporting off.
 
 ## Manage the cache
 
-In **Settings → Cache**, review local playback data and select what to clear. The chart in the macOS menu shows disk use by category. Thumbnails and browser playback segments can be recreated. Check the selection and confirm removal.
+In **Settings → Cache**, review local playback data and select what to clear. The chart in the macOS menu shows disk use by category. Thumbnails and segments in **Browser and YouTube** can be recreated. Check the selection and confirm removal.
 
 Google Drive copies are optional. Flow checks that each original is still available for download and matches the copy. To watch offline again, prepare the video again. Files in use, unfinished preparations, unrecognized data, downloads, history and settings are kept.
 
@@ -76,9 +87,9 @@ Choose the versions for this download and check where each should be saved. Keep
 
 ## Torrents
 
-**Lost connection?** Transmission keeps looking for peers while the torrent is running. If Transmission itself stops responding, Flow checks the connection and retries up to the configured limit. With retries set to zero, resume manually. If the transfer has already stopped with an error, choose Resume. If it fails again, check Transmission in Diagnostics. A manual pause stays in effect.
+**Lost connection?** Transmission keeps looking for peers while the torrent is running. If Transmission itself stops responding, Flow checks the connection and retries up to the configured limit. With retries set to zero, resume manually. If the transfer has already stopped with an error, choose Resume. If it fails again, check Transmission in YouTube & Diagnostics. A manual pause stays in effect.
 
-**Stuck at 0%?** Open Queue → Details and check the connected peers. Zero means no connections yet, not that the entire swarm is empty. If the download does not start after a couple of minutes, compare with another permitted torrent. If both stall, check Transmission in Diagnostics and confirm the network allows P2P.
+**Stuck at 0%?** Open Queue → Details and check the connected peers. Zero means no connections yet, not that the entire swarm is empty. If the download does not start after a couple of minutes, compare with another permitted torrent. If both stall, check Transmission in YouTube & Diagnostics and confirm the network allows P2P.
 
 Use only content you have permission to download and a network that allows P2P. Choose a .torrent or magnet link. Magnets need metadata from peers before you can choose files. Review the selection before starting. Flow uses the current network on the Mac. It does not enforce a particular VPN or route.
 
@@ -153,9 +164,9 @@ Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Ru
 
 ## If YouTube asks you to sign in
 
-**After an update**, Flow may offer to connect YouTube through Chrome once. If you already selected a profile, click **Check YouTube access**. To sign in later, click **Close**. You can return to **Settings → Diagnostics** at any time.
+**After an update**, Flow may offer to connect YouTube through Chrome once. If you already selected a profile, click **Check YouTube access**. To sign in later, click **Close**. You can return to **Settings → YouTube & Diagnostics** at any time.
 
-**Signing in is optional.** You can quit Chrome after setup. To connect a profile later, open **Settings → Diagnostics**, save your choice and check access. With **Use Chrome sign-in first** enabled, Flow uses the dedicated profile straight away for playing and downloading individual YouTube videos over HTTPS. Otherwise Flow tries to open the video without signing in and can retry with the selected browser if YouTube requests sign-in. Existing preferences are preserved. Background size estimates always run signed out. Flow keeps the same account once the transfer starts.
+**Signing in is optional.** You can quit Chrome after setup. To connect a profile later, open **Settings → YouTube & Diagnostics**, save your choice and check access. With **Use Chrome sign-in first** enabled, Flow uses the dedicated profile straight away for playing and downloading individual YouTube videos over HTTPS. Otherwise Flow tries to open the video without signing in and can retry with the selected browser if YouTube requests sign-in. Existing preferences are preserved. Background size estimates always run signed out. Flow keeps the same account once the transfer starts.
 
 1. Open **? → Quick setup → Apps** and click **Sign in to YouTube…**. If Chrome is missing, click **Download Chrome ↗**, [install Chrome](https://www.google.com/chrome/) and click the button in Flow again.
 2. Sign in to YouTube in the separate window and close it. You can leave Chrome sync off.
@@ -163,11 +174,11 @@ Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Ru
 
 **If macOS blocks profile access**, click **Allow Chrome profile access…** in the window shown after an update, in Quick setup or in the error message when checking a link, watching or downloading a video. Select only the suggested “Flow YouTube-…” folder. Cancelling leaves permissions unchanged. macOS may ask you to select the folder again after an update.
 
-After granting access, click **Check YouTube access** in the same window or in **Settings → Diagnostics**. Retry the action or click **Resume** in the queue. If YouTube asks for sign-in or verification, reopen the separate profile from the error message or under **Settings → Diagnostics → Sign in to YouTube…**.
+After granting access, click **Check YouTube access** in the same window or in **Settings → YouTube & Diagnostics**. Retry the action or click **Resume** in the queue. If YouTube asks for sign-in or verification, reopen the separate profile from the error message or under **Settings → YouTube & Diagnostics → Sign in to YouTube…**.
 
 **If a video fails to open**, check the video in your browser. If the selected format is unavailable, choose Best quality and automatic audio. If Flow could not read the page, click **Check components…**. Return to **YouTube** and click **Retry**. The link stays in the form.
 
-**Switching accounts.** Open **Settings → Diagnostics → Switch YouTube account…**. Select a Google Account or add another one. You can stay signed in to the previous account. Check the avatar on YouTube. If it shows the wrong account, click it and choose **Switch account**. Close that Chrome window and click **Check YouTube access** in Flow. Changing accounts in your regular Chrome profile has no effect on Flow.
+**Switching accounts.** Open **Settings → YouTube & Diagnostics → Switch YouTube account…**. Select a Google Account or add another one. You can stay signed in to the previous account. Check the avatar on YouTube. If it shows the wrong account, click it and choose **Switch account**. Close that Chrome window and click **Check YouTube access** in Flow. Changing accounts in your regular Chrome profile has no effect on Flow.
 
 Flow’s separate profile may appear in Chrome’s profile list. Use it only for YouTube. Flow reuses your session while it remains valid.
 
@@ -175,7 +186,7 @@ Flow’s separate profile may appear in Chrome’s profile list. Use it only for
 
 **Optional Safari sign-in**
 
-Sign in to YouTube in a regular Safari window. In **Settings → Diagnostics**, enable **Use Safari for YouTube sign-in** and save. The downloader reads Safari’s shared cookie store, including other sites. If macOS denies access, expand **How do I allow Safari access on Mac?** and click **Show Flow and open privacy settings**.
+Sign in to YouTube in a regular Safari window. In **Settings → YouTube & Diagnostics**, enable **Use Safari for YouTube sign-in** and save. The downloader reads Safari’s shared cookie store, including other sites. If macOS denies access, expand **How do I allow Safari access on Mac?** and click **Show Flow and open privacy settings**.
 
 [Full Disk Access](https://support.apple.com/guide/mac-help/mchl211c911f/mac) covers other apps’ personal data and can extend to processes started by Flow. If you trust this build, drag the current Flow.app icon from the Flow window into the list and enable it. After an update you may need to remove the old entry and add the current build. Do not add Python or Terminal. Check access again in Flow.
 

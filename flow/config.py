@@ -95,6 +95,7 @@ def save_config(values: dict) -> None:
     # Background folder changes and the settings form share a config row.
     with _CONFIG_WRITE:
         current = config()
+        changed = any(k in values and current[k] != values[k] for k in ("youtube_chrome_flow", "youtube_safari"))
         current.update(values)
         if not current["youtube_chrome_flow"] and "youtube_chrome_first" not in values:
             current["youtube_chrome_first"] = False
@@ -102,6 +103,9 @@ def save_config(values: dict) -> None:
         if values.get("youtube_chrome_flow") is False:
             from .chrome_access import forget
             forget()
+        if changed:
+            from .youtube_history import new_login
+            new_login()
         Database().set_setting("config", current)
 
 

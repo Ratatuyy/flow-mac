@@ -133,7 +133,8 @@ def _copy(items, folder, guard, progress):
     with httpx.HTTPTransport(trust_env=False) as pool:
         for name, _, size, address in reversed(items):
             guard()
-            request = httpx.Request("GET", address, extensions={"timeout": httpx.Timeout(5, connect=1).as_dict()})
+            request = httpx.Request("GET", address, headers={"X-Flow-Export": "1"},
+                                    extensions={"timeout": httpx.Timeout(5, connect=1).as_dict()})
             files[name] = folder / (name + Path(address).suffix)
             with closing(pool.handle_request(request)) as response, files[name].open("xb") as dest:
                 if (response.status_code != 200 or response.headers.get("Content-Length") != str(size)

@@ -937,6 +937,30 @@ private extension View {
     }
 }
 
+private struct MenuScrollFade: View {
+    let top: CGFloat
+    let bottom: CGFloat
+    var covered: CGFloat = 0
+
+    private func fade(_ direction: UnitPoint) -> LinearGradient {
+        LinearGradient(stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .black.opacity(0.15), location: 0.25),
+            .init(color: .black.opacity(0.85), location: 0.75),
+            .init(color: .black, location: 1)
+        ], startPoint: direction, endPoint: direction == .top ? .bottom : .top)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: covered)
+            fade(.top).frame(height: max(0, top - covered))
+            Color.black
+            fade(.bottom).frame(height: bottom)
+        }
+    }
+}
+
 private struct ScrollAttachment: NSViewRepresentable {
     var target: ScrollTarget? = nil
     var top: CGFloat = 0
@@ -1388,7 +1412,6 @@ struct WorkspaceView: View {
                     Text(page.field("install-heading")?.label ?? "Flow")
                         .font(.system(size: 14, weight: .medium)).lineLimit(1).minimumScaleFactor(0.83)
                     ReleaseBar(progress: max(0, progress), tint: tint)
-                        .animation(reduced ? nil : .easeInOut(duration: 0.26), value: max(0, progress))
                         .id(step.id)
                     let label = step.facts?["stage"] != "download" ? step.label :
                         tr("Загружаем с GitHub", "Downloading from GitHub") + " · " + String(Int((progress * 100).rounded())) + "%"
@@ -1548,8 +1571,11 @@ private struct ProblemNote: View {
                         ScrollView {
                             Text(steps).fixedSize(horizontal: false, vertical: true)
                                 .padding(.trailing, MenuScroll.gutter)
-                                .background(ScrollAttachment().allowsHitTesting(false))
+                                .padding(.vertical, 10)
+                                .background(ScrollAttachment(top: 10, bottom: 10).allowsHitTesting(false))
                         }.frame(height: 112)
+                            .indicatorMargins(top: 10, bottom: 10)
+                            .mask(MenuScrollFade(top: 10, bottom: 10))
                     }.frame(maxHeight: 112).textSelection(.enabled)
                     if info["action"] == "tools" {
                         Button(info["youtubeID"] == nil ? (en ? "Open Diagnostics…" : "Открыть диагностику…")
@@ -1589,6 +1615,12 @@ private struct FormBody: View {
     let availableHeight: CGFloat
     var underTabs: Bool { page.modal.isEmpty && WorkspaceControls.hasTabs(page.page) }
     private var queue: Bool { page.page == "queue" && page.modal.isEmpty }
+    // Extend the fade into the header's existing padding. Leave the document
+    // measurement and the position of the first control at rest unchanged.
+    private var headerOverlap: CGFloat {
+        if underTabs { return 0 }
+        return page.modal.isEmpty && page.page == "settings" ? 9 : 11
+    }
     var topInset: CGFloat {
         if underTabs { return WorkspaceControls.height + (page.page == "library" ? 9 : 16) }
         // The header already contributes 9–11 points above a sheet.
@@ -1627,7 +1659,8 @@ private struct FormBody: View {
     }
     private func reveal(_ id: String?) {
         if let id {
-            scrollTarget.reveal(id, inset: underTabs ? WorkspaceControls.height + 14 : 15, reduced: reduced, canGrow: page.fitsContent)
+            scrollTarget.reveal(id, inset: underTabs ? WorkspaceControls.height + 14 : topInset + headerOverlap,
+                                reduced: reduced, canGrow: page.fitsContent)
         } else { scrollTarget.stop() }
     }
     var unfold: Animation? { reduced ? nil : .easeInOut(duration: FoldMotion.duration) }
@@ -1685,6 +1718,7 @@ private struct FormBody: View {
                 return field.facts?["checkState"] != "busy" ||
                     page.field(field.key == "setup-youtube-result" ? "setup-youtube-check" : "youtube-check") == nil
             case "queue-status" where queue: return false
+            case "yt-history": return false
             case "yt-folder": return page.field("yt-destination") == nil
             case "prefs-picker", "prefs-state": return false
             case "version-plan", "watch-home", "detail-stats", "detail-chart-note", "detail-current-speed",
@@ -1827,32 +1861,29 @@ private struct FormBody: View {
         // the previous frame's window. Its bottom stays fixed until the list
         // and footer together reach the panel limit.
         let pinList = movingTotals && foldID != nil && documentHeight != nil
-        // Each row already has a 9 pt bottom inset. Keep the queue's fade
-        // inside it so the last control stays legible at the scroll limit.
-        let bottomFade: CGFloat = queue ? 8 : 16
+        // Each row already has a 9 pt bottom inset. Fit the fade inside it
+        // on the queue and under playback metrics, without an extra blank row.
+        let compactEnd = queue || (movieSheet && page.field("playback-status") != nil)
+        let bottomFade: CGFloat = compactEnd ? 8 : 16
+        let topFade = topInset + headerOverlap
         return VStack(spacing: 0) {
             ScrollViewReader { reader in
                 ScrollView {
                     rows(fields)
-                        .padding(.top, topInset).padding(.bottom, queue ? 0 : 8)
+                        .padding(.top, topInset).padding(.bottom, compactEnd ? 0 : 8)
                         .padding(.trailing, MenuScroll.gutter)
                         .animation(unfold, value: fields.filter { $0.depth == 0 }.map(\.id))
                         .measured(for: page, part: ".doc")
-                        .background(ScrollAttachment(target: scrollTarget, top: topInset, bottom: bottomFade).allowsHitTesting(false))
+                        .padding(.top, headerOverlap)
+                        .background(ScrollAttachment(target: scrollTarget, top: topFade, bottom: bottomFade).allowsHitTesting(false))
                         .id("form-start")
                 }
-                .indicatorMargins(top: topInset, bottom: bottomFade)
+                .indicatorMargins(top: topFade, bottom: bottomFade)
                 .mask {
-                    let edges = VStack(spacing: 0) {
-                        LinearGradient(stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .black.opacity(0.09), location: 0.56),
-                            .init(color: .black.opacity(0.24), location: 0.71),
-                            .init(color: .black, location: 1)
-                        ], startPoint: .top, endPoint: .bottom).frame(height: topInset - (underTabs ? 3 : 1))
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: bottomFade)
-                    }
+                    // The segmented control is translucent. Keep all of the
+                    // underlying rows clear until its lower edge.
+                    let edges = MenuScrollFade(top: topFade, bottom: bottomFade,
+                                               covered: underTabs ? WorkspaceControls.height : 0)
                     // Clear the full row behind the moving preview, so bits of a title,
                     // time or action never stick out from under the thumbnail.
                     if movieSheet || page.field("yt-video") != nil {
@@ -1912,13 +1943,14 @@ private struct FormBody: View {
                             MovieFrameBubble(frames: hub.movieFrames, screen: item.facts?["frameScreen"] ?? page.screen,
                                              source: source, prepared: item.facts?["strip"] == "1", point: target,
                                              playing: page.field("playback-status") != nil,
-                                             topInset: underTabs ? WorkspaceControls.height : 0,
+                                             topInset: underTabs ? WorkspaceControls.height : headerOverlap,
                                              cutout: $frameCutout)
                                 .id(item.facts?["frameScreen"] ?? page.screen)
                                 .transition(reduced ? .identity : .opacity)
                         }
                     }.animation(reduced ? nil : .easeOut(duration: 0.12), value: target != nil)
                 }
+                .padding(.top, -headerOverlap)
             AnyView(bottomBar).fixedSize(horizontal: false, vertical: true).measured(for: page, part: ".foot")
         }
         .frame(height: pinList ? availableHeight : nil, alignment: .top)
@@ -2474,6 +2506,16 @@ private struct FormBody: View {
                 }.buttonStyle(Press()).help(tool).accessibilityLabel(tool)
             }.padding(.horizontal, 12).frame(height: WorkspaceControls.height)
                 .background(WorkspaceControls.fill, in: Capsule()).disabled(field.disabled)
+            if let history = page.field("yt-history") {
+                let opened = page.field("yt-history-title") != nil
+                Button { hub.send("press", id: history.id, from: page) } label: {
+                    Image(systemName: opened ? "chevron.left" : "clock.arrow.circlepath")
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(opened ? tint : ink)
+                        .frame(width: WorkspaceControls.height, height: WorkspaceControls.height)
+                        .background(WorkspaceControls.fill, in: Circle()).contentShape(Circle())
+                }.buttonStyle(Press()).disabled(history.disabled).help(history.label)
+                    .accessibilityLabel(history.label)
+            }
         }.font(.system(size: 12.5))
     }
 
@@ -2483,11 +2525,23 @@ private struct FormBody: View {
                        "yt-subtitle": (tr("Субтитры", "Subtitles"), "captions.bubble"),
                        "yt-skip": (tr("Интеграции", "Sponsor segments"), "forward.end"),
                        "yt-buffer": (tr("Буфер", "Buffer"), "memorychip"),
+                       "yt-policy-minimum": (tr("Минимум", "Minimum"), "arrow.down.to.line"),
+                       "yt-policy-maximum": (tr("Вперёд", "Ahead"), "arrow.right.to.line"),
+                       "yt-policy-disk_mb": (tr("На диске", "Disk limit"), "internaldrive"),
                        "yt-when": (tr("Автостарт", "Auto-start"), "timer"),
                        "yt-file-quality": (tr("Качество файла", "File quality"), "film"),
                        "yt-file-skip": (tr("Интеграции", "Sponsor segments"), "forward.end")]
         if field.key == "yt-source" {
             youtubeInput(field)
+        } else if field.key.hasPrefix("yt-recent-") {
+            YouTubeHistoryItem(field: field, tint: tint, secondary: secondaryInk) {
+                hub.send("press", id: field.id, from: page)
+            }.id(field.facts?["videoID"] ?? field.id)
+        } else if field.key == "yt-summary", let info = field.facts, let rows = field.rows,
+                  let seconds = Double(info["duration"] ?? ""), seconds > 0 {
+            SkipTimeline(info: info, rows: rows, duration: seconds, tint: tint)
+        } else if field.key == "yt-history-title" {
+            Text(verbatim: field.label).font(.system(size: 13, weight: .medium))
         } else if field.key == "yt-note", let info = field.facts, info["steps"] != nil {
             ProblemNote(info: info, en: model.data.en, tint: tint, hub: hub)
                 .id(info["title"])
@@ -2497,7 +2551,7 @@ private struct FormBody: View {
                 Text(verbatim: field.label).font(.system(size: 12)).foregroundStyle(secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        } else if ["yt-intro", "yt-note", "yt-help", "yt-file-note"].contains(field.key) {
+        } else if ["yt-intro", "yt-note", "yt-help", "yt-buffer-help", "yt-file-note"].contains(field.key) {
             Text(verbatim: field.label).font(.system(size: 12))
                 .foregroundStyle(field.key == "yt-note" ? tint : secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3494,6 +3548,44 @@ private struct MovieFrameAnchor: PreferenceKey {
     }
 }
 
+private struct YouTubeHistoryItem: View {
+    let field: Field
+    let tint, secondary: Color
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                YouTubeCover(encoded: field.facts?["cover"] ?? "")
+                    .overlay {
+                        if hovered {
+                            Image(systemName: "play.fill").font(.system(size: 13)).foregroundStyle(.white)
+                                .frame(width: 29, height: 29).background(.black.opacity(0.55), in: Circle())
+                                .transition(.opacity)
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: field.label).font(.system(size: 12.5, weight: .medium))
+                        .multilineTextAlignment(.leading).lineLimit(2)
+                    Text(verbatim: field.facts?["time"] ?? "").font(.system(size: 11))
+                        .monospacedDigit().foregroundStyle(secondary)
+                    GeometryReader { bounds in
+                        Capsule().fill(secondary.opacity(0.22))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(tint).frame(width: bounds.size.width * CGFloat(field.progress ?? 0))
+                            }
+                    }.frame(height: 3)
+                }
+            }.padding(6).background(WorkspaceControls.fill.opacity(hovered ? 1 : 0),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+        }.buttonStyle(Press()).onHover { hovered = $0 }
+            .animation(reduced ? nil : .easeOut(duration: 0.16), value: hovered)
+    }
+}
+
 private struct YouTubeCover: View {
     let encoded: String
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -3947,7 +4039,9 @@ private extension FormBody {
                 if let fraction = f.progress {
                     ClassicBar(fraction: fraction, tint: tint).frame(height: 5)
                         .background {
-                            if let buffered = f.buffered {
+                            if info["origin"] == "youtube", let ranges = info["ranges"] {
+                                PlaybackCacheRanges(payload: ranges).equatable()
+                            } else if let buffered = f.buffered {
                                 GeometryReader { area in
                                     Capsule().fill(Color.primary.opacity(0.38))
                                         .frame(width: area.size.width * min(1, max(fraction, buffered)))
@@ -3991,10 +4085,10 @@ private extension FormBody {
                 }
             default:
                 FlowFold(value: showPlaybackDetails ? info : nil) { facts in
-                    playbackDetails(facts)
+                    playbackDetails(facts).padding(.bottom, 8)
                 }.background(FoldAnchor(id: f.id, target: scrollTarget).allowsHitTesting(false))
                     .onChange(of: showPlaybackDetails) { open in
-                        if open { scrollTarget.reveal(f.id, inset: 12, reduced: reduced, minimal: true, canGrow: true) }
+                        if open { scrollTarget.reveal(f.id, inset: topInset + headerOverlap, reduced: reduced, minimal: true, canGrow: true) }
                         else { scrollTarget.stop() }
                     }
             }
@@ -4013,9 +4107,19 @@ private extension FormBody {
                       ("dropped", tr("Пропущено кадров", "Dropped frames")),
                       ("decoder_dropped", tr("При декодировании", "Decoder drops"))]
         let readings = labels.filter { facts[$0.0] != nil }
+        let cache = [("diskCache", tr("Кэш на диске", "Disk cache")),
+                     ("targetReserve", tr("Целевой запас", "Target buffer"))]
+            .filter { facts[$0.0]?.isEmpty == false }
         return VStack(alignment: .leading, spacing: 9) {
             Divider().padding(.top, 3)
-            if readings.isEmpty {
+            if !cache.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(cache, id: \.0) { key, label in
+                        metric(label, facts[key] ?? "—", key == cache.first?.0 ? .leading : .trailing)
+                    }
+                }.lineLimit(1).minimumScaleFactor(0.84)
+            }
+            if readings.isEmpty && cache.isEmpty {
                 if let size = facts["size"] {
                     metric(tr("Размер файла", "File size"), size, .leading)
                 } else {
@@ -4034,6 +4138,45 @@ private extension FormBody {
                 }
             }
         }.font(.system(size: 12))
+    }
+}
+
+// mpv can retain islands of media across a seek. Keep the holes transparent
+// and avoid decoding an unchanged payload on every playhead update.
+struct PlaybackCacheRanges: View, Equatable {
+    let payload: String
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.payload == rhs.payload }
+
+    static func spans(_ payload: String) -> [Range<Double>] {
+        guard let values = try? JSONDecoder().decode([[Double]].self, from: Data(payload.utf8)) else { return [] }
+        let spans = values.compactMap { pair -> Range<Double>? in
+            guard pair.count == 2 else { return nil }
+            let lower = max(0, pair[0]), upper = min(1, pair[1])
+            return lower < upper ? lower..<upper : nil
+        }.sorted { $0.lowerBound < $1.lowerBound }
+        var merged = [Range<Double>]()
+        for span in spans {
+            if let last = merged.last, last.upperBound >= span.lowerBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, span.upperBound)
+            } else {
+                merged.append(span)
+            }
+        }
+        return merged
+    }
+
+    var body: some View {
+        let ranges = Self.spans(payload)
+        GeometryReader { area in
+            ForEach(ranges, id: \.lowerBound) { span in
+                Capsule().fill(Color.primary.opacity(0.38))
+                    .frame(width: area.size.width * (span.upperBound - span.lowerBound))
+                    .offset(x: area.size.width * span.lowerBound)
+                    .animation(reduced ? nil : .easeOut(duration: 0.23), value: span.upperBound)
+            }
+        }.clipShape(Capsule()).allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

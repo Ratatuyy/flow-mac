@@ -59,6 +59,7 @@ class Database:
                     key TEXT PRIMARY KEY, source_id TEXT, extractor TEXT, source TEXT, playlist_id TEXT,
                     title TEXT, dest TEXT NOT NULL, size INTEGER, hashes TEXT, metadata TEXT, verified REAL
                 );
+                CREATE TABLE IF NOT EXISTS youtube_views (video TEXT PRIMARY KEY, details TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS playlists (source TEXT PRIMARY KEY, metadata TEXT, items TEXT, analyzed REAL);
                 CREATE INDEX IF NOT EXISTS job_queue ON jobs(state, priority, created);
                 CREATE INDEX IF NOT EXISTS media_id ON media(source_id, extractor);
