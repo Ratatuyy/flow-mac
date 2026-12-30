@@ -1073,6 +1073,8 @@ class FlowApp(App):
         if self.companion:
             if self.show_welcome:
                 self.call_after_refresh(self.open_setup)
+            elif self.visible_panel:
+                self.call_after_refresh(self.offer_youtube_setup)
             return  # The companion never starts another worker.
         from .menubar import start_if_enabled
         start_if_enabled()
@@ -1081,12 +1083,24 @@ class FlowApp(App):
             self.call_after_refresh(self.open_setup)
         elif open_queue:
             self.call_after_refresh(self.show_queue)
+        elif not self.sources:
+            self.call_after_refresh(self.offer_youtube_setup)
         if config()["background"]:
             self.start_worker()
 
     def open_setup(self):
         from .setup_view import QuickSetup
         self.push_screen(QuickSetup(), self.setup_finished)
+
+    def offer_youtube_setup(self):
+        from .setup_view import YouTubeSetup, claim_youtube_welcome
+
+        if self.visible_panel and not self.show_welcome and len(self.screen_stack) == 1 and claim_youtube_welcome():
+            self.push_screen(YouTubeSetup(), self.youtube_setup_finished)
+
+    def youtube_setup_finished(self, open_tools):
+        if open_tools:
+            self.call_after_refresh(self.open_setup)
 
     def setup_finished(self, values):
         if values is not None:

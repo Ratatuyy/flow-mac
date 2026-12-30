@@ -421,6 +421,7 @@ class YouTubeView(VerticalScroll):
         if self.value("sync"):
             session.browser = youtube_browser(session.source) or ""
         self.opening = True
+        self.retry = False
         self.set_note(_t("Открываем видео и подключаем звук…"))
         self.refresh_controls()
         self.launch(session, self.positions[media.video_id], parallel)
@@ -432,15 +433,25 @@ class YouTubeView(VerticalScroll):
         except Exception as exc:
             message = str(exc) if isinstance(exc, FlowError) else _t("Не удалось открыть IINA.")
             if self.is_mounted:
-                self.app.call_from_thread(self.started, None, False, message)
+                self.app.call_from_thread(self.started, None, False, message, session.refresh_problem)
             return
         if self.is_mounted and not self.request.is_set():
             self.app.call_from_thread(self.started, session, parallel, session.notice)
         else:
             session.close()
 
-    def started(self, session, parallel, notice):
+    def show_refresh_problem(self, problem):
+        if problem and self.media and problem.get("youtubeID") == self.media.video_id:
+            self.retry = True
+            self.set_note(problem["title"] + ". " + problem["steps"], problem)
+            self.refresh_controls()
+            return True
+        return False
+
+    def started(self, session, parallel, notice, problem=None):
         self.opening = False
+        if not session and self.show_refresh_problem(problem):
+            return
         self.set_note(notice)
         self.refresh_controls()
         if notice:
@@ -479,6 +490,8 @@ class YouTubeView(VerticalScroll):
             session = self.active
             session.finished()
             self.set_timer(120, lambda: self.expire(session))
+            if not self.opening and self.media is session.media:
+                self.show_refresh_problem(session.refresh_problem)
             if here:
                 screen.reconcile_viewing()
             if self.media and not self.picked_time and self.media.video_id == video:

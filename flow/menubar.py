@@ -157,10 +157,9 @@ def request_panel():
     if folder.is_symlink():
         raise OSError("Invalid menu directory")
     request = folder / "present"
-    if desktop.frozen():
-        from .setup_view import first_run
-        if first_run() and not os.path.lexists(folder / "setup"):
-            (folder / "setup").touch(mode=0o600, exist_ok=False)
+    from .setup_view import first_run, youtube_welcome_pending
+    if ((desktop.frozen() and first_run()) or youtube_welcome_pending()) and not os.path.lexists(folder / "setup"):
+        (folder / "setup").touch(mode=0o600, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         signal = Path(temp) / "present"
         signal.touch(mode=0o600)

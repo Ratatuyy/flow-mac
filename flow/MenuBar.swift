@@ -1170,7 +1170,7 @@ private struct Dashboard: View {
             }
         }
         .environment(\.progressHeight, model.prefs.barHeight)
-        .animation(reduced ? nil : .easeInOut(duration: 0.18), value: hub.route.isEmpty)
+        .animation(reduced ? nil : .easeInOut(duration: 0.23), value: hub.route.isEmpty)
         .animation(reduced ? nil : .easeInOut(duration: 0.18), value: model.settings)
         .font(.system(size: 13)).padding(.horizontal, 17).padding(.vertical, 15)
         .frame(width: 334).fixedSize(horizontal: false, vertical: hub.route.isEmpty || model.settings)

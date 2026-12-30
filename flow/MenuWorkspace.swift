@@ -145,6 +145,7 @@ struct WorkspacePage: Decodable {
         case "AudioPicker":
             let rows = fields.filter { $0.key.hasPrefix("audio-track-") }.count
             return min(470, 177 + CGFloat(rows) * 32)
+        case "YouTubeSetup": return field("setup-youtube-use") == nil ? 230 : 323
         case "QuickSetup":
             if let live = field("setup-live") { return min(500, 211 + PackageRows.reservedHeight(live.rows?.count ?? 0)) }
             if field("setup-step")?.index == 2, field("setup-drive-note")?.label.hasPrefix("✓") == true { return 428 }
@@ -295,12 +296,14 @@ enum WorkspaceEvent: Decodable {
 
     var hasParent: Bool { !previousSections.isEmpty }
 
-    // The shortcut and the controller's “Watch this link” action both open
-    // the same detail page. Returning from settings must not push it again.
+    // Main tabs replace one another. Secondary pages return to their origin,
+    // including when a user alternates between Help and History.
     func selectRoute(_ tab: String) {
         guard tab != route else { return }
-        if ["settings", "help", "youtube"].contains(tab) {
-            if !route.isEmpty { previousSections.append(route) }
+        if ["settings", "help", "history"].contains(tab) {
+            if let earlier = previousSections.firstIndex(of: tab) {
+                previousSections.removeSubrange(earlier...)
+            } else if !route.isEmpty { previousSections.append(route) }
         } else { previousSections.removeAll() }
         route = tab
     }
@@ -1010,9 +1013,9 @@ enum WorkspaceControls {
     static let height: CGFloat = 35
     static func tabs(_ tr: (String, String) -> String) -> [(id: String, name: String)] {
         [("new", tr("Добавить", "Add")), ("queue", tr("Очередь", "Queue")),
-         ("library", tr("Смотреть", "Watch")), ("history", tr("История", "History"))]
+         ("library", tr("Смотреть", "Watch")), ("youtube", "YouTube")]
     }
-    static func hasTabs(_ page: String) -> Bool { page != "settings" && page != "youtube" }
+    static func hasTabs(_ page: String) -> Bool { ["new", "queue", "library", "youtube"].contains(page) }
     static let periods = [60, 600, 3600, 0]
     static let fill = Color.primary.opacity(0.105)
     static func periods(for span: Double?) -> [Int] {
@@ -1213,6 +1216,7 @@ private extension WorkspacePage {
         }
         // Regular disclosures scroll within a stable viewport. Only small
         // self-sizing dialogs and explicit queue controls resize the window.
+        if modal == "YouTubeSetup" { return true }
         return !["QuickSetup", "CloudBrowser", "Details"].contains(modal)
             && !fields.contains { $0.kind == "fold" }
     }
@@ -1245,6 +1249,14 @@ struct WorkspaceView: View {
     }
 
     private var contentHeight: CGFloat {
+        // The thumb can move immediately, but the outgoing page is still on
+        // screen until the controller replies. Don't resize to an estimate
+        // between two known tab heights, especially during rapid reversals.
+        if let page = hub.page, page.page != hub.route, page.modal.isEmpty,
+           WorkspaceControls.hasTabs(page.page), WorkspaceControls.hasTabs(hub.route),
+           let panel = hub.panel, panel.presented {
+            return panel.frame.height - 30
+        }
         guard let page = hub.page, page.page == hub.route else { return loadingHeight }
         if page.installation != nil && !hub.failed { return page.preferredHeight }
         if page.fitsContent {
@@ -1263,7 +1275,12 @@ struct WorkspaceView: View {
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduced
     @StateObject private var scrollTarget = ScrollTarget()
-    var transition: Animation? { reduced ? nil : .easeInOut(duration: 0.17) }
+    var transition: Animation? { reduced ? nil : .easeInOut(duration: 0.23) }
+    private var tabTransition: AnyTransition {
+        guard !reduced else { return .identity }
+        return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.19).delay(0.045)),
+                           removal: .opacity.animation(.easeIn(duration: 0.14)))
+    }
     func tr(_ ru: String, _ en: String) -> String { model.tr(ru, en) }
     private var modal: Bool { hub.page?.modal.isEmpty == false }
     private var preferences: Bool { !modal && hub.route == "settings" }
@@ -1271,7 +1288,7 @@ struct WorkspaceView: View {
         if hub.route == "queue" {
             return model.data.count == 0 ? WorkspacePage.emptyQueueHeight : min(558, 393 + CGFloat(model.data.count) * 77)
         }
-        if preferences || hub.route == "youtube" || model.data.count > 0,
+        if preferences || hub.route == "youtube" || hub.route == "history" || model.data.count > 0,
            let panel = hub.panel, panel.presented { return panel.frame.height - 30 }
         // Without a first snapshot the idle queue would grow to full height
         // and immediately shrink again when the controller responds.
@@ -1282,6 +1299,7 @@ struct WorkspaceView: View {
         case "Confirm": return tr("Подтверждение", "Confirm")
         case "DestinationPicker", "Browser": return tr("Папка загрузки", "Destination")
         case "QuickSetup": return tr("Быстрая настройка", "Quick setup")
+        case "YouTubeSetup": return tr("YouTube через Chrome", "YouTube via Chrome")
         case "CloudSourcePicker": return tr("Google Диск", "Google Drive")
         case "TorrentPicker": return tr("Файлы торрента", "Torrent files")
         case "Details": return tr("Подробности", "Details")
@@ -1292,7 +1310,7 @@ struct WorkspaceView: View {
         case "WatchDownload": return tr("Скачать", "Download")
         case "FilePreview": return tr("Сведения", "File information")
         case "AudioPicker": return tr("Звук", "Audio")
-        case "" where hub.route == "youtube": return "YouTube"
+        case "" where hub.route == "history": return tr("История", "History")
         case "" where hub.route == "help": return tr("Помощь", "Help")
         default: return "Flow"
         }
@@ -1315,7 +1333,6 @@ struct WorkspaceView: View {
                     if !main || hub.playing == nil {
                         Text(title).font(.system(size: 15, weight: .medium)).lineLimit(1).layoutPriority(1)
                     }
-                    if main { YouTubeShortcut(model: model, hub: hub) }
                     if modal || hub.playing == nil { Spacer(minLength: 0) }
                     if !modal {
                         HeaderActions(model: model, hub: hub, tint: tint)
@@ -1329,15 +1346,19 @@ struct WorkspaceView: View {
                     Button(tr("Повторить", "Retry")) { hub.show(hub.route) }
                     Button(tr("Открыть терминал", "Open Terminal")) { model.send(hub.route == "queue" ? "queue" : "add") }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let page = hub.page, page.page == hub.route ||
-                        (hasTabs && WorkspaceControls.hasTabs(page.page)) {
+            } else {
                 ZStack(alignment: .top) {
-                    FormBody(hub: hub, model: model, page: page, tint: tint, scrollTarget: scrollTarget,
-                             documentHeight: sizes[page.screen + ".doc"], availableHeight: heightLimit - 37)
-                        .modifier(MovieArrival(enabled: page.modal == "WatchActions"))
-                        .id(page.screen).allowsHitTesting(page.page == hub.route).transition(.opacity)
-                        .opacity(page.page == hub.route ? 1 : 0.55)
-                        .animation(transition, value: hub.route)
+                    if let page = hub.page, page.page == hub.route ||
+                            (hasTabs && WorkspaceControls.hasTabs(page.page)) {
+                        FormBody(hub: hub, model: model, page: page, tint: tint, scrollTarget: scrollTarget,
+                                 documentHeight: sizes[page.screen + ".doc"], availableHeight: heightLimit - 37)
+                            .modifier(MovieArrival(enabled: page.modal == "WatchActions"))
+                            .id(page.screen).allowsHitTesting(page.page == hub.route)
+                            .transition(hasTabs ? tabTransition : (reduced ? .identity : .opacity))
+                    } else {
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(reduced ? .identity : .opacity)
+                    }
                     if hasTabs {
                         FlowSegments(labels: pages.map(\.name), selected: selected,
                                      target: scrollTarget, liftsOnDrag: false) { index in
@@ -1345,8 +1366,6 @@ struct WorkspaceView: View {
                         }
                     }
                 }
-            } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -1357,8 +1376,10 @@ struct WorkspaceView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(page.field("install-heading")?.label ?? "Flow")
                         .font(.system(size: 14, weight: .medium)).lineLimit(1).minimumScaleFactor(0.83)
-                    TransferBar(fraction: progress < 0 ? nil : progress, tint: tint)
-                    let label = progress < 0 ? step.label :
+                    ReleaseBar(progress: max(0, progress), tint: tint)
+                        .animation(reduced ? nil : .easeInOut(duration: 0.26), value: max(0, progress))
+                        .id(step.id)
+                    let label = step.facts?["stage"] != "download" ? step.label :
                         tr("Загружаем с GitHub", "Downloading from GitHub") + " · " + String(Int((progress * 100).rounded())) + "%"
                     RollingRate(value: label).font(.system(size: 12))
                         .foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -1497,6 +1518,10 @@ private struct ProblemNote: View {
                             NSWorkspace.shared.urlForApplication(toOpen: url)?.deletingPathExtension().lastPathComponent ?? ""
                     }
             }
+            if info["action"] == "updates" {
+                Button(en ? "Check components…" : "Проверить компоненты…", action: diagnostics)
+                    .buttonStyle(Press()).foregroundStyle(tint).padding(.bottom, 6)
+            }
             FlowFold(value: expanded ? info["steps"] : nil) { steps in
                 VStack(alignment: .leading, spacing: 7) {
                     ViewThatFits(in: .vertical) {
@@ -1507,10 +1532,7 @@ private struct ProblemNote: View {
                                 .background(ScrollAttachment().allowsHitTesting(false))
                         }.frame(height: 112)
                     }.frame(maxHeight: 112).textSelection(.enabled)
-                    if info["action"] == "updates" {
-                        Button(en ? "Check components…" : "Проверить компоненты…", action: diagnostics)
-                            .buttonStyle(Press()).foregroundStyle(tint)
-                    } else if info["action"] == "tools" {
+                    if info["action"] == "tools" {
                         Button(info["youtubeID"] == nil ? (en ? "Open Diagnostics…" : "Открыть диагностику…")
                                : (en ? "YouTube sign-in settings…" : "Настроить вход в YouTube…"), action: diagnostics)
                             .buttonStyle(Press()).foregroundStyle(tint)
@@ -1533,7 +1555,7 @@ private struct FormBody: View {
     var topInset: CGFloat {
         if underTabs { return WorkspaceControls.height + (page.page == "library" ? 9 : 16) }
         // The header already contributes 9–11 points above a sheet.
-        return page.modal == "QuickSetup" || page.modal.isEmpty ? 6 : 10
+        return ["QuickSetup", "YouTubeSetup"].contains(page.modal) || page.modal.isEmpty ? 6 : 10
     }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var showTotals = false
@@ -1609,7 +1631,7 @@ private struct FormBody: View {
             if page.modal == "WatchActions" { return ["watch-item", "playback-status"].contains(field.key) }
             if page.modal == "WatchLink" { return ["watch-link", "watch-link-tip", "watch-link-error"].contains(field.key) }
             if page.modal == "WatchDownload" { return field.key == "watch-download-path" }
-            if ["AudioPicker", "FilePreview"].contains(page.modal) && field.kind == "heading" { return false }
+            if ["AudioPicker", "FilePreview", "YouTubeSetup"].contains(page.modal) && field.kind == "heading" { return false }
             if field.key.hasPrefix("palette-") { return field.key == "palette-flow-dark" }
             if page.modal == "DestinationPicker", field.id == page.fields.first?.id { return false }
             switch field.key {
@@ -4383,6 +4405,9 @@ struct HeaderActions: View {
                 button("arrow.clockwise", model.tr("Версия не проверена. Открыть обновления", "Version not verified. Open Updates"), false) {
                     hub.show("settings", section: "updates")
                 }.foregroundStyle(.secondary)
+            }
+            button("clock", model.tr("История", "History"), hub.route == "history") {
+                if hub.route == "history" { hub.goBack() } else { hub.show("history") }
             }
             button("gearshape", model.tr("Настройки", "Settings"), hub.route == "settings") {
                 withAnimation(reduced ? nil : .easeInOut(duration: 0.18)) { model.settings = true }

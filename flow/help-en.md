@@ -1,8 +1,10 @@
-# Flow 1.37.0 · User guide
+# Flow 1.38.0 · User guide
 
 ## Get started
 
-After installing from a DMG, open Flow from Applications and use the menu bar icon. Flow checks GitHub about once a minute while the menu or terminal interface is running. Click the arrow beside Settings to update. Starting with installed version 1.25.0, torrents and resumable downloads continue automatically after a brief restart. Manual pauses stay in place and playback continues. Flow waits for processing, verification and downloads using browser sign-in to finish. Choose Later to postpone the update while waiting. If macOS requires manual replacement, finish transfers and quit Flow first. The ↻ icon means there is no recent check. Both arrows disappear when Flow has confirmed you are up to date. You can disable checks or check manually in Settings → Updates. Allow Safari access only if using Safari sign-in.
+After installing from a DMG, open Flow from Applications and use the menu bar icon. Flow checks GitHub about once a minute while the menu or terminal interface is running. Click the down arrow at the top of the window to update. Starting with installed version 1.25.0, torrents and resumable downloads continue automatically after a brief restart. Manual pauses stay in place and playback continues. Flow waits for processing, verification and downloads using browser sign-in to finish. Choose Later to postpone the update while waiting. If macOS requires manual replacement, finish transfers and quit Flow first. The ↻ icon means there is no recent check. Both arrows disappear when Flow has confirmed you are up to date. You can disable checks or check manually in Settings → Updates. Allow Safari access only if using Safari sign-in.
+
+In the menu bar panel from Flow 1.38.0 onward, the update bar shows how much of the DMG has downloaded. Flow still needs to verify the build after the download reaches 100%. For source installations, the bar advances as each step finishes. The label below shows the current step.
 
 Open **Quick setup** from Help or Settings. A check mark means a tool is ready. Select a missing tool to include it in the installation. A solid dot marks your choices. Install uses Homebrew and shows the current tool. After a manual installation, check again.
 
@@ -20,7 +22,7 @@ For playlists, check the selected destination first. Review existing matches and
 
 ## Watch YouTube in IINA
 
-1. Click **YouTube** at the top of the window or open the **YouTube** tab in Terminal. Before pasting a link, you can choose the buffer, sponsor handling and download options. Paste an HTTPS link to one published video. If the link is already in **Add**, choose **Watch in IINA…**.
+1. On the main screen, click **YouTube** next to the Flow logo. Inside the panel or in Terminal, open the **YouTube** tab. Before pasting a link, you can choose the buffer, sponsor handling and download options. Paste an HTTPS link to one published video. If the link is already in **Add**, choose **Watch in IINA…**.
 2. Flow loads video details automatically. In the macOS menu, the cover and timeline appear below the link. Hover over the timeline to preview a frame when YouTube provides thumbnails. Click to choose a starting point. A timestamp in the link overrides the saved position.
 3. Choose an available quality, audio track and subtitles. For automatic skips, check **Smart Skip** under **Integrations** in the menu bar or **Sponsor segments** in Terminal and confirm the installation or update of Flow Skip 1.13.0 in IINA.
 4. Click **Watch in IINA**. Keep Flow running during playback. You need IINA, yt-dlp and Deno. Live streams and DRM-protected videos are unsupported. If a direct stream is unavailable, try a regular download.
@@ -100,7 +102,7 @@ During a transfer, the macOS menu bar shows the percentage for the current stage
 
 To start, click **Add**, choose the source, check the folder and start the transfer. You can check available file sizes first. Open the versions section to choose copies for the destination and the Mac separately. Flow keeps the original by default.
 
-Select a queue item to manage it or view details. Completed transfers are in History. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.
+Select a queue item to manage it or view details. Click the clock beside Settings to open **History** and see completed transfers. The back arrow returns you to the previous screen. In Watch, click a file to play it in IINA or your browser, prepare it or download it. Click **?** for help and quick setup. Use the back arrow to return. The terminal and the menu share the same queue and keep separate drafts.
 
 Right-click the icon or click the gear to open Menu bar and window. Drag rows to reorder them. Indicator changes take effect immediately. Click the category at the top to switch to Appearance, Downloads or other preferences. Click Save for these settings. The arrow on the right takes you back.
 
@@ -141,7 +143,7 @@ Flow saves playback position when available. Open the same file to resume. The l
 
 For a stalled job open Details and check free space, the network, disk access and the status of your Google account. Press F1 to search the help cards. A diagnostic report is available with `flow doctor --share`. Review it before sharing. Keep private links, logs, account information and cookies out of reports.
 
-Finish or pause active jobs before updating. Open Settings → Updates or run `flow update` to check and `flow update --yes` to install. Restart the interface after installation. You can stop or start the background queue with `flow service stop` and `flow service start`.
+To check manually, open Settings → Updates or run `flow update` to check for a release. Run `flow update --yes` to install it. You can stop or start the background queue with `flow service stop` and `flow service start`.
 
 ## Remove Flow
 
@@ -149,21 +151,25 @@ Finish or pause transfers, close the interface with Ctrl+Q and stop playback. Ru
 
 ## If YouTube asks you to sign in
 
+**After an update**, Flow may offer to connect YouTube through Chrome once. If you already selected a profile, click **Check YouTube access**. To sign in later, click **Close**. You can return to **Settings → Diagnostics** at any time.
+
 **Signing in is optional.** You can quit Chrome after setup. To connect a profile later, open **Settings → Diagnostics**, save your choice and check access. With **Use Chrome sign-in first** enabled, Flow uses the dedicated profile straight away for playing and downloading individual YouTube videos over HTTPS. Otherwise Flow tries to open the video without signing in and can retry with the selected browser if YouTube requests sign-in. Existing preferences are preserved. Background size estimates always run signed out. Flow keeps the same account once the transfer starts.
 
 1. Open **? → Quick setup → Apps** and click **Sign in to YouTube…**. If Chrome is missing, click **Download Chrome ↗**, [install Chrome](https://www.google.com/chrome/) and click the button in Flow again.
 2. Sign in to YouTube in the separate window and close it. You can leave Chrome sync off.
 3. Select **Use this Chrome profile**. Under **How do I connect YouTube with Chrome?**, click **Save and check sign-in**. This check requires yt-dlp. Flow requests details of a test video without downloading it. Access to a public video alone does not confirm sign-in or access to other videos.
 
-**If macOS blocks profile access**, click **Allow Chrome profile access…** in Quick setup or in the error message when checking a link, watching or downloading a video. Select only the suggested “Flow YouTube-…” folder. Cancelling leaves permissions unchanged. macOS may ask you to select the folder again after an update.
+**If macOS blocks profile access**, click **Allow Chrome profile access…** in the window shown after an update, in Quick setup or in the error message when checking a link, watching or downloading a video. Select only the suggested “Flow YouTube-…” folder. Cancelling leaves permissions unchanged. macOS may ask you to select the folder again after an update.
 
-After granting access, click **Check YouTube access** in Quick setup or **Settings → Diagnostics**. Retry the action or click **Resume** in the queue. If YouTube asks for sign-in or verification, reopen the separate profile from the error message or under **Settings → Diagnostics → Sign in to YouTube…**.
+After granting access, click **Check YouTube access** in the same window or in **Settings → Diagnostics**. Retry the action or click **Resume** in the queue. If YouTube asks for sign-in or verification, reopen the separate profile from the error message or under **Settings → Diagnostics → Sign in to YouTube…**.
+
+**If a video fails to open**, check the video in your browser. If the selected format is unavailable, choose Best quality and automatic audio. If Flow could not read the page, click **Check components…**. Return to **YouTube** and click **Retry**. The link stays in the form.
 
 **Switching accounts.** Changing accounts in your regular Chrome profile has no effect on Flow. If you use Chrome with Flow, open **Settings → Diagnostics → Switch YouTube account…**. In the window that opens, sign out of YouTube and sign in with only the account you want to use. Close the window and click **Check YouTube access** in Flow.
 
 Flow’s separate profile may appear in Chrome’s profile list. Use it only for YouTube. Flow reuses your session while it remains valid.
 
-**After an update**, Flow keeps using your old profile until you click **Sign in to YouTube…**. If Flow reported a Chrome compatibility error, follow the steps above once. Flow does not transfer data from the old profile. If the error persists, check for component updates or select Safari.
+**Older Chrome profiles.** Flow keeps using your old profile until you click **Sign in to YouTube…**. If Flow reported a Chrome compatibility error, follow the steps above once. Flow does not transfer data from the old profile. If the error persists, check for component updates or select Safari.
 
 **Optional Safari sign-in**
 

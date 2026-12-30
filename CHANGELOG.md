@@ -5,6 +5,20 @@
 
 ## Unreleased
 
+## 1.38.0 — 2026-12-30
+
+- В главном окне YouTube остаётся рядом с Flow. Внутри панели это четвёртая вкладка, а история открывается по значку часов рядом с настройками. Переключение вкладок стало плавнее.
+- После обновления Flow один раз предлагает настроить YouTube через Chrome. В новой установке те же шаги входят в первое приветствие. Подключение можно пропустить.
+- Flow применяет сохранённый доступ к папке профиля Chrome до проверки файлов. Если не удалось открыть видео, подсказка помогает исправить конкретную причину и повторить попытку.
+- При обновлении частицы сначала движутся туда и обратно, затем показывают скачанный объём DMG или завершённые этапы установки из исходников. Во время проверки образа заполнение сохраняется. Новую индикацию покажет установленная 1.38.0 при следующем обновлении.
+
+**English**
+
+- YouTube stays next to Flow on the home screen and becomes the fourth tab inside the panel. Open History using the clock next to Settings. Tabs now change more smoothly.
+- After upgrading, Flow offers a one-time YouTube setup through Chrome. New users get the same optional steps during initial setup.
+- Flow applies saved Chrome folder access before checking the profile. Playback errors offer specific recovery actions and a retry.
+- While checking for an update, particles move back and forth. Progress then follows the downloaded DMG size or completed source installation steps. The bar stays full during image verification. This appears on the next update after installing 1.38.0.
+
 ## 1.37.0 — 2026-12-29
 
 - По умолчанию Flow отмечает рекламные интеграции YouTube для умного пропуска в IINA. Видео сохраняется целиком. Сохранённые настройки и задания остаются прежними.

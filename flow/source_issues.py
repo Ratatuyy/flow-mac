@@ -74,10 +74,10 @@ def explain(message, source=""):
     raw = redacted(str(message)).strip()
     text = raw.lower()
 
-    def info(ru, en, action="", *, offer_chrome=False):
+    def info(ru, en, action="", *, offer_chrome=False, open_video=False):
         title, steps = en if i18n.LANGUAGE == "en" else ru
         result = dict(title=title, steps=steps, action=action)
-        if action == "tools" and video:
+        if video and (action in ("tools", "updates") or open_video):
             result["youtubeID"] = video
             if offer_chrome and source.startswith("https://"):
                 from .youtube_profile import chrome
@@ -194,9 +194,11 @@ def explain(message, source=""):
     if restricted or sign_in:
         return info(("Сайт ограничил доступ к видео", "Проверьте в браузере, доступно ли видео вашему аккаунту. Для YouTube выберите способ входа в «Настройки → Диагностика». Для других сайтов можно указать свой файл cookies. Никому его не отправляйте."),
                     ("The site restricted this video", "Check that your account can play it. For YouTube choose a sign-in method in Settings → Diagnostics. For other sites you can select your own cookies file. Never share it."), "tools")
-    if any(p in text for p in ("video unavailable", "video is unavailable", "video has been removed", "clip was deleted")):
+    if any(p in text for p in ("video unavailable", "video is unavailable", "video has been removed", "clip was deleted",
+                               "источник сообщает, что видео удалено", "video removed or unavailable")):
         return info(("Видео недоступно", "Откройте ссылку в браузере. Проверьте адрес и доступность видео у автора."),
-                    ("Video unavailable", "Open the link in your browser. Check the address and whether the creator still offers this video."))
+                    ("Video unavailable", "Open the link in your browser. Check the address and whether the creator still offers this video."),
+                    open_video=True)
     if temporary_failure(text) or "network is unreachable" in text or "не ответили за" in text:
         return info(("Нет ответа от сервера", "Проверьте подключение и повторите попытку через минуту. Если сайт работает, проверьте доступ к папке назначения."),
                     ("No server response", "Check your connection and retry in a minute. If the site works, check the destination folder."))
@@ -207,9 +209,11 @@ def explain(message, source=""):
                      "Проверьте обновления yt-dlp и Deno. После обновления вернитесь к ссылке и повторите проверку. Если новых версий нет, сайт мог изменить правила доступа."),
                     ("The downloader couldn’t read the page",
                      "Check for yt-dlp and Deno updates, then retry this link. If both are current, the site may have changed its access rules."), "updates")
-    if "requested format is not available" in text:
+    if any(p in text for p in ("requested format is not available", "источник не предлагает выбранное качество",
+                               "selected quality or format unavailable")):
         return info(("Нет выбранного формата", "Выберите лучшее качество и автоматический выбор звука, затем обновите сведения."),
-                    ("Format unavailable", "Select Best quality and automatic audio, then refresh the details."))
+                    ("Format unavailable", "Select Best quality and automatic audio, then refresh the details."),
+                    open_video=True)
     if "invalid_grant" in text or "invalid credentials" in text:
         return info(("Нужно снова подключить облако", "Проверьте подключение в настройках Google Диска и повторите попытку."),
                     ("Reconnect your cloud account", "Check Google Drive settings and try again."))

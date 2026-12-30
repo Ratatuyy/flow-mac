@@ -122,6 +122,7 @@ class Session:
         self.entry = entry(media, self.tracks)
         self.closed = threading.Event()
         self.share = self.stream = self.player = None
+        self.refresh_problem = None
         self.notice = ""
         self.notify = notify
         self.browser = ""
@@ -141,7 +142,16 @@ class Session:
             self._marks_ready.set()
 
     def refresh(self):
-        fresh = resolve(self.source, cancel=self.closed.is_set)
+        # The local stream deliberately hides upstream errors from IINA.
+        # Keep only the resolver's public recovery card for this video in Flow.
+        self.refresh_problem = None
+        try:
+            fresh = resolve(self.source, cancel=self.closed.is_set)
+        except FlowError as exc:
+            problem = getattr(exc, "problem", None)
+            if problem and problem.get("youtubeID") == self.media.video_id and not self.closed.is_set():
+                self.refresh_problem = problem
+            raise
         return fresh.select(*self.choice)
 
     def open(self, at):

@@ -194,6 +194,45 @@ async def test_poster_while_waiting_and_retry_after_failure(app, monkeypatch):
         assert {"yt-note", "yt-video", "yt-inspect"}.isdisjoint(fields(app.view()))
 
 
+async def test_access_failure_when_opening_existing_preview_offers_folder_and_retry(app, monkeypatch):
+    from flow import chrome_access, youtube_session
+    from flow.source_issues import explain
+
+    problem = explain(chrome_access.blocked_message(), LINK)
+
+    def blocked(*args, **kwargs):
+        error = youtube_view.FlowError("private upstream response")
+        error.problem = problem
+        raise error
+
+    def failed_open(session, at):
+        # IINA gets a generic relay failure. Flow should retain the specific
+        # recovery action from the resolver, without relaying private details.
+        with pytest.raises(youtube_view.FlowError):
+            session.refresh()
+        raise youtube_view.FlowError("IINA")
+
+    monkeypatch.setattr(youtube_session, "resolve", blocked)
+    monkeypatch.setattr(youtube_session.Session, "open", failed_open)
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        page.paste(LINK)
+        await until(pilot, lambda: "yt-play" in fields(app.view()))
+        page.play()
+        await until(pilot, lambda: "yt-inspect" in fields(app.view()))
+        view = app.view()
+        assert fields(view)["yt-note"]["facts"] == problem
+        assert "private upstream response" not in str(view)
+        gate = dict(id="youtube-folder:" + VIDEO, revision=view["revision"], screen=view["screen"])
+        assert app.youtube_target(gate) == {"folder": True}
+        old = page.request
+        assert app.apply(event(view, "yt-inspect"))
+        await until(pilot, lambda: old.is_set() and "yt-play" in fields(app.view()))
+        assert app.youtube_target(gate) is None
+        assert {"yt-inspect", "yt-note"}.isdisjoint(fields(app.view()))
+
+
 async def test_delayed_save_keeps_the_original_selection_and_does_not_duplicate(app, monkeypatch, tmp_path):
     launches, saves, warmed = [], [], []
     async with app.run_test(size=(140, 46)) as pilot:

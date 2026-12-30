@@ -799,8 +799,9 @@ class Workspace(FlowApp):
         if name == "detail-current-speed" and not data["text"].endswith("—"):
             data["text"] = quantity(data["text"])
         if name == "install-progress" and getattr(self.screen, "installing", False) and not self.screen.waiting:
-            match = re.search(r"· (\d+)%$", value)
-            data["progress"] = int(match[1]) / 100 if match else -1
+            data["progress"] = self.screen.menu_fraction
+            if self.screen.downloading:
+                data["facts"] = {"stage": "download"}
         if name == "setup-live":
             from .setup_view import package_title
             wizard = self.screen
@@ -976,6 +977,7 @@ class Workspace(FlowApp):
                 if self.prewarmed:
                     self.prewarmed = False
                     self.storage_refresh()
+                    self.call_after_refresh(self.offer_youtube_setup)
                 self.refresh_queue()
                 self.row_events.clear()  # Do not replay transitions from a hidden panel.
                 self.query_one("#watch-browser").refresh_positions(include_picker=True)
@@ -1035,7 +1037,8 @@ class Workspace(FlowApp):
                 youtube = self.youtube_target(request)
                 if youtube is None:
                     return False
-            if self.show_welcome and page == "new" and type(self.screen).__name__ == "QuickSetup":
+            if page == "new" and (type(self.screen).__name__ == "YouTubeSetup"
+                                  or self.show_welcome and type(self.screen).__name__ == "QuickSetup"):
                 return True  # Initial native routing must not dismiss the first-run wizard.
             if page == "settings" and type(self.screen).__name__ == "WatchActions":
                 # The native playback editor is also reachable before launch.

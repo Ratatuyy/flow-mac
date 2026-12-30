@@ -16,13 +16,17 @@ Install rclone on the first page. Sign in through your browser or pick an existi
 Add → File / folder or Google Drive → Change folder…
 Connect your USB drive, SSD or network share and select a folder on it in Finder. Confirm the destination before starting. Leave Move off to keep the original.
 
+## Where do I find completed downloads?
+Clock beside Settings → History → Details
+In the macOS panel, click the clock on the main screen or any of the four tabs. Use the back arrow to return. In Terminal, open the History tab.
+
 ## How do I watch YouTube without saving a file?
 YouTube → Paste a single video link → Choose quality and audio → Watch in IINA
-In the macOS menu, click YouTube at the top, then pick a starting point on the timeline below the link. Smart Skip targets sponsor segments only by default. It requires Flow Skip 1.13.0 in IINA. Flow remembers your position on this Mac. Paste the link again to resume.
+Click YouTube beside the Flow logo on the main screen or open the YouTube tab in the panel or Terminal. Pick a starting point on the timeline below the link. Smart Skip targets sponsor segments only by default. It requires Flow Skip 1.13.0 in IINA. Flow remembers your position on this Mac. Paste the link again to resume.
 
 ## How do I sign in to YouTube with Chrome?
 Quick setup → Apps → Sign in to YouTube…
-Sign in to YouTube in the separate Chrome window and close it. Select the profile and click “Save and check sign-in”. If macOS blocks access, click “Allow Chrome profile access…” in Quick setup or in the error message. Select only the “Flow YouTube-…” folder. To switch accounts, open Settings → Diagnostics.
+After an update, Flow may offer to connect Chrome once. If you already selected a profile, click “Check YouTube access”. Otherwise sign in to YouTube in the separate Chrome window and close it. Select the profile and click “Save and check sign-in”. If macOS blocks access, click “Allow Chrome profile access…” in Quick setup or in the error message. Select only the “Flow YouTube-…” folder. To switch accounts, open Settings → Diagnostics.
 
 ## How do I play a video in IINA or a browser?
 Watch → Select a video → IINA or browser
@@ -46,7 +50,7 @@ Check the message, connection and free space. Reconnect the same drive if it is 
 
 ## How do I install missing apps or update Flow?
 Quick setup → Apps · Settings → Updates
-Select missing tools and choose Install. If you installed a tool yourself, check again. Finish or pause active transfers before updating Flow.
+Select missing tools and choose Install. If you installed a tool yourself, check again. During updates, the macOS panel shows how much of the DMG has downloaded or which step has finished for a source installation.
 
 ## How do I select torrent files?
 Add → Torrent → Select a .torrent or paste a magnet link

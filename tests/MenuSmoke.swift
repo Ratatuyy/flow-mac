@@ -45,6 +45,12 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
 }
 
 @MainActor private func verifyGrainProgress(_ panel: NSPanel) async {
+    var installation = ReleaseBar(progress: 0, tint: .green)
+    precondition(installation.measured == nil)
+    for step in [0.01, 0.2, 0.3, 0.4, 1] {
+        installation.animatableData = step
+        precondition(installation.measured == step)
+    }
     // Check the actual per-grain path on both runs. A translated texture or
     // an abrupt reversal at the caps must not pass as independent motion.
     var field = FlowGrainField(seed: 791)
@@ -175,15 +181,16 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
 @MainActor private func verifySegments(_ panel: NSPanel) async {
     let hub = Workspace()
     let tabs = WorkspaceControls.tabs { ru, _ in ru }
-    precondition(tabs.map(\.id) == ["new", "queue", "library", "history"])
-    precondition(!WorkspaceControls.hasTabs("youtube"))
+    precondition(tabs.map(\.id) == ["new", "queue", "library", "youtube"])
+    precondition(tabs.allSatisfy { WorkspaceControls.hasTabs($0.id) })
+    precondition(!WorkspaceControls.hasTabs("history"))
     for origin in [""] + tabs.map(\.id) {
         hub.selectRoute(origin)
-        hub.selectRoute("youtube")
+        hub.selectRoute("history")
         precondition(hub.hasParent == !origin.isEmpty)
         hub.selectRoute("settings")
         hub.goBack()
-        precondition(hub.route == "youtube")
+        precondition(hub.route == "history")
         hub.goBack()
         precondition(hub.route == origin && !hub.hasParent)
         hub.back()
@@ -530,7 +537,8 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     try? await Task.sleep(nanoseconds: 220_000_000)
     precondition(hub.movieFrames.image == nil)
     await verifyYouTubeFolds(app, cover: cover, initial: initial)
-    hub.goBack()
+    precondition(!hub.hasParent)
+    hub.selectRoute("library")
     precondition(hub.route == "library")
 }
 

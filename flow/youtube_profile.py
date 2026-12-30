@@ -1,4 +1,5 @@
 """A separate, user-controlled Chrome profile. Never discover personal profiles."""
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import re
@@ -79,6 +80,30 @@ def profile(*, create=False):
     if not create and (not user.is_dir() or not any(p.is_file() for p in stores)):
         raise FlowError(_t("Сначала войдите в YouTube в отдельном окне Chrome для Flow."))
     return user
+
+
+@contextmanager
+def read_profile():
+    """Hold access for validation and yt-dlp, including after a worker restart."""
+    from . import chrome_access
+
+    with ExitStack() as access:
+        try:
+            # Before opening the bookmark only inspect Flow's own binding and
+            # the folder itself. Its contents can be invisible until then.
+            selected = _binding(False)
+            user = selected if selected is not None else profile()
+            if selected is not None and (user.is_symlink() or user.resolve() != user):
+                raise _unavailable()
+            access.enter_context(chrome_access.read_access(user))
+            # Revalidate the binding and all nested paths with access active.
+            if _binding(False) != selected or (selected is not None and profile() != selected):
+                raise _unavailable()
+        except PermissionError:
+            raise FlowError(chrome_access.blocked_message()) from None
+        except (OSError, RuntimeError):
+            raise _unavailable() from None
+        yield user
 
 
 def open_signin(*, change_account=False, video_id="", second=0):

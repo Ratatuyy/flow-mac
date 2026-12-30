@@ -988,6 +988,23 @@ extension EnvironmentValues {
     }
 }
 
+// Release builds report sparse milestones. Only ease these between actual
+// readings. Regular file downloads continue to track each sample directly.
+struct ReleaseBar: View, Animatable {
+    var progress: Double
+    let tint: Color
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+    var measured: Double? { progress > 0 ? min(1, progress) : nil }
+
+    var body: some View {
+        TransferBar(fraction: measured, tint: tint)
+    }
+}
+
 struct TransferBar: View {
     let fraction: Double?
     let tint: Color

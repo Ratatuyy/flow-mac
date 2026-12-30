@@ -241,18 +241,19 @@ def cookie_options(path="", *, source="", expected=None):
         raise FlowError(_t("Способ входа в YouTube изменился. Повторите попытку."))
     if browser == "chrome":
         from . import chrome_access
-        from .youtube_profile import profile
+        from .youtube_profile import read_profile
+        user = None
         try:
-            user = profile()
-        except FlowError as exc:
-            raise BrowserUnavailable(str(exc)) from None
-        try:
-            with chrome_access.read_access(user):
+            with read_profile() as user:
+                if youtube_browser(source) != browser:
+                    raise FlowError(_t("Способ входа в YouTube изменился. Повторите попытку."))
                 yield [*PUBLIC_YOUTUBE, "--cookies-from-browser",
                        "chrome:" + str(user), "--no-write-info-json", "--no-embed-info-json"]
         except FlowError as exc:
             if type(exc) not in (FlowError, MediaStarted):
                 raise
+            if user is None:
+                raise BrowserUnavailable(str(exc)) from None
             # yt-dlp's normal progress starts with "Extracting cookies" and
             # "Extracted ... cookies". Those lines are NOT login failures.
             # Never save them, warning URLs or the local profile in job errors.

@@ -81,10 +81,19 @@ def _readable(folder):
     try:
         with os.scandir(folder):
             pass
+        network = folder / "Network"
+        if network.is_symlink():
+            return False
+        for store in (folder / "Cookies", network / "Cookies"):
+            try:
+                mode = store.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(mode) or not os.access(store, os.R_OK):
+                return False
     except OSError:
         return False
-    return all(not p.is_file() or os.access(p, os.R_OK)
-               for p in (folder / "Cookies", folder / "Network" / "Cookies"))
+    return True
 
 
 @contextmanager

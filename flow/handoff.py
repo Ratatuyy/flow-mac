@@ -24,9 +24,18 @@ class Postponed(Exception):
 class Progress:
     display: Callable[[str, bool], None]
     postponed: threading.Event
+    measured: Callable[[str, float], None] | None = None
 
     def __call__(self, message):
         self.display(message, False)
+
+
+def milestone(report, message, completed, total):
+    """Keep plain CLI reporters and the optional live dialog in sync."""
+    if isinstance(report, Progress) and report.measured:
+        report.measured(message, completed / total)
+    else:
+        report(message)
 
 
 class Checkpoint(Interrupted):
@@ -122,7 +131,7 @@ def _switch_queue(base, version, report):
             request.flush()
             # Removing Later runs synchronously on the UI thread. Honour a
             # last click that raced with the worker releasing its lease.
-            report(_t("Перезапускаем Flow…"))
+            milestone(report, _t("Перезапускаем Flow…"), 1, 1)
             if dialog and dialog.postponed.is_set():
                 raise Postponed
             yield

@@ -123,6 +123,12 @@ def _activate(base, launcher, target, switching):
 
     from .shell import enable
     enable()
+    # Both the source installer and the DMG execute this new release's
+    # activation code. A failed optional welcome must never undo the switch.
+    if sys.platform == "darwin":
+        with contextlib.suppress(Exception):
+            from .setup_view import register_youtube_welcome
+            register_youtube_welcome(updating=switching or previous is not None or (base / "desktop-version").is_file())
     if previous and sys.platform == "darwin":
         from .skip_install import offer
         offer()
@@ -176,19 +182,23 @@ def install(source, *, expected=None, report=lambda message: None):
             except (OSError, subprocess.SubprocessError):
                 raise InstallError(failure) from None
         try:
-            report(_t('Готовим отдельную установку Flow {}…').format(version))
+            # Source updates have no total byte count. Mark the five real
+            # preparation steps as they finish: authenticated checkout,
+            # environment, dependencies, optional menu build and validation.
+            # The last step is reported by the handoff once switching is safe.
+            handoff.milestone(report, _t('Готовим отдельную установку Flow {}…').format(version), 1, 5)
             run([sys.executable, "-I", "-m", "venv", str(env)], 90, _t("Не удалось создать окружение Python."))
-            report(_t("Устанавливаем зависимости Python…"))
+            handoff.milestone(report, _t("Устанавливаем зависимости Python…"), 2, 5)
             run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "install",
                  "--no-input", "--constraint", str(source / "requirements.lock"), str(source)], 360,
                 _t("Не удалось установить зависимости. Проверьте доступ к PyPI и место на Mac."))
             if expected and sys.platform == "darwin":
                 from . import menubar
                 if menubar.running(include_starting=True):
-                    report(_t("Готовим панель Flow…"))
+                    handoff.milestone(report, _t("Готовим панель Flow…"), 3, 5)
                     run([python, "-I", "-c", "from flow.menubar import compile_menu; compile_menu()"],
                         380, _t("Не удалось собрать панель Flow. Проверьте Command Line Tools."))
-            report(_t("Проверяем сборку и состояние очереди…"))
+            handoff.milestone(report, _t("Проверяем сборку и состояние очереди…"), 4, 5)
             run([python, "-I", "-m", "pip", "check"], 30, _t("Не все зависимости установлены."))
             run([python, "-I", "-c", "import flow.ui,flow.worker,flow.cli,sys; "
                  "sys.exit(flow.__version__ != sys.argv[1])", version], 30, _t("Новая версия не прошла проверку запуска."))

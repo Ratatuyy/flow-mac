@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 
+import re
 import threading
 import time
 
@@ -27,6 +28,8 @@ class InstallDialog(ModalScreen):
         self.tag = tag
         self.installing = False
         self.waiting = False
+        self.menu_fraction = -1
+        self.downloading = False
         self.postponed = threading.Event()
 
     def compose(self):
@@ -58,7 +61,15 @@ class InstallDialog(ModalScreen):
         elif not self.installing:
             self.dismiss()
 
-    def show_progress(self, text, waiting):
+    def show_progress(self, text, waiting, fraction=None):
+        # Keep the last measurement in the controller. A quick download may
+        # complete between two menu polls, before the signature check starts.
+        download = re.fullmatch(r"Flow [0-9]+\.[0-9]+\.[0-9]+ · (\d{1,3})%", text)
+        self.downloading = bool(download)
+        if download:
+            fraction = int(download[1]) / 100
+        if fraction is not None:
+            self.menu_fraction = max(self.menu_fraction, min(1, fraction))
         if self.waiting != waiting:
             self.waiting = waiting
             self.query_one("#install-yes").display = False
@@ -78,6 +89,7 @@ class InstallDialog(ModalScreen):
         report = handoff.Progress(
             lambda text, waiting: self.app.call_from_thread(self.show_progress, text, waiting),
             self.postponed,
+            measured=lambda text, fraction: self.app.call_from_thread(self.show_progress, text, False, fraction),
         )
         try:
             if updates.frozen():
