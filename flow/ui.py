@@ -1103,6 +1103,10 @@ class FlowApp(App):
             self.call_after_refresh(self.open_setup)
 
     def setup_finished(self, values):
+        # Dismiss pops the sheet before this callback runs. In the meantime
+        # the panel may have closed or the user may have selected another tab.
+        if not self.is_running or not self.screen_stack or not self.query("#sources"):
+            return
         if values is not None:
             if "destination" in values:
                 self.query_one("#destination", Input).value = values["destination"]
@@ -1121,7 +1125,8 @@ class FlowApp(App):
             self.notify(_t("Готово. Настройки можно изменить в любой момент."))
         if self.show_welcome:
             self.show_welcome = False
-            self.query_one("#sources").focus()
+            if self.query_one("#tabs", TabbedContent).active == "new":
+                self.query_one("#sources").focus()
 
     @on(TabbedContent.TabActivated)
     def watch_tab(self, event):

@@ -247,3 +247,18 @@ async def test_clean_install_first_link_after_finishing_and_relaunch(access, mon
         access.check.assert_called_once_with(expected="chrome")
         access.open.assert_called_once_with()
         access.folder.assert_not_called()
+
+
+async def test_late_welcome_callback_does_not_steal_focus_or_touch_a_closed_form(access):
+    app = Workspace()
+    async with app.run_test(size=(110, 44)) as pilot:
+        assert app.apply({"op": "tab", "value": "queue"})
+        await pilot.pause()
+        app.show_welcome = True
+        app.setup_finished(None)
+        assert not app.show_welcome and app.view()["page"] == "queue"
+        assert not app.query_one("#sources").has_focus
+        await app.query_one("#sources").remove()
+        app.show_welcome = True
+        app.setup_finished(None)
+    app.setup_finished({})

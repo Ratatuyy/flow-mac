@@ -228,9 +228,16 @@ class YouTubeSetup(YouTubeDialog):
         linked = self.cfg["youtube_chrome_flow"]
         installed = bool(youtube_profile.chrome())
         check_first = linked and installed
+
+        # The menu can request a snapshot before Mount. Never briefly expose
+        # permission or recovery actions that the user doesn't need.
+        def initial(widget, visible=False):
+            widget.display = visible
+            return widget
+
         account_actions = (
             Button(_t("Войти заново…") if check_first else chrome_action(), id="setup-youtube-login", classes="text-action"),
-            Button(_t("Сменить аккаунт…"), id="setup-youtube-account", classes="text-action"),
+            initial(Button(_t("Сменить аккаунт…"), id="setup-youtube-account", classes="text-action"), check_first),
         )
         if not installed:
             intro = _t("Установите Chrome, затем вернитесь сюда, чтобы войти в YouTube.")
@@ -252,25 +259,15 @@ class YouTubeSetup(YouTubeDialog):
                     label = (_t("Сразу использовать вход Chrome") if linked else
                              _t("Использовать Chrome вместо Safari") if self.cfg["youtube_safari"]
                              else _t("Использовать этот профиль Chrome"))
-                    yield Checkbox(label, value=linked and self.cfg["youtube_chrome_first"], id="setup-youtube-use")
-                    yield Button(_t("Проверить доступ к YouTube"), id="setup-youtube-check", classes="text-action")
-                    yield Static("", id="setup-youtube-result")
-                    yield Button(_t("Разрешить доступ к профилю Chrome…"), id="setup-youtube-folder", classes="text-action")
-                    yield Button(_t("Открыть быструю настройку"), id="setup-youtube-tools", classes="text-action")
+                    yield initial(Checkbox(label, value=linked and self.cfg["youtube_chrome_first"], id="setup-youtube-use"), check_first)
+                    yield initial(Button(_t("Проверить доступ к YouTube"), id="setup-youtube-check", classes="text-action"), check_first)
+                    yield initial(Static("", id="setup-youtube-result"))
+                    yield initial(Button(_t("Разрешить доступ к профилю Chrome…"), id="setup-youtube-folder", classes="text-action"))
+                    yield initial(Button(_t("Открыть быструю настройку"), id="setup-youtube-tools", classes="text-action"))
                     if check_first:
                         yield from account_actions
             with Horizontal(id="setup-actions"):
                 yield Button(_t("Закрыть"), id="close")
-
-    def on_mount(self):
-        from . import youtube_profile
-
-        linked = self.cfg["youtube_chrome_flow"] and bool(youtube_profile.chrome())
-        self.query_one("#setup-youtube-use").display = linked
-        self.query_one("#setup-youtube-account").display = linked
-        self.query_one("#setup-youtube-tools").display = False
-        self.youtube_result("")
-        self.youtube_controls()
 
     @on(Checkbox.Changed, "#setup-youtube-use")
     def youtube_controls(self):

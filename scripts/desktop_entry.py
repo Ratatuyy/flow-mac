@@ -27,7 +27,9 @@ async def check_setup():
         assert any(f["key"] == "setup-youtube-note" for f in page["fields"])
         app.screen.action_skip()
         async with asyncio.timeout(8):
-            while app.view()["modal"]:
+            # Textual removes the sheet before delivering its completion.
+            # Wait for both so shutdown cannot hide a late focus change.
+            while app.view()["modal"] or app.show_welcome:
                 await pilot.pause(.05)
         assert app.apply({"op": "tab", "value": "queue"})
         async with asyncio.timeout(8):
