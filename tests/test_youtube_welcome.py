@@ -1,7 +1,7 @@
 import asyncio
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 from textual.widgets import Button, Checkbox, Static
@@ -71,7 +71,8 @@ async def test_welcome_save_and_check_requires_separate_consent(access):
         access.check.return_value = "Тестовый ролик доступен без входа."
         result = await press(setup, pilot, "check")
         assert "без входа" in result and "повторите проверку" in result and "✓" not in result
-        access.check.assert_called_once_with(expected="chrome")
+        access.check.assert_called_once_with(expected="chrome", progress=ANY)
+        assert setup.query_one("#setup-youtube-result").check_state == "unconfirmed"
         assert config()["youtube_chrome_flow"] and config()["youtube_chrome_first"] and not config()["youtube_safari"]
         assert "Сохранить" not in str(check.label)
         assert not setup.query_one("#setup-youtube-folder").display
@@ -105,16 +106,17 @@ async def test_welcome_folder_picker_only_after_denial_and_user_action(access):
         access.folder.return_value = "Выбор отменён. Доступ не изменён."
         assert "отменён" in await press(setup, pilot, "folder")
         access.folder.assert_called_once_with()
-        access.check.assert_called_once_with(expected="chrome")
+        access.check.assert_called_once_with(expected="chrome", progress=ANY)
         assert folder.display
         access.folder.return_value = "Flow видит папку Chrome. Нажмите «Проверить доступ к YouTube» или повторите загрузку."
         assert "Проверить доступ" in await press(setup, pilot, "folder")
         assert "setup-youtube-folder" not in fields()
         assert not fields()["setup-youtube-check"]["disabled"]
-        access.check.assert_called_once_with(expected="chrome")
+        access.check.assert_called_once_with(expected="chrome", progress=ANY)
         access.check.side_effect = None
         access.check.return_value = "Данные входа из Chrome найдены. YouTube вернул сведения о ролике."
         assert "из Chrome найдены" in await press(setup, pilot, "check")
+        assert setup.query_one("#setup-youtube-result").check_state == "success"
         assert not folder.display and not config()["youtube_chrome_first"]
         access.open.assert_not_called()
 

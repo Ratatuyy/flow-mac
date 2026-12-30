@@ -14,6 +14,58 @@ from .safety import FlowError
 
 YOUTUBE_HINT = _t("Можно смотреть без входа. После входа в YouTube через Chrome браузер можно закрыть.")
 CHROME_HINT = _t("Войдите в YouTube в отдельном профиле Flow. Если включить «Сразу использовать вход Chrome», Flow применит cookies этого профиля к каждой ссылке на отдельный ролик. Иначе сначала попробует без входа. YouTube может ограничить аккаунт.")
+ACCOUNT_HINT = _t("Выберите аккаунт Google или добавьте другой. Проверьте аватар на YouTube. Если нужно, нажмите на него и выберите «Сменить аккаунт». Закройте это окно Chrome.")
+
+
+class YouTubeCheck(Static):
+    """The native menu renders these states itself. Only the terminal needs a timer."""
+
+    check_state = ""
+    check_stage = ""
+    _spinner = None
+    _dots = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    _frame = 0
+
+    def show_result(self, message="", *, state="", stage=""):
+        self.check_state = "busy" if stage else state
+        self.check_stage = stage
+        if stage and not message:
+            message = {
+                "profile": _t("Проверяем способ входа…"),
+                "queue": _t("Проверяем доступ для очереди загрузок…"),
+                "video": _t("Запрашиваем данные ролика на YouTube…"),
+                "folder": _t("Выберите только предложенную папку «Flow YouTube-…»."),
+            }[stage]
+        if self.app.companion:
+            self.update(Text(message))
+            return
+        if stage:
+            self._caption = message
+            if self._spinner is None:
+                self._spinner = self.set_interval(.1, self._spin)
+            self._spin()
+            return
+        if self._spinner is not None:
+            self._spinner.stop()
+            self._spinner = None
+        icon, color = {"success": ("✓  ", "green"), "unconfirmed": ("!  ", "yellow"),
+                       "error": ("×  ", "red")}.get(state, ("", ""))
+        self.update(Text.assemble((icon, color), message))
+
+    def _spin(self):
+        if self.check_stage:
+            self.update(Text(self._dots[self._frame] + "  " + self._caption))
+            self._frame = (self._frame + 1) % len(self._dots)
+
+
+def check_outcome(message, *, chrome=False):
+    # A public video can play even if the browser supplied no usable login.
+    if message in (youtube_profile.account_message("Chrome"), youtube_profile.account_message("Safari")):
+        return "success", message
+    if chrome and message in (_t("Тестовый ролик доступен без входа."),
+                              _t("Ролик доступен, но вход в аккаунт не подтверждён.")):
+        message += " " + _t("Войдите в YouTube в отдельном окне Chrome, закройте его и повторите проверку.")
+    return "unconfirmed", message
 
 
 def chrome_action():

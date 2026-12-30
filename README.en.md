@@ -1,4 +1,4 @@
-<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.38.0</h1>
+<h1 align="center"><img src="flow/mark.svg" width="40" align="absmiddle" alt=""> Flow 1.38.1</h1>
 <p align="center"><a href="README.md">Русский</a>　·　<strong>English</strong></p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 ## Install
 
-**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.38.0/Flow-1.38.0-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.38.0/Flow-1.38.0-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
+**[Download Flow for Apple silicon · DMG](https://github.com/Ratatuyy/flow-mac/releases/download/v1.38.1/Flow-1.38.1-arm64-test.dmg)**　·　[SHA-256](https://github.com/Ratatuyy/flow-mac/releases/download/v1.38.1/Flow-1.38.1-arm64-test.dmg.sha256)　·　[All releases](https://github.com/Ratatuyy/flow-mac/releases)
 
 **macOS 13 or later, Apple silicon.** This test build is signed locally and has no Apple Developer ID or notarization. The DMG includes Python. You can install it without Git or Terminal. For Intel Macs, expand the source installation instructions below.
 
@@ -38,7 +38,7 @@ Open a new Terminal window and type `flow`. Flow appends a single guarded line t
 You need Git and Python 3.11–3.13. No GitHub account is required. Open Terminal in a folder that does not already contain `flow-mac`.
 
 ```sh
-git clone --depth 1 --branch v1.38.0 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
+git clone --depth 1 --branch v1.38.1 https://github.com/Ratatuyy/flow-mac.git && bash flow-mac/install.sh --english --open
 ```
 
 Run `~/.local/bin/flow` for the Terminal interface. The menu bar requires macOS 13+ and Apple Command Line Tools. The installer adds a shortcut in `~/Applications` if the name is free. If you switch methods, check which app the old shortcut opens.
@@ -169,6 +169,7 @@ To hide the icon on future launches, open **Settings → Background**, turn off 
 <summary><strong>What happens to files and network connections?</strong></summary>
 
 - Copying keeps the original. Moving requires confirmation. Flow verifies the result and checks the source before removal.
+- **If the name is taken.** When Flow names a video on your Mac, it checks any existing file with the same name. If the contents match, Flow keeps one copy. If they differ, it keeps both. For example, the next files after “Clip.mp4” become “Clip (2).mp4” and “Clip (3).mp4”. This applies to a single original without compression or a second destination.
 - Uploading a video to Drive may need temporary space on the Mac. Check free space and the staging limit. Reconnect the same disk if it goes offline.
 - Torrent files and magnets use the current network on the Mac. **Uploads are unlimited by default during downloads.** Flow stops sharing when the download finishes. In **Settings → Torrents** you can limit uploads, check the incoming port and opt in to automatic port mapping.
 - Flow Watch runs locally. Keep its playback address private. Smooth playback depends on the connection, stream size and codec support.
@@ -189,7 +190,7 @@ Click the **down arrow** at the top of the Flow window. If you are running 1.24.
 
 **Once 1.25.0 is installed**, you can update while working. Flow verifies the signature and prepares the release. Torrents and resumable downloads briefly stop and continue automatically after restart. Manual pauses stay in place. The player stays open.
 
-In the menu bar panel from Flow 1.38.0 onward, the update bar shows how much of the DMG has downloaded. Flow still needs to verify the build after the download reaches 100%. For source installations, the bar advances as each step finishes. The label below shows the current step.
+In the menu bar panel, the update bar shows how much of the DMG has downloaded. Flow still needs to verify the build after the download reaches 100%. For source installations, the bar advances as each step finishes. The label below shows the current step.
 
 Flow waits for processing, verification and transfers that cannot be safely interrupted, including videos using browser sign-in. Choose Later to postpone the update while waiting. If macOS requires manual replacement, finish transfers, quit Flow and replace the app from the verified disk image.
 
@@ -224,7 +225,7 @@ Open **Settings → Updates → Check components**. If **Update components** app
 
 1. Open **? → Quick setup → Apps** and click **Sign in to YouTube…**. If Chrome is missing, click **Download Chrome ↗**, [install Chrome](https://www.google.com/chrome/) and click the button in Flow again.
 2. Sign in to YouTube in the separate window and close it. You can leave Chrome sync off.
-3. Select **Use this Chrome profile**. Under **How do I connect YouTube with Chrome?**, click **Save and check sign-in**. This check requires yt-dlp. Flow requests details of a test video without downloading it. Access to a public video alone does not confirm sign-in or access to other videos.
+3. Select **Use this Chrome profile**. Under **How do I connect YouTube with Chrome?**, click **Save and check sign-in**. This check requires yt-dlp. Flow checks the sign-in method and the download queue’s access to the Chrome profile, then requests details of a test video without downloading it. A guest response leaves sign-in unconfirmed. The check cannot guarantee access to private videos.
 
 **If macOS blocks profile access**, click **Allow Chrome profile access…** in the window shown after an update, in Quick setup or in the error message when checking a link, watching or downloading a video. Select only the suggested “Flow YouTube-…” folder. Cancelling leaves permissions unchanged. macOS may ask you to select the folder again after an update.
 
@@ -232,7 +233,7 @@ After granting access, click **Check YouTube access** in the same window or in *
 
 **If a video fails to open**, check the video in your browser. If the selected format is unavailable, choose Best quality and automatic audio. If Flow could not read the page, click **Check components…**. Return to **YouTube** and click **Retry**. The link stays in the form.
 
-**Switching accounts.** Flow uses a separate Chrome profile. Changing accounts in your regular profile has no effect on Flow. In **Settings → Diagnostics**, click **Switch YouTube account…**. In the window that opens, sign out of YouTube, sign in with your preferred account and close the window. Use this profile only for YouTube.
+**Switching accounts.** Open **Settings → Diagnostics → Switch YouTube account…**. Select a Google Account or add another one. You can stay signed in to the previous account. Check the avatar on YouTube. If it shows the wrong account, click it and choose **Switch account**. Close that Chrome window and click **Check YouTube access** in Flow. Changing accounts in your regular Chrome profile has no effect on Flow. Use the Flow profile only for YouTube.
 
 **If Chrome sign-in failed in a previous version of Flow**, follow these steps once after updating. Flow does not transfer data from the old profile. If the error persists, try **Settings → Updates → Check components**.
 

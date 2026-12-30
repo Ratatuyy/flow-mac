@@ -61,10 +61,28 @@ def video(source, stage, options, guard, progress):
         return _video(source, stage, options, guard, report)
 
 
+def ready_video(stage):
+    """Only a completed output directly inside this job can bypass the downloader."""
+    marker = stage / "output.json"
+    if marker.is_symlink():
+        raise FlowError(_t("Небезопасный временный файл назначения"))
+    if not marker.is_file():
+        return None
+    name = json.loads(marker.read_text())["name"]
+    if not isinstance(name, str) or not name or Path(name).name != name or name == marker.name:
+        raise FlowError(_t("Недопустимый путь"))
+    path = stage / name
+    if path.is_symlink():
+        raise FlowError(_t("Небезопасный временный файл назначения"))
+    return path if path.is_file() and path.stat().st_size else None
+
+
 def _video(source, stage, options, guard, progress):
     from .audio import catalog, choose, format_selector, mux, preferred, streams
     from .catalog import video_details
 
+    if path := ready_video(stage):
+        return path
     if options.get("youtube_ticket"):
         from .youtube_reuse import reuse as reuse_playback
         if result := reuse_playback(source, stage, options, guard, progress):
@@ -77,11 +95,6 @@ def _video(source, stage, options, guard, progress):
              and "audio_tracks" not in options and choose_tracks)
     if reuse or (quality != "best" and not choose_tracks) or options.get("audio_only") or options.get("format_id"):
         return _download_video(source, stage, options, guard, progress)
-    ready = stage / "output.json"
-    if ready.exists():
-        path = stage / json.loads(ready.read_text())["name"]
-        if path.is_file() and path.stat().st_size:
-            return path
     def cancel():
         guard()
         return False
@@ -152,7 +165,7 @@ def _video(source, stage, options, guard, progress):
             needed += sum(path.stat().st_size for path in inputs)
         options["before_mux"](needed)
     result = mux(stage, media, inputs, tracks, container, guard, progress)
-    ready.write_text(json.dumps({"name": result.name}))
+    (stage / "output.json").write_text(json.dumps({"name": result.name}))
     return result
 
 
@@ -165,10 +178,8 @@ def _download_media_part(source, stage, options, guard, progress):
 
 def _download_video(source, stage, options, guard, progress, *, intermediate=False):
     ready = stage / "output.json"
-    if ready.exists():
-        p = stage / json.loads(ready.read_text())["name"]
-        if p.is_file() and p.stat().st_size:
-            return p
+    if p := ready_video(stage):
+        return p
     args = [
         tool("yt-dlp"),
         "--ignore-config",

@@ -11,7 +11,9 @@ from .appearance import LAYOUTS, PALETTES
 from .cache_view import CachePanel
 from .config import GIB, STRIP_LIMITS, config, set_strip_folder
 from . import skip, torrent_preferences, youtube_profile
-from .permission_view import CHROME_HINT, YOUTUBE_HINT, SafariAccess, chrome_action, launch_chrome
+from .permission_view import (
+    ACCOUNT_HINT, CHROME_HINT, YOUTUBE_HINT, SafariAccess, YouTubeCheck, check_outcome, chrome_action, launch_chrome,
+)
 from .safety import FlowError, redacted
 from .update_view import UpdatePanel, VideoUpdater
 from .i18n import translate as _t, SWITCH
@@ -178,7 +180,7 @@ class Preferences(Vertical):
                                 yield SafariAccess()
                                 yield Static(_t("Flow проверит доступ к открытому ролику без скачивания. Основной профиль Chrome и личные файлы cookies не используются."), classes="muted", id="youtube-check-note")
                                 yield Button(_t("Проверить доступ к YouTube"), id="youtube-check", classes="text-action")
-                                yield Static("", id="youtube-check-result")
+                                yield YouTubeCheck("", id="youtube-check-result")
                         if section == "folders":
                             yield Static(_t("В имени можно использовать {title}, {id} и {playlist}."), classes="muted")
                         if section == "strips":
@@ -468,6 +470,8 @@ class Preferences(Vertical):
             self.open_youtube()
 
     def open_youtube(self, **destination):
+        if self.youtube_busy or self.chrome_folder_busy:
+            return
         note = self.query_one("#youtube-session-note", Static)
         note.update("")
         message = launch_chrome(self.query_one("#youtube-login", Button), **destination)
@@ -477,7 +481,7 @@ class Preferences(Vertical):
             if not self.original["youtube_chrome_flow"] and not destination:
                 self.query_one("#setting-youtube_chrome_first", Switch).value = True
             if destination.get("change_account"):
-                message = _t("В открывшемся окне Chrome нажмите на аватар YouTube, выйдите и войдите только в нужный аккаунт. Закройте окно.")
+                message = ACCOUNT_HINT
             elif destination.get("video_id"):
                 message = _t("Пройдите проверку на странице ролика и закройте окно Chrome.")
             else:
@@ -504,15 +508,20 @@ class Preferences(Vertical):
         self.youtube_revision += 1
         self.show_youtube_check("")
 
-    def show_youtube_check(self, result):
+    def show_youtube_check(self, result, *, state="", stage=""):
         pending = self.youtube_unsaved()
-        busy = pending or self.youtube_busy or self.chrome_folder_busy
-        self.query_one("#youtube-check").disabled = self.query_one("#youtube-folder").disabled = busy
+        busy = self.youtube_busy or self.chrome_folder_busy
+        self.query_one("#youtube-login").disabled = self.query_one("#youtube-account").disabled = busy
+        self.query_one("#youtube-check").disabled = self.query_one("#youtube-folder").disabled = pending or busy
+        note = self.query_one("#youtube-check-result", YouTubeCheck)
         if pending:
-            result = _t("Перед проверкой сохраните или отмените изменение способа входа.")
+            note.show_result(_t("Перед проверкой сохраните или отмените изменение способа входа."))
+        elif self.chrome_folder_busy:
+            note.show_result(stage="folder")
         elif self.youtube_busy:
-            result = _t("Проверяем доступ к YouTube…")
-        self.query_one("#youtube-check-result", Static).update(Text(result))
+            note.show_result(stage=stage or "profile")
+        else:
+            note.show_result(result, state=state)
 
     @on(Button.Pressed, "#youtube-check")
     def check_youtube(self, event):
@@ -520,28 +529,40 @@ class Preferences(Vertical):
         if self.youtube_busy or self.chrome_folder_busy or self.youtube_unsaved():
             return
         self.youtube_busy = True
+        self.query_one("#youtube-session-note", Static).update("")
         self.show_youtube_check("")
         self._check_youtube(self.youtube_revision)
 
+    def _youtube_progress(self, revision, stage):
+        if self.is_mounted and self.youtube_busy and revision == self.youtube_revision:
+            self.show_youtube_check("", stage=stage)
+
     @work(thread=True, group="youtube-check")
     def _check_youtube(self, revision):
+        def progress(stage):
+            if self.is_mounted and self.app.is_running:
+                self.app.call_from_thread(self._youtube_progress, revision, stage)
+
+        state = "error"
         try:
-            result = youtube_profile.check_access()
+            result = youtube_profile.check_access(progress=progress)
+            state, result = check_outcome(result, chrome=self.original["youtube_chrome_flow"])
         except FlowError as exc:
             result = str(exc)
         except Exception:
             # Never forward raw subprocess output or browser paths.
             result = ""
         if self.is_mounted and self.app.is_running:
-            self.app.call_from_thread(self._youtube_checked, revision, redacted(result) if result else
+            self.app.call_from_thread(self._youtube_checked, revision, state, redacted(result) if result else
                                       _t("Не удалось проверить доступ к YouTube. Попробуйте позже."))
 
-    def _youtube_checked(self, revision, result):
+    def _youtube_checked(self, revision, state, result):
         self.youtube_busy = False
         if self.is_mounted:
-            if result == _t("Ролик доступен, но вход в аккаунт не подтверждён.") and self.original["youtube_chrome_flow"]:
-                result += " " + _t("Войдите в YouTube в отдельном окне Chrome, закройте его и повторите проверку.")
-            self.show_youtube_check(result if revision == self.youtube_revision else "")
+            if revision == self.youtube_revision:
+                self.show_youtube_check(result, state=state)
+            else:
+                self.show_youtube_check("")
 
     @on(Switch.Changed)
     @on(Input.Changed)

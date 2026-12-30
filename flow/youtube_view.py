@@ -203,14 +203,9 @@ class YouTubeView(VerticalScroll):
         event.stop()
         if event.value != self.value("source") or event.value.strip() == self.draft or self.opening:
             return
-        self.reset(event.value.strip())
-        if single(self.draft):
-            request = self.request
-            self.set_timer(.14, lambda: self.inspect(event.value) if request is self.request else None)
-        elif self.draft:
-            self.set_note(_t("Вставьте HTTPS-ссылку на один ролик YouTube."))
+        self.inspect(event.value)
 
-    def reset(self, draft):
+    def reset(self, draft, *, resolving=False):
         self.request.set()
         self.warmup.cancel()
         self.cover = ""
@@ -221,7 +216,8 @@ class YouTubeView(VerticalScroll):
         if self.media and single(draft) != history.link(self.media.video_id):
             self.query_one("#yt-parallel", Checkbox).value = False
         self.draft, self.media, self.entry = draft, None, None
-        self.resolving = self.picked_time = False
+        self.resolving = resolving
+        self.picked_time = False
         self.query_one("#yt-sync", Checkbox).value = False
         self.set_note()
         self.refresh_controls()
@@ -235,15 +231,18 @@ class YouTubeView(VerticalScroll):
         source = source.strip()
         if self.opening or (source == self.draft and (self.resolving or self.media and not force)):
             return
-        self.reset(source)
+        url = single(source)
+        # The resolver sees only the canonical video URL. A pasted timestamp or
+        # sharing suffix arriving in the next edit belongs to the same request.
+        if url and self.resolving and url == single(self.draft):
+            self.draft = source
+            return
+        self.reset(source, resolving=bool(url))
         if not source:
             return
-        url = single(source)
         if not url:
             self.set_note(_t("Вставьте HTTPS-ссылку на один ролик YouTube."))
             return
-        self.resolving = True
-        self.refresh_controls()
         if getattr(self.app, "companion", False):
             self.read_cover(url.rsplit("=", 1)[1], self.request)
         self.read_media(url, self.request)
@@ -259,6 +258,8 @@ class YouTubeView(VerticalScroll):
 
     @work(thread=True)
     def read_media(self, url, request):
+        if request.is_set():
+            return
         try:
             media = resolve(url, cancel=request.is_set)
         except Exception as error:

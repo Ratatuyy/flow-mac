@@ -258,6 +258,7 @@ enum WorkspaceEvent: Decodable {
     private var input: FileHandle?
     private var seq = 0
     private var busy = 0
+    @Published private(set) var pendingAction: String?
     private var pickerID: String?
     private var previousSections: [String] = []
     private var pendingFiles: [String]?
@@ -377,6 +378,7 @@ enum WorkspaceEvent: Decodable {
         previousSections = []
         openingSection = nil
         busy = 0
+        pendingAction = nil
     }
 
     static var executable: URL {
@@ -441,7 +443,10 @@ enum WorkspaceEvent: Decodable {
     }
 
     private func receive(_ view: WorkspacePage) {
-        if busy > 0 && busy <= view.seq { busy = 0 }
+        if busy > 0 && busy <= view.seq {
+            busy = 0
+            if pendingAction != nil { pendingAction = nil }
+        }
         // A stale response cannot clear an optimistic edit. Its replacement
         // has not arrived yet, so doing so would briefly restore old text.
         guard view.seq >= seq else { return }
@@ -551,7 +556,13 @@ enum WorkspaceEvent: Decodable {
         // are serial, and receive ignores replies preceding the last edit.
         if op == "press", let palette = origin?.fields.first(where: { $0.id == id })?.palette {
             previewPalette = palette
-        } else if submit || selectingJob { busy = seq }
+        } else if submit || selectingJob {
+            busy = seq
+            if submit, let key = origin?.fields.first(where: { $0.id == id })?.key,
+               ["youtube-check", "setup-youtube-check", "enqueue", "yt-play", "yt-save"].contains(key) {
+                pendingAction = id
+            }
+        }
         line.append(10)
         let bytes = line
         writes.async { try? input.write(contentsOf: bytes) }
@@ -1137,6 +1148,7 @@ enum FoldMotion {
 // reversal. A cancelled close can never remove a reopened chart.
 private struct FlowFold<Value: Equatable, Content: View>: View {
     let value: Value?
+    var motion: Animation = .easeInOut(duration: FoldMotion.duration)
     @ViewBuilder let content: (Value) -> Content
     @State private var retained: Value?
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -1151,7 +1163,7 @@ private struct FlowFold<Value: Equatable, Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(Reveal(fraction: open ? 1 : 0))
         .allowsHitTesting(open).accessibilityHidden(!open)
-        .animation(reduced ? nil : .easeInOut(duration: FoldMotion.duration), value: open)
+        .animation(reduced ? nil : motion, value: open)
         .onChange(of: value) { new in
             if let new { retained = new }
         }
@@ -1278,8 +1290,7 @@ struct WorkspaceView: View {
     var transition: Animation? { reduced ? nil : .easeInOut(duration: 0.23) }
     private var tabTransition: AnyTransition {
         guard !reduced else { return .identity }
-        return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.19).delay(0.045)),
-                           removal: .opacity.animation(.easeIn(duration: 0.14)))
+        return .opacity.animation(.easeInOut(duration: 0.14))
     }
     func tr(_ ru: String, _ en: String) -> String { model.tr(ru, en) }
     private var modal: Bool { hub.page?.modal.isEmpty == false }
@@ -1395,7 +1406,7 @@ struct WorkspaceView: View {
             guard let page = hub.page, page.page == hub.route, page.fitsContent,
                   value[page.screen + ".doc"] != nil, value[page.screen + ".foot"] != nil else { return }
             // A longer title or expanded error belongs inside the scroll view.
-            // Refit its document only for a different queue size or chart state.
+            // Refit only on structural changes, including the queue disclosure.
             var current = value.filter { $0.key.hasPrefix(page.screen + ".") }
             let key = page.screen + ".layout"
             if current[page.screen + ".plotMotion"] == nil, hub.panel?.followingFold != true,
@@ -1407,7 +1418,15 @@ struct WorkspaceView: View {
                let doc = current[page.screen + ".doc"], let footer = current[page.screen + ".foot"] {
                 panel.followFold(height: height(document: doc, footer: footer) + 30)
             } else {
-                if sizes == current, hub.panel?.followingFold == true {
+                if page.page == "queue", hub.panel?.followingFold == true,
+                   let doc = current[page.screen + ".doc"], let footer = current[page.screen + ".foot"],
+                   height(document: doc, footer: footer) == contentHeight {
+                    // A reversal can end at the old height. Likewise both
+                    // states can hit the screen limit. No height change will
+                    // request a final fit, so explicitly retire live tracking.
+                    hub.panel?.followFold(height: contentHeight + 30)
+                    model.requestFit.send()
+                } else if sizes == current, hub.panel?.followingFold == true {
                     hub.panel?.followFold(height: contentHeight + 30)
                 }
                 if sizes != current { sizes = current }
@@ -1543,6 +1562,23 @@ private struct ProblemNote: View {
     }
 }
 
+// A small indicator with explicit contrast on both light and dark menu glass.
+// Only the arc animates. Changes to the step text don't restart its motion.
+private struct ActionSpinner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var spinning = false
+
+    var body: some View {
+        Circle().trim(from: 0, to: 0.72)
+            .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+            .frame(width: 12, height: 12)
+            .rotationEffect(.degrees(spinning && !reduced ? 360 : 0))
+            .animation(reduced ? nil : .linear(duration: 0.86).repeatForever(autoreverses: false), value: spinning)
+            .onAppear { spinning = true }
+            .accessibilityHidden(true)
+    }
+}
+
 private struct FormBody: View {
     @ObservedObject var hub: Workspace
     @ObservedObject var model: Model
@@ -1552,6 +1588,7 @@ private struct FormBody: View {
     let documentHeight: CGFloat?
     let availableHeight: CGFloat
     var underTabs: Bool { page.modal.isEmpty && WorkspaceControls.hasTabs(page.page) }
+    private var queue: Bool { page.page == "queue" && page.modal.isEmpty }
     var topInset: CGFloat {
         if underTabs { return WorkspaceControls.height + (page.page == "library" ? 9 : 16) }
         // The header already contributes 9–11 points above a sheet.
@@ -1572,12 +1609,20 @@ private struct FormBody: View {
     @State private var foldID: UUID?
     @State private var movingTotals = false
 
+    private var queueProblem: Bool {
+        page.field("jobs")?.transfers?.contains { $0.problem != nil } == true
+    }
+
     private var folds: Set<String> {
         var result = expanded
         if showTotals { result.insert(".totals") }
         if showFile { result.insert(".file") }
         if showPlaybackDetails { result.insert(".playback") }
         if page.field("jobs")?.period != nil { result.insert(".plot") }
+        // A warning is inserted with the same reveal as an ordinary fold.
+        // Follow the whole reveal, not only its first (still empty) frame.
+        if queue && page.field("queue-status") != nil { result.insert(".warning") }
+        if queue && queueProblem { result.insert(".problem") }
         return result
     }
     private func reveal(_ id: String?) {
@@ -1635,6 +1680,11 @@ private struct FormBody: View {
             if field.key.hasPrefix("palette-") { return field.key == "palette-flow-dark" }
             if page.modal == "DestinationPicker", field.id == page.fields.first?.id { return false }
             switch field.key {
+            case "setup-youtube-result", "youtube-check-result":
+                // During a check its button shows the live step, even at the scroll edge.
+                return field.facts?["checkState"] != "busy" ||
+                    page.field(field.key == "setup-youtube-result" ? "setup-youtube-check" : "youtube-check") == nil
+            case "queue-status" where queue: return false
             case "yt-folder": return page.field("yt-destination") == nil
             case "prefs-picker", "prefs-state": return false
             case "version-plan", "watch-home", "detail-stats", "detail-chart-note", "detail-current-speed",
@@ -1694,6 +1744,28 @@ private struct FormBody: View {
         var id: String { header.id }
     }
 
+    // Keep the two actions together when they fit. A single clip drives the
+    // whole disclosure, with no separate transitions on the buttons or note.
+    @ViewBuilder private func queueOrder(_ children: [Field]) -> some View {
+        if children.map(\.key) == ["up", "cancel", "queue-note"] {
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 18) {
+                        action(children[0])
+                        action(children[1])
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 6) {
+                        action(children[0])
+                        action(children[1])
+                    }
+                }
+                line(children[2])
+            }.padding(.leading, 7).padding(.bottom, 9)
+        } else {
+            AnyView(rows(children))
+        }
+    }
+
     // Reveal one sheet of content below a heading. Collapsing each row
     // independently would squeeze text together and make it disappear early.
     private func rows(_ fields: [Field]) -> some View {
@@ -1704,6 +1776,13 @@ private struct FormBody: View {
             } else { sections.append(Section(header: field)) }
         }
         return VStack(alignment: .leading, spacing: 0) {
+            if queue, fields.first?.depth == 0 {
+                // Keep the slot alive while a warning disappears. Removing
+                // the entire row would report its final height on frame one.
+                FlowFold(value: page.field("queue-status")) { status in
+                    AnyView(line(status)).padding(.bottom, 9)
+                }
+            }
             ForEach(sections) { section in
                 let field = section.header
                 VStack(alignment: .leading, spacing: 0) {
@@ -1726,7 +1805,13 @@ private struct FormBody: View {
                                 FoldAnchor(id: field.id, target: scrollTarget).allowsHitTesting(false)
                             }
                         }
-                    if field.kind == "fold" {
+                    if field.kind == "fold", queue {
+                        let open = hub.checked(field) && !section.children.isEmpty
+                        FlowFold(value: open ? section.children : nil,
+                                 motion: .easeOut(duration: FoldMotion.duration)) { children in
+                            queueOrder(children)
+                        }
+                    } else if field.kind == "fold" {
                         FlowFold(value: section.children.isEmpty ? nil : section.children) { children in
                             AnyView(rows(children))
                         }
@@ -1742,18 +1827,21 @@ private struct FormBody: View {
         // the previous frame's window. Its bottom stays fixed until the list
         // and footer together reach the panel limit.
         let pinList = movingTotals && foldID != nil && documentHeight != nil
+        // Each row already has a 9 pt bottom inset. Keep the queue's fade
+        // inside it so the last control stays legible at the scroll limit.
+        let bottomFade: CGFloat = queue ? 8 : 16
         return VStack(spacing: 0) {
             ScrollViewReader { reader in
                 ScrollView {
                     rows(fields)
-                        .padding(.top, topInset).padding(.bottom, 8)
+                        .padding(.top, topInset).padding(.bottom, queue ? 0 : 8)
                         .padding(.trailing, MenuScroll.gutter)
                         .animation(unfold, value: fields.filter { $0.depth == 0 }.map(\.id))
                         .measured(for: page, part: ".doc")
-                        .background(ScrollAttachment(target: scrollTarget, top: topInset, bottom: 16).allowsHitTesting(false))
+                        .background(ScrollAttachment(target: scrollTarget, top: topInset, bottom: bottomFade).allowsHitTesting(false))
                         .id("form-start")
                 }
-                .indicatorMargins(top: topInset, bottom: 16)
+                .indicatorMargins(top: topInset, bottom: bottomFade)
                 .mask {
                     let edges = VStack(spacing: 0) {
                         LinearGradient(stops: [
@@ -1763,7 +1851,7 @@ private struct FormBody: View {
                             .init(color: .black, location: 1)
                         ], startPoint: .top, endPoint: .bottom).frame(height: topInset - (underTabs ? 3 : 1))
                         Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 16)
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: bottomFade)
                     }
                     // Clear the full row behind the moving preview, so bits of a title,
                     // time or action never stick out from under the thumbnail.
@@ -1846,7 +1934,11 @@ private struct FormBody: View {
         }
         .transformPreference(FormSize.self) { sizes in
             if page.modal.isEmpty, let jobs = page.field("jobs"), let rows = jobs.rows, page.fitsContent {
-                sizes[page.screen + ".layout"] = CGFloat(rows.count * 2 + (jobs.period == nil ? 0 : 1))
+                let chart = jobs.period == nil ? 0 : 1
+                let warning = page.field("queue-status") == nil ? 0 : 2
+                let order = expanded.isEmpty ? 0 : 4
+                let problem = queueProblem ? 8 : 0
+                sizes[page.screen + ".layout"] = CGFloat(rows.count * 16 + chart + warning + order + problem)
             }
             if foldID != nil {
                 sizes[page.screen + ".moving"] = 1
@@ -1901,7 +1993,7 @@ private struct FormBody: View {
                 }.padding(.top, 4)
             }
             if let totals = page.field("queue-totals")?.summary {
-                Divider().padding(.top, 5)
+                Divider().padding(.top, 3)
                 summary(totals).padding(.top, 5).padding(.bottom, 7)
             }
             if page.page == "settings", page.modal.isEmpty, !standaloneCache,
@@ -1979,7 +2071,9 @@ private struct FormBody: View {
         }
     }
     var expanded: Set<String> {
-        Set(page.fields.filter { $0.kind == "fold" && $0.on == true }.map(\.id))
+        Set(page.fields.filter {
+            $0.kind == "fold" && $0.on == true && (!queue || hub.checked($0))
+        }.map(\.id))
     }
 
     func summary(_ totals: QueueSummary) -> some View {
@@ -2143,6 +2237,21 @@ private struct FormBody: View {
             .onChange(of: busy) { if !$0 { linkFocused = true } }
     }
 
+    private func verificationLine(_ state: String, _ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            if state == "busy" {
+                ActionSpinner().foregroundStyle(tint).frame(width: 16, height: 17)
+            } else {
+                Image(systemName: state == "success" ? "checkmark.circle.fill" :
+                        state == "error" ? "exclamationmark.circle" : "info.circle")
+                    .foregroundStyle(state == "error" ? Color.orange : tint)
+                    .frame(width: 16, height: 17)
+            }
+            Text(message).foregroundStyle(ink).fixedSize(horizontal: false, vertical: true)
+        }.font(.system(size: 12.5)).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder func line(_ f: Field) -> some View {
         if f.key == "sources" {
             AnyView(sourceInput(f)).disabled(f.disabled)
@@ -2281,8 +2390,19 @@ private struct FormBody: View {
                 HStack(spacing: 8) { action(f, main: true).fixedSize(); action(check, main: true).fixedSize() }
                 VStack(alignment: .leading, spacing: 8) { action(f, main: true); action(check, main: true) }
             }
+        } else if ["setup-youtube-check", "youtube-check"].contains(f.key) {
+            let result = page.field(f.key == "setup-youtube-check" ? "setup-youtube-result" : "youtube-check-result")
+            if let result, result.facts?["checkState"] == "busy" {
+                verificationLine("busy", result.label)
+            } else if hub.pendingAction == f.id {
+                verificationLine("busy", tr("Проверяем способ входа…", "Checking the sign-in method…"))
+            } else {
+                action(f, main: true)
+            }
+        } else if let state = f.facts?["checkState"] {
+            verificationLine(state, f.label)
         } else if ["setup-login", "setup-recheck", "setup-brew", "setup-youtube-login",
-                   "setup-youtube-check", "setup-youtube-folder", "youtube-login", "youtube-check",
+                   "setup-youtube-folder", "youtube-login",
                    "youtube-folder", "prefs-access-privacy"].contains(f.key) {
             action(f, main: true)
         } else if f.key == "setup-step" {
@@ -2337,8 +2457,9 @@ private struct FormBody: View {
                 } else {
                     Image(systemName: "link").foregroundStyle(secondaryInk).frame(width: 16)
                 }
-                TextField("", text: text, prompt: Text(prompt))
+                TextField("", text: text, prompt: Text(prompt).foregroundColor(secondaryInk))
                     .textFieldStyle(.plain).lineLimit(1).disableAutocorrection(true)
+                    .foregroundStyle(ink).tint(tint)
                     .accessibilityLabel(prompt).onSubmit(submit)
                 Button {
                     if empty {
@@ -2547,12 +2668,20 @@ private struct FormBody: View {
                      "watch-tools": tr("Ещё", "More")][field.key] ?? field.label
         let disabled = field.disabled || (field.key == "watch-link-open" && !linkReady) ||
             (["yt-play", "yt-save", "yt-open-site"].contains(field.key) && hub.editInFlight)
+        let starting = hub.pendingAction == field.id || (field.key == "yt-play" && page.loading == "player")
+            || (field.key == "yt-save" && page.loading == "saving")
         return Button {
             if field.key == "watch-link-open" { openLink() }
             else { hub.send("press", id: field.id, from: page) }
         } label: {
             Group {
-                if symbolOnly {
+                if starting {
+                    HStack(spacing: 6) {
+                        ActionSpinner()
+                        Text(field.key == "yt-play" ? tr("Открываем…", "Opening…") :
+                                tr("В очередь…", "Queuing…")).font(.system(size: 12)).lineLimit(1)
+                    }
+                } else if symbolOnly {
                     Image(systemName: field.key == "pause" ? "pause.fill" : "info.circle")
                         .font(.system(size: field.key == "pause" ? 10 : 15))
                         .frame(width: controlHeight, height: controlHeight)
@@ -2573,7 +2702,7 @@ private struct FormBody: View {
                 .padding(.horizontal, symbolOnly ? 0 : playback ? 15 : main ? 11 : 0).frame(minHeight: playback ? controlHeight : main ? 30 : 23).contentShape(Rectangle())
                 .background { if main { Color.clear.glass() } }
         }.buttonStyle(Press()).help(label).accessibilityLabel(label)
-            .disabled(disabled).opacity(disabled ? 0.45 : 1)
+            .disabled(disabled || starting).opacity(disabled && !starting ? 0.45 : 1)
     }
 
     // A lazy stack estimates heights while its neighbours move. For the
@@ -2727,20 +2856,22 @@ private struct FormBody: View {
                         .accessibilityLabel(tr("Загрузка завершена", "Download complete"))
                 }
             }
-            Button(action: select) {
-                VStack(spacing: 7) {
-                    TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58),
-                                running: TransferBar.isLive(reading?.state), task: reading.map { $0.id + $0.state })
-                    HStack(spacing: 6) {
-                        RollingRate(value: row[3]).foregroundStyle(secondaryInk)
-                        Spacer(minLength: 0)
-                        if !plain { Text(row[1]).lineLimit(1).foregroundStyle(.secondary).help(row[1]) }
-                        RollingRate(value: percentage).layoutPriority(1)
-                    }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
-                }.frame(maxWidth: .infinity).contentShape(Rectangle())
-            }.buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
-            if let info = reading?.problem {
-                ProblemNote(info: info, en: model.data.en, tint: tint, hub: hub)
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: select) {
+                    VStack(spacing: 7) {
+                        TransferBar(fraction: fraction, tint: active ? tint : tint.opacity(0.58),
+                                    running: TransferBar.isLive(reading?.state), task: reading.map { $0.id + $0.state })
+                        HStack(spacing: 6) {
+                            RollingRate(value: row[3]).foregroundStyle(secondaryInk)
+                            Spacer(minLength: 0)
+                            if !plain { Text(row[1]).lineLimit(1).foregroundStyle(.secondary).help(row[1]) }
+                            RollingRate(value: percentage).layoutPriority(1)
+                        }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
+                    }.frame(maxWidth: .infinity).contentShape(Rectangle())
+                }.buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
+                FlowFold(value: reading?.problem) { info in
+                    ProblemNote(info: info, en: model.data.en, tint: tint, hub: hub).padding(.top, 7)
+                }
             }
             if active {
                 queuePlot(field, row).transition(reduced ? .identity : .flowReveal)

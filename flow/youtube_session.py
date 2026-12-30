@@ -106,11 +106,13 @@ def enqueue(media, tracks, folder, smart, ticket="", *, mode=None):
                    **{"skip_" + key: cfg["skip_" + key] for key in skip.CATEGORIES})
     output_name(meta, options)
     match = ("format_id", "subtitles", "youtube_auto_sub", "skip_mode")
-    for job in db.jobs():
-        if (job["source"] == source and job["dest"] == folder and job["kind"] == "video"
-                and job["state"] not in ("done", "cancelled")
-                and all(job["options"].get(key) == options[key] for key in match)):
-            return job["id"], False
+    with db.connect() as conn:
+        for jid, saved in conn.execute(
+                "SELECT id,options FROM jobs WHERE kind='video' AND source=? AND dest=? "
+                "AND state NOT IN ('done','cancelled')", (source, folder)):
+            previous = json.loads(saved)
+            if all(previous.get(key) == options[key] for key in match):
+                return jid, False
     return db.add("video", source, media.title, folder, options, meta), True
 
 

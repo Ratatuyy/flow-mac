@@ -2200,8 +2200,10 @@ class FlowApp(App):
             inferred = "upload"
         elif first.startswith(("https://", "http://")):
             inferred = "link"
-        if inferred and inferred != current:
-            self.query_one("#source-kind", Select).value = inferred
+        if getattr(self, "explicit_source", None) != event.text_area.text:
+            self.explicit_source = None
+            if inferred and inferred != current:
+                self.query_one("#source-kind", Select).value = inferred
         self.query_one("#selection").display = False
         self.refresh_source_ui()
 
@@ -2402,7 +2404,7 @@ class FlowApp(App):
 
     def size_key(self, options):
         fields = ("quality", "audio_only", "audio_format", "preferred_audio", "format_id",
-                  "cookie_file", "youtube_safari", "youtube_chrome_flow")
+                  "cookie_file", "youtube_safari", "youtube_chrome_flow", "youtube_chrome_first")
         tracks = tuple(sorted((key, tuple(value)) for key, value in self.audio_selections.items()))
         return tuple(str(options.get(k) or "") for k in fields) + (tracks,)
 
@@ -2428,7 +2430,9 @@ class FlowApp(App):
         for i in range(table.row_count):
             table.update_cell(str(i), "size", size_label(self.results[i]["item"].get("_size")))
         self.refresh_size_summary()
-        self.load_sizes(marker, [(i, k) for i, k in items if "_size" not in i], options, self.size_cancel)
+        missing = [(i, k) for i, k in items if "_size" not in i]
+        if missing:
+            self.load_sizes(marker, missing, options, self.size_cancel)
 
     @work(thread=True, exclusive=True, group="sizes")
     def load_sizes(self, marker, items, options, cancel):
@@ -2494,7 +2498,7 @@ class FlowApp(App):
                 table.update_cell(str(i), "size", size_label(info))
         self.refresh_size_summary()
 
-    def recheck_destination(self, target):
+    def recheck_destination(self, target, *, launch=False):
         self.analysis_cancel.set()
         self.analysis_cancel = threading.Event()
         marker = self.analysis_marker = uuid.uuid4().hex
@@ -2503,15 +2507,20 @@ class FlowApp(App):
         self.preparing = True
         self.analysis_started = time.monotonic()
         self.analysis_phase = _t("Список сохранён · проверяем совпадения в новой папке…")
-        self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
+        if launch:
+            self.query_one("#enqueue", Button).disabled = True
+            self.refresh_preparation()
+        else:
+            self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
         self.query_one("#analyze", Button).disabled = True
         self.query_one("#analyze").display = False
         self.query_one("#stop-analysis", Button).display = True
         self.recheck_rows = rows
-        self.check_destination(marker, rows, self.analysis_destination, target, self.folder_options(), self.analysis_cancel)
+        self.check_destination(marker, rows, self.analysis_destination, target, self.folder_options(),
+                               self.analysis_cancel, launch)
 
     @work(thread=True, exclusive=True, group="destination-check")
-    def check_destination(self, marker, rows, old_target, target, options, cancel):
+    def check_destination(self, marker, rows, old_target, target, options, cancel, launch):
         try:
             dest = destination(target)
             videos = [r for r in rows if r["kind"] == "video"]
@@ -2525,17 +2534,24 @@ class FlowApp(App):
                            selected=checked_selection(old, row, old_target, target))
                 result.append(row)
             if not cancel.is_set():
-                self.app.call_from_thread(self.destination_checked, marker, result, target)
+                self.app.call_from_thread(self.destination_checked, marker, result, target, launch)
         except Exception as error:
             if not cancel.is_set():
                 self.app.call_from_thread(self.destination_check_failed, marker, str(error))
 
-    def destination_checked(self, marker, rows, target):
+    def destination_checked(self, marker, rows, target, launch):
         if marker != self.analysis_marker or target != self.query_one("#destination", Input).value:
             return
         self.finish_preparation()
         self.recheck_rows = None
         self.results, self.analysis_destination = rows, target
+        # Continue only the same explicit single-video request. An edit, a
+        # duplicate, a new conflict or a changed choice still requires review.
+        if (launch and len(rows) == 1 and rows[0]["selected"] and rows[0]["state"] == "missing"
+                and self.analysis_source == self.query_one("#sources", TextArea).text
+                and rows[0].get("folder_key") == folder_key(rows[0]["item"], self.folder_options())):
+            self.enqueue_confirmed()
+            return
         self.fill_analysis(self.query_one("#analysis", DataTable).cursor_row)
 
     def destination_check_failed(self, marker, error):
@@ -2590,9 +2606,10 @@ class FlowApp(App):
         self.query_one("#stop-analysis", Button).display = True
         self.refresh_preparation()
         preview = None
-        if only is None and len(entries) > 1 and not self.upload_mode and all(map(youtube_video_id, entries)):
+        targets = entries if only is None else [entries[only]]
+        if not self.upload_mode and all(map(youtube_video_id, targets)):
             settings = self.size_options()
-            preview = (settings if not self.audio_selections else None, self.size_key(settings))
+            preview = (settings, self.size_key(settings), self.audio_selections.copy())
         self._analyze_sources(marker, entries[only] if only is not None else raw,
                               self.analysis_destination, self.folder_options(), autostart, self.analysis_cancel, preview)
 
@@ -2689,7 +2706,9 @@ class FlowApp(App):
         def probe(link):
             if cancelled():
                 return
-            kwargs = {"preview": preview[0]} if preview else {}
+            kwargs = {}
+            if preview:
+                kwargs["preview"] = {**preview[0], "audio_tracks": selection_for(preview[2], link)}
             try:
                 return analyze(link, cancel=cancelled, **kwargs)
             except FlowError as exc:
@@ -2705,11 +2724,11 @@ class FlowApp(App):
             dest = destination(raw_dest)
             results = []
             review = len(sources) > 1
-            if preview:
+            if preview and len(sources) > 1:
                 # Limit concurrent metadata readers, never parallelize transfers.
                 pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
                 futures = [pool.submit(probe, link) for link in sources]
-                videos = []
+            videos = []
             for index, source in enumerate(sources, 1):
                 if cancel.is_set():
                     return
@@ -2717,7 +2736,7 @@ class FlowApp(App):
                     self.analysis_step, marker, _t('Получаем сведения об источнике {}/{}…').format(index, len(sources))
                 )
                 if preview:
-                    result = futures[index - 1].result()
+                    result = futures[index - 1].result() if pool else probe(source)
                     if cancel.is_set():
                         return
                     if result["kind"] != "video" or len(result["items"]) != 1 or result.get("is_playlist"):
@@ -2761,7 +2780,7 @@ class FlowApp(App):
                 results = compare_or_wait([v["items"][0] for v in videos], dest, options=options, cancel=cancel.is_set)
                 for row, link, video in zip(results, sources, videos, strict=True):
                     row.update(kind="video", group=link)
-                    if video.get("preview", {}).get("bytes"):
+                    if video.get("preview"):
                         row["preview"] = (preview[1], video["preview"])
             if cancel.is_set():
                 return
@@ -2777,19 +2796,35 @@ class FlowApp(App):
     def analysis_complete(self, marker, results, autostart, requested_start=False):
         if marker != self.analysis_marker:
             return
+        if (self.analysis_source != self.query_one("#sources", TextArea).text
+                or self.analysis_destination != self.query_one("#destination", Input).value):
+            self.cancel_preparation()
+            return
         self.finish_preparation()
         previous = {r["item"]["webpage_url"]: r for r in self.previous_analysis}
+        current_key = self.size_key(self.size_options()) if any("preview" in r for r in results) else None
         for row in results:
             source = row["item"]["webpage_url"]
             if cached := row.pop("preview", None):
-                self.cache_size(source, *cached)
+                key, facts = cached
+                if key == current_key:
+                    # One metadata request also gives the queue its initial size
+                    # and, for an unambiguous single audio stream, its fast path.
+                    self.cache_size(source, key, facts)
+                    row["item"]["_size"] = facts
             if source in previous:
                 row["selected"] = checked_selection(previous[source], row,
                                                     self.previous_analysis_destination, self.analysis_destination)
         self.previous_analysis = []
         self.results = results
+        start_one = autostart and len(results) == 1 and results[0]["selected"]
+        # A Download click must not mount the review table and its detail
+        # controls for a single video that is going straight to the queue.
+        if start_one and results[0]["kind"] == "video":
+            self.enqueue_confirmed()
+            return
         self.fill_analysis()
-        if not (autostart and len(results) == 1 and results[0]["selected"]):
+        if not start_one:
             self.start_sizes()
         if len(results) == 1 and results[0]["kind"] == "torrent":
             self.pick_torrent(results[0], launch=requested_start)
@@ -2799,7 +2834,7 @@ class FlowApp(App):
             for key in ("series", "season", "episode"):
                 if ep.get(key) is not None:
                     self.query_one("#" + key, Input).value = str(ep[key])
-        if autostart and len(results) == 1 and results[0]["selected"]:
+        if start_one:
             self.enqueue_confirmed()
             return
         self.query_one("#selection", Collapsible).collapsed = False
@@ -2927,8 +2962,12 @@ class FlowApp(App):
                 raise FlowError(_t("Выберите хотя бы одну категорию Flow Skip."))
             if any(r.get("dest") and r.get("folder_key") != folder_key(r["item"], folder_options)
                    for r in selected if r["kind"] == "video"):
-                self.recheck_destination(dest)
-                self.notify(_t("Параметры сериала изменены. Проверяю итоговые папки; затем нажмите загрузку ещё раз."))
+                launch = len(self.results) == 1 and selected[0]["state"] == "missing"
+                # The completion guard compares the draft text verbatim. The
+                # worker expands "~" and normalizes trailing separators itself.
+                self.recheck_destination(self.query_one("#destination", Input).value, launch=launch)
+                if not launch:
+                    self.notify(_t("Параметры сериала изменены. Проверяю итоговые папки; затем нажмите загрузку ещё раз."))
                 return
             opts = {
                 **config(),
@@ -2965,13 +3004,15 @@ class FlowApp(App):
                 torrent_group = uuid.uuid4().hex
                 groups = dict.fromkeys(groups, torrent_group)
             db = Database()
-            active = {
-                (j["kind"], j["source"], j["dest"])
-                for j in db.jobs()
-                if j["state"] not in ("done", "cancelled", "error")
-            }
+            # This runs on the form thread. Avoid decoding every completed
+            # download's metadata and reconstructing its variant tree.
+            with db.connect() as conn:
+                active = {(kind, src, dest): jid for jid, kind, src, dest in conn.execute(
+                    "SELECT id,kind,source,dest FROM jobs WHERE state NOT IN ('done','cancelled','error')"
+                )}
             added = 0
             first_added = None
+            first_existing = None
             for r in selected:
                 item = r["item"]
                 options = opts.copy()
@@ -2979,7 +3020,9 @@ class FlowApp(App):
                 if item.get("_size", {}).get("bytes"):
                     options["expected_bytes"] = item["_size"]["bytes"]
                 source = item["webpage_url"]
-                if (r["kind"], source, target) in active:
+                identity = r["kind"], source, target
+                if identity in active:
+                    first_existing = first_existing or active[identity]
                     continue
                 if r["kind"] == "torrent":
                     raw = self.query_one("#torrent-indices", Input).value.strip()
@@ -3023,7 +3066,7 @@ class FlowApp(App):
                 )
                 first_added = first_added or jid
                 added += 1
-                active.add((r["kind"], source, target))
+                active[identity] = jid
             save_config({"destination": dest, "movie_folders": opts["movie_folders"]})
             if added:
                 remaining = []
@@ -3034,7 +3077,9 @@ class FlowApp(App):
                 if remaining:
                     self.query_one("#sources", TextArea).load_text("\n".join(remaining))
             self.start_worker()
-            self.show_queue(first_added)
+            if not added:
+                self.query_one("#analysis-status", Static).update(_t("Эти задания уже находятся в очереди"))
+            self.show_queue(first_added or first_existing)
             self.notify(_t('Добавлено заданий: {}').format(added) if added else _t("Эти задания уже находятся в очереди"))
         except Exception as e:
             self.query_one("#analysis-status", Static).update(Text(_t("Не удалось добавить задание: ") + str(e)))

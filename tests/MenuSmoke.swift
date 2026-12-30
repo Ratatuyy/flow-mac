@@ -44,6 +44,41 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     return scroller
 }
 
+@MainActor private func queueOrderPage(_ open: Bool, _ graph: Bool, warning: Bool = false) -> WorkspacePage {
+    let children = open ? """
+      {"id":"u","key":"up","kind":"button","depth":1,"disabled":true,"text":"Выше в очереди"},
+      {"id":"c","key":"cancel","kind":"button","depth":1,"disabled":false,"text":"Отменить без очистки"},
+      {"id":"n","key":"queue-note","kind":"note","depth":1,"disabled":false,
+       "text":"Экран можно погасить. При закрытой крышке или принудительном сне передача может приостановиться до пробуждения Mac."},
+    """ : ""
+    let notice = warning ? """
+      {"id":"warn","key":"queue-status","kind":"text","depth":0,"disabled":false,
+       "text":"Очередь ждёт задания «Путешествие к северным островам и ледникам Арктики, часть четвёртая. Последняя экспедиция». Нажмите «Продолжить» после исправления. «Отменить» пропустит задание."},
+    """ : ""
+    let problem = warning ? """
+       ,"problem":{"title":"Не удалось начать загрузку. Проверьте доступ к выбранной папке."}
+    """ : ""
+    let raw = """
+    {"seq":1,"page":"queue","modal":"","screen":"Order","revision":"1",
+     "choices":"1","notice":"","warning":false,"fields":[
+      \(notice)
+      {"id":"1","key":"jobs","kind":"table","depth":0,"disabled":false,"index":0,
+       "transfers":[{"id":"demo","state":"\(warning ? "error" : "downloading")","at":100,"fraction":0.5\(problem)}],
+       "period":\(graph ? "0" : "null"),"style":"downloading","text":"0 Б/с",
+       "samples":[{"age":20,"value":0,"clock":"12:00:00","rate":"0 Б/с"}],
+       "rows":[["Северное сияние · 4K.mp4","\(warning ? "Ошибка" : "Скачивание")","50%","100 МБ / 200 МБ","0 Б/с","—","1 мин"]]},
+      {"id":"bytes","key":"","kind":"fold","depth":0,"disabled":false,"on":\(open),"text":"Порядок очереди и сон Mac"},
+      \(children)
+      {"id":"2","key":"queue-totals","kind":"total","depth":0,"disabled":false,
+       "summary":{"fraction":0.5,"ready":0,"count":1,"target":"Mac","amount":"100 МБ / 200 МБ",
+       "rate":"1 МБ/с","elapsed":"2 мин","scope":"","eta":"—"}},
+      {"id":"3","key":"details","kind":"button","text":"Подробности","depth":0,"disabled":false},
+      {"id":"4","key":"pause","kind":"button","text":"Пауза","depth":0,"disabled":false},
+      {"id":"5","key":"remove","kind":"button","text":"Удалить","depth":0,"disabled":false}]}
+    """
+    return try! JSONDecoder().decode(WorkspacePage.self, from: Data(raw.utf8))
+}
+
 @MainActor private func verifyGrainProgress(_ panel: NSPanel) async {
     var installation = ReleaseBar(progress: 0, tint: .green)
     precondition(installation.measured == nil)
@@ -1240,6 +1275,42 @@ private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage 
         totals()
         try? await Task.sleep(nanoseconds: 550_000_000)
         precondition(panel.frame.height == folded && panel.frame.maxY == top)
+        // The last disclosure already includes 9 pt below its label. Extra
+        // document padding would create a large gap before the totals.
+        model.hub.page = queueOrderPage(false, false)
+        try? await Task.sleep(nanoseconds: 540_000_000)
+        let orderHeader = anchor(host.view)!
+        let orderList = orderHeader.enclosingScrollView!
+        let orderClip = orderList.contentView
+        let orderHeight = panel.frame.height
+        let bottom = orderClip.bounds.maxY - orderHeader.convert(orderHeader.bounds, to: orderClip).maxY
+        precondition(abs(bottom) <= 1, "Unexpected blank space after queue order")
+        model.hub.page = queueOrderPage(true, false)
+        await verifyTransition(growing: true)
+        precondition(panel.frame.height > orderHeight && orderClip.bounds.minY == 0)
+        capture(host, "queue-order")
+        model.hub.page = queueOrderPage(false, false)
+        await verifyTransition(growing: false)
+        precondition(panel.frame.height == orderHeight)
+        model.hub.page = queueOrderPage(true, false)
+        try? await Task.sleep(nanoseconds: 115_000_000)
+        model.hub.page = queueOrderPage(false, false)
+        try? await Task.sleep(nanoseconds: 580_000_000)
+        precondition(panel.frame.height == orderHeight && panel.frame.maxY == top && !panel.followingFold)
+        // Even with a long warning and an open graph the last control can
+        // scroll clear of the fixed footer. Removing the warning refits it.
+        model.hub.page = queueOrderPage(false, true, warning: true)
+        await verifyTransition(growing: true)
+        var finalScroll = orderClip.bounds
+        finalScroll.origin.y = orderList.documentView!.bounds.height - finalScroll.height
+        precondition(finalScroll.minY > 0)
+        orderClip.scroll(to: orderClip.constrainBoundsRect(finalScroll).origin)
+        orderList.reflectScrolledClipView(orderClip)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        precondition(abs(orderClip.bounds.maxY - orderHeader.convert(orderHeader.bounds, to: orderClip).maxY) <= 1)
+        model.hub.page = queueOrderPage(false, true)
+        await verifyTransition(growing: false)
+        precondition(orderClip.bounds.minY == 0 && panel.frame.height < fullHeight)
         // Pausing a waiting job and starting it immediately are both valid.
         // Verify the actual viewport, since the outer panel stays 334 pt even
         // when an oversized footer pushes the entire workspace off both edges.

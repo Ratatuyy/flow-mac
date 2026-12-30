@@ -8,6 +8,12 @@ from flow.process import run
 from flow.safety import FlowError, Interrupted
 
 
+def test_cancelled_draft_does_not_launch_another_process(monkeypatch):
+    monkeypatch.setattr("flow.process.subprocess.Popen", lambda *a, **kw: pytest.fail("stale request"))
+    with pytest.raises(Interrupted):
+        run(["yt-dlp"], cancel=lambda: True)
+
+
 def test_process_cancel_terminates_child():
     cancel = threading.Event()
     timer = threading.Timer(0.25, cancel.set)

@@ -33,12 +33,15 @@ DIRECT_EXT = {
 }
 
 
-def current_location(path):
+def current_location(path, aliases=None):
     # Explicit aliases are saved only after matching the old/new Drive folder IDs.
     # Keep historical records unchanged while using the selected personal remote.
     prefix, separator, rest = path.partition(":")
-    aliases = Database().setting("storage_aliases", {})
-    return aliases.get(prefix, prefix) + separator + rest if separator else path
+    if not separator:
+        return path
+    if aliases is None:
+        aliases = Database().setting("storage_aliases", {})
+    return aliases.get(prefix, prefix) + separator + rest
 
 
 def classify(source: str) -> str:
@@ -383,21 +386,24 @@ def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
         for f in listing(dest, recursive=True, cancel=cancel)
         if not f["IsDir"] and not f["Name"].endswith(".flow.json")
     ]
-    history = Database().media()
-    index = {current_location(m["dest"]): m for m in history}
+    # One consistent alias map per scan. Opening SQLite for each file in a
+    # large library was more expensive than the directory listing itself.
+    db = Database()
+    aliases = db.setting("storage_aliases", {})
+    index = {current_location(m["dest"], aliases): m for m in db.media()}
     # Classify once per file, not once per (playlist entry, file) pair.
     versions = {}
     for f in files:
         if cancel and cancel():
             from .safety import Interrupted
             raise Interrupted(_t("Подготовка отменена"))
-        known = index.get(current_location(join(dest, f["Path"])))
+        known = index.get(current_location(join(dest, f["Path"]), aliases))
         stored = json.loads(known.get("metadata") or "{}") if known else {}
         if stored.get("variant") not in (None, "original"):
             continue
         stem = Path(f["Name"]).stem
         detected = next((k for k, suffix in SUFFIXES.items() if stem.endswith(suffix)), "original")
-        versions.setdefault(stored.get("flow_skip_mode", detected), []).append((f, known))
+        versions.setdefault(stored.get("flow_skip_mode", detected), []).append((f, known, stem.casefold()))
     result = []
     for item in items:
         if cancel and cancel():
@@ -406,7 +412,9 @@ def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
             raise Interrupted(_t("Подготовка отменена"))
         exact = []
         probable = []
-        for f, known in versions.get(item.get("_skip_mode", "original"), ()):
+        title = filename(item.get("title", "")).casefold()
+        episode_info = episode(item)
+        for f, known, stem in versions.get(item.get("_skip_mode", "original"), ()):
             if cancel and cancel():
                 from .safety import Interrupted
                 raise Interrupted(_t("Подготовка отменена"))
@@ -420,9 +428,9 @@ def compare(items: list[dict], dest: str, *, cancel=None) -> list[dict]:
                     exact.append((f, "present"))
             elif has_id:
                 exact.append((f, "present" if f["Size"] > 0 else "corrupt"))
-            elif filename(item.get("title", "")).casefold() == Path(f["Name"]).stem.casefold():
+            elif title == stem:
                 probable.append(f)
-            elif episode(item) and episode(item) == episode({"title": f["Name"]}):
+            elif episode_info and episode_info == episode({"title": f["Name"]}):
                 probable.append(f)
         if len(exact) == 1:
             f, state = exact[0]

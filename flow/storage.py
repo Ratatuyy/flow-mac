@@ -15,6 +15,10 @@ class VerificationError(FlowError):
     """Confirmed mismatch, distinct from an unavailable verification service."""
 
 
+class DestinationOccupied(FlowError):
+    """The requested name was already taken before publication."""
+
+
 def publish_exclusive_copy(partial, target, guard, identity=None, *, expected=None, progress=None,
                            on_verify=None, verify_progress=None):
     """exFAT may reject RENAME_EXCL and hardlinks. O_EXCL still prevents replacement."""
@@ -23,7 +27,7 @@ def publish_exclusive_copy(partial, target, guard, identity=None, *, expected=No
     try:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        raise FlowError(_t("Файл назначения появился во время передачи; он не перезаписан")) from None
+        raise DestinationOccupied(_t("Файл назначения появился во время передачи; он не перезаписан")) from None
     owned = os.fstat(fd)
     try:
         copied, started = 0, time.monotonic()
@@ -239,7 +243,7 @@ def _transfer(path: Path, dest: str, guard, progress=None, rate="", identity=Non
                 forget(session_key(path, dest, expected))
             return expected
         except VerificationError:
-            raise FlowError(_t("В назначении уже есть другой файл. Измените имя; перезапись запрещена.")) from None
+            raise DestinationOccupied(_t("В назначении уже есть другой файл. Измените имя; перезапись запрещена.")) from None
     if remote(dest):
         from .drive_upload import remote_config, upload, forget
         settings = remote_config(dest) if not rate else None
@@ -366,7 +370,7 @@ def publish_local(partial, target, guard, identity=None, *, expected=None, progr
         if rename_exclusive(os.fsencode(partial), os.fsencode(target), 4) != 0:
             code = ctypes.get_errno()
             if code == errno.EEXIST:
-                raise FlowError(_t("Файл назначения появился во время передачи; он не перезаписан"))
+                raise DestinationOccupied(_t("Файл назначения появился во время передачи; он не перезаписан"))
             if code in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
                 if on_copy:
                     on_copy()
@@ -379,7 +383,7 @@ def publish_local(partial, target, guard, identity=None, *, expected=None, progr
         try:
             os.link(partial, target)
         except FileExistsError:
-            raise FlowError(_t('Файл назначения появился во время передачи; он не перезаписан')) from None
+            raise DestinationOccupied(_t('Файл назначения появился во время передачи; он не перезаписан')) from None
         partial.unlink()
     return False
 

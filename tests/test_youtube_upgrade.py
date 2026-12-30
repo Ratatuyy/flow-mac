@@ -1,7 +1,7 @@
 """The Chrome invitation is a visible, optional, one-time upgrade step."""
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 from textual.widgets import Button, Checkbox, Static
@@ -162,12 +162,15 @@ async def test_terminal_install_sign_in_save_and_check_with_explicit_consent(acc
         assert config()["youtube_safari"] and not access.check.called
         access.check.return_value = "Ролик доступен, но вход в аккаунт не подтверждён."
         assert "повторите проверку" in await press(setup, pilot, "check")
-        access.check.assert_called_once_with(expected="chrome")
+        access.check.assert_called_once_with(expected="chrome", progress=ANY)
+        assert setup.query_one("#setup-youtube-result").check_state == "unconfirmed"
         assert config()["youtube_chrome_flow"] and config()["youtube_chrome_first"]
         assert not config()["youtube_safari"]
         assert not setup.query_one("#setup-youtube-folder").display
         await press(setup, pilot, "account")
         access.open.assert_called_with(change_account=True)
+        assert not setup.query_one("#setup-youtube-result").check_state
+        assert "Выберите аккаунт Google" in str(setup.query_one("#setup-youtube-intro").render())
         await pilot.press("escape")
         await pilot.pause()
         assert len(app.screen_stack) == 1 and app.query_one("#setting-youtube_chrome_first").value
@@ -184,6 +187,7 @@ async def test_already_connected_preserves_preference_and_explicit_folder_recove
         assert not setup.query_one("#setup-youtube-folder").display
         access.check.side_effect = FlowError(chrome_access.blocked_message())
         assert "Flow YouTube" in await press(setup, pilot, "check")
+        assert setup.query_one("#setup-youtube-result").check_state == "error"
         assert not access.folder.called and not config()["youtube_chrome_first"]
         access.folder.return_value = "Выбор отменён. Доступ не изменён."
         await press(setup, pilot, "folder")
@@ -252,7 +256,7 @@ async def test_clean_install_first_link_after_finishing_and_relaunch(access, mon
             with video_session():
                 args = video_request("https://youtu.be/" + video, {}, lambda options: options)
                 assert "chrome:" + str(folder) in args
-        access.check.assert_called_once_with(expected="chrome")
+        access.check.assert_called_once_with(expected="chrome", progress=ANY)
         access.open.assert_called_once_with()
         access.folder.assert_not_called()
 

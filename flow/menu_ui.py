@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 
 from textual import on
 from textual.widgets import (
-    Button, Checkbox, Collapsible, DataTable, Input, ListView, Markdown, ProgressBar,
+    Button, Checkbox, Collapsible, ContentSwitcher, DataTable, Input, ListView, Markdown, ProgressBar,
     Select, Static, Switch, TabbedContent, TabPane, TextArea,
 )
 
@@ -430,6 +430,14 @@ class Workspace(FlowApp):
     tabs_class = MenuTabs
     playing = None
 
+    def update_styles(self, node):
+        # Changing ContentSwitcher.current sets both panes' display directly.
+        # A second CSS pass over *all* tabs is purely visual in the headless
+        # controller. Keep mount, child visibility rules and terminal UI intact.
+        if isinstance(node, ContentSwitcher) and isinstance(node.parent, MenuTabs) and node.is_mounted:
+            return
+        super().update_styles(node)
+
     def viewing_changed(self, browser):
         # Updates from an older player should not steal the title from a more
         # recently opened session. Closing the latter reveals the former.
@@ -785,6 +793,8 @@ class Workspace(FlowApp):
             data.update(widget.native())
         if name == "save-heading":
             data["facts"] = download_facts(self)
+        if name in ("setup-youtube-result", "youtube-check-result") and widget.check_state:
+            data["facts"] = dict(checkState=widget.check_state, checkStage=widget.check_stage)
         if name == "analysis-status" and self.analysis_problem and value == self.analysis_problem["title"]:
             data["facts"] = self.analysis_problem
         if name == "yt-note" and (problem := self.query_one("#youtube-view").problem):
@@ -847,7 +857,12 @@ class Workspace(FlowApp):
             if self.query_one("#watch-browser").loading_folder:
                 return "folder"
         elif tab == "youtube":
-            if self.query_one("#youtube-view").resolving:
+            view = self.query_one("#youtube-view")
+            if view.opening:
+                return "player"
+            if view.saving:
+                return "saving"
+            if view.resolving:
                 return "youtube"
         elif tab == "new":
             if self.preparing or self.cloud_adding:
@@ -1156,6 +1171,9 @@ class Workspace(FlowApp):
             if isinstance(widget, Select):
                 if widget.id == "source-kind":
                     self.workers.cancel_group(self, "audio-tracks")
+                    # TextArea.Changed for the previous edit may still be queued.
+                    # The newer explicit choice wins until the draft changes.
+                    self.explicit_source = self.query_one("#sources", TextArea).text
                 widget.value = options[value][1]
             elif isinstance(widget, DataTable):
                 if widget.id == "watch-files" and current["loading"] == "folder":

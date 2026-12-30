@@ -8,6 +8,7 @@ import logging.handlers
 import os
 import shutil
 import signal
+import stat
 import threading
 import time
 from pathlib import Path
@@ -33,7 +34,7 @@ from .safety import (
     transfer_file,
 )
 from .services import notify
-from .storage import remove_original, transfer, verify
+from .storage import DestinationOccupied, remove_original, transfer, verify
 from .power import active_transfer
 from .queue_sizes import QueueSizes
 from .strip_worker import Outputs, StripWorker
@@ -154,10 +155,17 @@ class Executor:
         prior = self.db.get(self.job["id"])["meta"]
         confirmed = min(self.transfer_total, max(0, prior.get("upload_confirmed_bytes", 0))) if (
             prior.get("upload_resume_supported") and prior.get("upload_dest") == dest) else 0
+        # A staged video is already downloaded. Publishing it on the Mac is
+        # a finalisation step, not a second download starting at zero.
+        staged_video = (self.job["kind"] == "video" and not remote(dest) and
+                        self.options.get("video_variants") in (None, {"original": ["destination"]}))
+        received = total if staged_video else offset + confirmed
         self.state("uploading" if remote(dest) else "processing", bytes_total=total,
-                   bytes_done=offset + confirmed, progress=(offset + confirmed) / total if total else 0)
+                   bytes_done=received, progress=received / total if total else 0)
         def local_step(step):
             self.db.update_meta(self.job["id"], local_copy_step=step)
+            if staged_video:
+                return
             if step == "checking_partial":
                 self.db.update(self.job["id"], speed=0, eta=0)
             else:
@@ -177,7 +185,7 @@ class Executor:
             path,
             dest,
             publication_guard,
-            self.upload_progress,
+            None if staged_video else self.upload_progress,
             self.options.get("rate_limit", ""),
             identity if identity is not None else self.options.get("volume"),
             on_verify=lambda: self.state("verifying"),
@@ -343,10 +351,43 @@ class Executor:
                             variant_primary_output=dest if dest in receipts else next(iter(receipts), dest))
         return original_hashes
 
+    def deliver_local_video(self, path, dest, meta):
+        """Keep both editions. Re-check numbered names on resume, never replace a file."""
+        from .skip import SUFFIXES
+        target = Path(dest)
+        edition = SUFFIXES.get(meta.get("flow_skip_mode"), "")
+        title = target.stem.removesuffix(edition)
+        size = path.stat().st_size
+        for number in range(1, 10001):
+            self.guard()
+            suffix = (f" ({number})" if number > 1 else "") + edition + target.suffix
+            stem = title
+            if len((stem + suffix).encode()) > 255:
+                # Keep the trailing video ID and Flow Skip marker intact.
+                tail = "…" + title.encode()[-64:].decode(errors="ignore")
+                stem = title.encode()[:255 - len((tail + suffix).encode())].decode(errors="ignore") + tail
+            candidate = target.with_name(stem + suffix)
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                # Avoid reading gigabytes for obviously different versions.
+                # Equal lengths still need transfer's byte verification.
+                if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                    continue
+            try:
+                self.deliver(path, str(candidate), meta)
+            except DestinationOccupied:
+                # A different job may win the exclusive rename after lstat.
+                continue
+            return str(candidate)
+        raise DestinationOccupied(_t("В назначении уже есть другой файл. Измените имя; перезапись запрещена."))
+
     def execute(self):
         self.guard()
         from .variants import selection
-        selection(self.options)
+        plan = selection(self.options)
         kind = self.job["kind"]
         meta = self.job["meta"]
         dest = self.job["dest"]
@@ -398,8 +439,13 @@ class Executor:
         else:
             if self.job["meta"].get("local_copy_step"):
                 self.db.update_meta(self.job["id"], local_copy_step="")
-            self.state("downloading")
-            self.writing_stage = True
+            ready = engines.ready_video(self.stage) if kind == "video" else None
+            if ready:
+                size = ready.stat().st_size
+                self.state("verifying", progress=1, bytes_done=size, bytes_total=size)
+            else:
+                self.state("downloading")
+            self.writing_stage = not ready
             if kind == "video":
                 if self.options.get("mode") == "stream":
                     # Separate audio/video and muxing require a seekable file. Fall back transparently and visibly.
@@ -407,12 +453,13 @@ class Executor:
                         self.job["id"], error=_t("Источник требует объединения потоков: используется надёжный режим")
                     )
                 def before_mux(expected):
+                    self.writing_stage = True
                     self.guard()
                     space_guard(self.root, self.cfg["min_free_gib"], self.cfg["temp_limit_gib"], expected)
                 from . import skip, skip_media
                 lookup = skip.begin(self)
-                path = engines.video(self.job["source"], self.stage, dict(self.options, before_mux=before_mux),
-                                     self.guard, self.progress)
+                path = ready or engines.video(self.job["source"], self.stage, dict(self.options, before_mux=before_mux),
+                                              self.guard, self.progress)
                 path = skip_media.prepare(self, path, lookup, before_mux)
                 self.state("verifying", progress=1)
                 name = self.options.get("name") or output_name(meta, self.options)
@@ -431,7 +478,11 @@ class Executor:
                 name = self.options.get("name") or path.name
             self.writing_stage = False
             final = self.movie_target(join(dest, safe_relative(name)), meta)
-            self.deliver(path, final, meta)
+            if (kind == "video" and not remote(final) and not self.options.get("name")
+                    and (not plan or plan == {"original": ["destination"]})):
+                final = self.deliver_local_video(path, final, meta)
+            else:
+                self.deliver(path, final, meta)
             delivered = self.db.get(self.job["id"])["meta"]
             self.db.update(self.job["id"], output=delivered.get("variant_primary_output", "" if delivered.get("original_download_only") else final))
         self.guard()

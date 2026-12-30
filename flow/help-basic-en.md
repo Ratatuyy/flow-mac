@@ -26,7 +26,11 @@ Click YouTube beside the Flow logo on the main screen or open the YouTube tab in
 
 ## How do I sign in to YouTube with Chrome?
 Quick setup → Apps → Sign in to YouTube…
-After an update, Flow may offer to connect Chrome once. If you already selected a profile, click “Check YouTube access”. Otherwise sign in to YouTube in the separate Chrome window and close it. Select the profile and click “Save and check sign-in”. If macOS blocks access, click “Allow Chrome profile access…” in Quick setup or in the error message. Select only the “Flow YouTube-…” folder. To switch accounts, open Settings → Diagnostics.
+After an update, Flow may offer to connect Chrome once. If you already selected a profile, click “Check YouTube access”. Otherwise sign in to YouTube in the separate Chrome window and close it. Select the profile and click “Save and check sign-in”. If macOS blocks access, click “Allow Chrome profile access…” in Quick setup or in the error message. Select only the “Flow YouTube-…” folder. A public video may play even when you are signed out.
+
+## How do I switch YouTube accounts?
+Settings → Diagnostics → Switch YouTube account…
+Select or add a Google Account. You can stay signed in to the previous one. Check the avatar on YouTube and select “Switch account” if needed. Close the window and click “Check YouTube access” in Flow.
 
 ## How do I play a video in IINA or a browser?
 Watch → Select a video → IINA or browser

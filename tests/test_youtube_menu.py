@@ -194,6 +194,32 @@ async def test_poster_while_waiting_and_retry_after_failure(app, monkeypatch):
         assert {"yt-note", "yt-video", "yt-inspect"}.isdisjoint(fields(app.view()))
 
 
+async def test_timestamp_edit_during_preparation_keeps_one_probe_and_uses_latest_position(app, monkeypatch):
+    calls = []
+    release = threading.Event()
+
+    def wait(url, **kwargs):
+        calls.append(url)
+        assert release.wait(8)
+        return sample()
+
+    monkeypatch.setattr(youtube_view, "resolve", wait)
+    async with app.run_test(size=(140, 46)) as pilot:
+        assert app.apply(dict(op="tab", value="youtube"))
+        page = app.query_one("#youtube-view")
+        try:
+            page.query_one("#yt-source").value = LINK
+            await until(pilot, lambda: bool(calls))
+            original = page.request
+            page.query_one("#yt-source").value = LINK.replace("24s", "45s")
+            await until(pilot, lambda: page.draft.endswith("45s"))
+            assert page.request is original and not original.is_set()
+        finally:
+            release.set()
+        await until(pilot, lambda: page.media)
+        assert len(calls) == 1 and page.positions[VIDEO] == 45
+
+
 async def test_access_failure_when_opening_existing_preview_offers_folder_and_retry(app, monkeypatch):
     from flow import chrome_access, youtube_session
     from flow.source_issues import explain

@@ -21,7 +21,7 @@ from .components import BREW_RELEASE, IINA_SITE, PACKAGES, brew_page, check_tool
 from .config import config, save_config, tool
 from .db import Database
 from .update_view import VideoUpdater
-from .permission_view import chrome_action, launch_chrome
+from .permission_view import ACCOUNT_HINT, YouTubeCheck, check_outcome, chrome_action, launch_chrome
 from .dialogs import choose_folder
 from .safety import FlowError, redacted, remote, volume_identity
 from .i18n import translate as _t, SWITCH, OTHER_LANGUAGE, set_language
@@ -157,39 +157,47 @@ class YouTubeDialog(ModalScreen):
         try:
             save_config(values)
         except (ValueError, OSError, sqlite3.Error, FlowError):
-            self.youtube_result(_t("Не удалось сохранить профиль. Проверьте настройки YouTube."))
+            self.youtube_result(_t("Не удалось сохранить профиль. Проверьте настройки YouTube."), state="error")
             return False
         self.cfg.update(values)
         for prefs in self.app.screen_stack[0].query(Preferences):
             prefs.remember(**values)
         return True
 
-    def youtube_result(self, message, folder=False, *, busy=False):
-        self.youtube_busy = busy
+    def youtube_result(self, message="", folder=False, *, state="", stage=""):
+        self.youtube_busy = bool(stage)
         for key in ("login", "use", "check", "folder"):
-            self.query_one("#setup-youtube-" + key).disabled = busy
+            self.query_one("#setup-youtube-" + key).disabled = self.youtube_busy
         for widget in self.query("#setup-youtube-account"):
-            widget.disabled = busy
-        result = self.query_one("#setup-youtube-result", Static)
-        result.update(Text(message))
-        result.display = bool(message)
+            widget.disabled = self.youtube_busy
+        result = self.query_one("#setup-youtube-result", YouTubeCheck)
+        result.show_result(message, state=state, stage=stage)
+        result.display = bool(message or stage)
         self.query_one("#setup-youtube-folder").display = folder
+
+    def youtube_progress(self, stage):
+        if self.accepts_results and self.youtube_busy:
+            self.query_one("#setup-youtube-result", YouTubeCheck).show_result(stage=stage)
 
     @work(thread=True, group="setup-youtube")
     def check_youtube(self, grant):
         from . import chrome_access, youtube_profile
         from .source_issues import explain
 
+        def progress(stage):
+            if self.is_mounted and self.app.is_running:
+                self.app.call_from_thread(self.youtube_progress, stage)
+
         folder = False
+        state = "error"
         try:
             if grant:
                 message = chrome_access.request()
                 folder = message == _t("Выбор отменён. Доступ не изменён.") and chrome_access.offered()
+                state = ""  # Permission alone says nothing about YouTube sign-in.
             else:
-                message = youtube_profile.check_access(expected="chrome")
-                if message in (_t("Тестовый ролик доступен без входа."),
-                               _t("Ролик доступен, но вход в аккаунт не подтверждён.")):
-                    message += " " + _t("Войдите в YouTube в отдельном окне Chrome, закройте его и повторите проверку.")
+                message = youtube_profile.check_access(expected="chrome", progress=progress)
+                state, message = check_outcome(message, chrome=True)
         except FlowError as exc:
             message = redacted(str(exc))
             denied = explain(exc).get("recovery") == "chrome-folder"
@@ -200,11 +208,11 @@ class YouTubeDialog(ModalScreen):
             # Unhandled browser and subprocess errors may contain private paths.
             message = _t("Не удалось проверить доступ к YouTube. Попробуйте позже.")
         if self.is_mounted and self.app.is_running:
-            self.app.call_from_thread(self.finish_youtube_check, message, folder)
+            self.app.call_from_thread(self.finish_youtube_check, message, folder, state)
 
-    def finish_youtube_check(self, message, folder):
+    def finish_youtube_check(self, message, folder, state):
         if self.accepts_results:
-            self.youtube_result(message, folder)
+            self.youtube_result(message, folder, state=state)
 
     @property
     def accepts_results(self):
@@ -261,7 +269,7 @@ class YouTubeSetup(YouTubeDialog):
                              else _t("Использовать этот профиль Chrome"))
                     yield initial(Checkbox(label, value=linked and self.cfg["youtube_chrome_first"], id="setup-youtube-use"), check_first)
                     yield initial(Button(_t("Проверить доступ к YouTube"), id="setup-youtube-check", classes="text-action"), check_first)
-                    yield initial(Static("", id="setup-youtube-result"))
+                    yield initial(YouTubeCheck("", id="setup-youtube-result"))
                     yield initial(Button(_t("Разрешить доступ к профилю Chrome…"), id="setup-youtube-folder", classes="text-action"))
                     yield initial(Button(_t("Открыть быструю настройку"), id="setup-youtube-tools", classes="text-action"))
                     if check_first:
@@ -297,19 +305,20 @@ class YouTubeSetup(YouTubeDialog):
                 self.youtube_result(message)
                 return
             use.display = True
-            self.query_one("#setup-youtube-intro", Static).update(_t("Войдите в YouTube в отдельном окне и закройте его."))
+            self.query_one("#setup-youtube-intro", Static).update(
+                ACCOUNT_HINT if change else _t("Войдите в YouTube в отдельном окне и закройте его."))
             if self.cfg["youtube_chrome_flow"]:
                 self.query_one("#setup-youtube-login", Button).label = _t("Войти заново…")
             self.query_one("#setup-youtube-account").display = self.cfg["youtube_chrome_flow"]
             self.youtube_controls()
             if change:
-                self.youtube_result(_t("В открывшемся окне Chrome нажмите на аватар YouTube, выйдите и войдите только в нужный аккаунт. Закройте окно."))
+                self.youtube_result(_t("Затем нажмите «Проверить доступ к YouTube»."))
             elif self.cfg["youtube_chrome_flow"]:
                 self.youtube_result(_t("После входа закройте окно Chrome и проверьте доступ к YouTube."))
             else:
                 self.youtube_result(_t("После входа закройте окно Chrome, отметьте профиль и нажмите «Сохранить и проверить вход»."))
         elif key == "setup-youtube-folder" and event.button.display:
-            self.youtube_result(_t("Выберите только предложенную папку «Flow YouTube-…»."), busy=True)
+            self.youtube_result(stage="folder")
             self.check_youtube(True)
         elif key == "setup-youtube-check" and event.button.display and use.display:
             if not (self.cfg["youtube_chrome_flow"] or use.value):
@@ -317,7 +326,7 @@ class YouTubeSetup(YouTubeDialog):
             try:
                 tool("yt-dlp")
             except RuntimeError:
-                self.youtube_result(_t("Для проверки установите yt-dlp в быстрой настройке."))
+                self.youtube_result(_t("Для проверки установите yt-dlp в быстрой настройке."), state="error")
                 self.query_one("#setup-youtube-tools").display = True
                 return
             if not self.cfg["youtube_chrome_flow"] or self.cfg["youtube_chrome_first"] != use.value:
@@ -327,7 +336,7 @@ class YouTubeSetup(YouTubeDialog):
                 self.query_one("#setup-youtube-account").display = True
                 self.youtube_controls()
             self.query_one("#setup-youtube-intro", Static).update(_t("Для просмотра и скачивания видео с YouTube выбран профиль Chrome."))
-            self.youtube_result(_t("Проверяем доступ к YouTube…"), busy=True)
+            self.youtube_result(stage="profile")
             self.check_youtube(False)
 
     def action_skip(self):
@@ -391,7 +400,7 @@ class QuickSetup(YouTubeDialog):
                                             "через отдельный профиль. Проверка запросит сведения о ролике без скачивания. "
                                             "YouTube может ограничить аккаунт. Сменить его можно в настройках."), classes="muted")
                             yield Button(_t("Сохранить и проверить вход"), id="setup-youtube-check", classes="text-action")
-                            yield Static("", id="setup-youtube-result")
+                            yield YouTubeCheck("", id="setup-youtube-result")
                             yield Button(_t("Разрешить доступ к профилю Chrome…"), id="setup-youtube-folder", classes="text-action")
                         with Collapsible(title=_t("Зачем нужен Homebrew и что проверяет Flow?"), id="setup-brew-help"):
                             yield Static(_t("Homebrew помогает установить недостающие программы. Галочка "
@@ -525,7 +534,7 @@ class QuickSetup(YouTubeDialog):
         if grant and not self.query_one("#setup-youtube-folder").display:
             return
         if not grant and self.tools.get("yt-dlp") != "ok":
-            self.youtube_result(_t("Для проверки установите yt-dlp на этом шаге и нажмите «Проверить снова»."))
+            self.youtube_result(_t("Для проверки установите yt-dlp на этом шаге и нажмите «Проверить снова»."), state="error")
             return
         if not self.cfg["youtube_chrome_flow"]:
             if grant or not consent.display:
@@ -535,8 +544,7 @@ class QuickSetup(YouTubeDialog):
                 return
             self.youtube_controls()
         self.status("")
-        self.youtube_result(_t("Выберите только предложенную папку «Flow YouTube-…».") if grant
-                            else _t("Проверяем доступ к YouTube…"), busy=True)
+        self.youtube_result(stage="folder" if grant else "profile")
         self.check_youtube(grant)
 
     def inspect_tools(self, selected=()):

@@ -168,7 +168,17 @@ def test_profile_launcher_never_opens_personal_chrome_for_login(tmp_path, monkey
     yp.open_signin()
     assert calls[-1] == calls[-2]
     yp.open_signin(change_account=True)
-    assert calls[-1][:-1] == calls[-2][:-1] and calls[-1][-1] == "https://www.youtube.com/account"
+    from urllib.parse import parse_qs, urlparse
+    assert calls[-1][:-1] == calls[-2][:-1]
+    chooser = urlparse(calls[-1][-1])
+    assert (chooser.scheme, chooser.netloc, chooser.path) == ("https", "accounts.google.com", "/AccountChooser")
+    query = parse_qs(chooser.query)
+    assert set(query) == {"service", "continue"} and query["service"] == ["youtube"]
+    target = urlparse(query["continue"][0])
+    assert (target.scheme, target.netloc, target.path) == ("https", "www.youtube.com", "/signin")
+    assert parse_qs(target.query) == {"app": ["desktop"], "action_handle_signin": ["true"], "next": ["/"]}
+    with pytest.raises(FlowError):
+        yp.open_signin(change_account=True, video_id="example_123")
     yp.open_signin(video_id="example_123")
     assert calls[-1][:-1] == calls[-2][:-1] and calls[-1][-1] == "https://www.youtube.com/watch?v=example_123"
     with pytest.raises(FlowError):
@@ -358,6 +368,9 @@ def test_queued_estimates_never_sign_in_or_probe_paused_jobs(tmp_path, monkeypat
 @pytest.mark.parametrize(("method", "marker", "expected"), [
     (None, b"", "без входа"),
     ("youtube_safari", b"", "не подтверждён"),
+    ("youtube_chrome_flow", b"[debug] [youtube] Found YouTube account cookies\n"
+     b"WARNING: [youtube] The provided YouTube account cookies are no longer valid.", "не подтверждён"),
+    ("youtube_chrome_flow", b"notice: [debug] [youtube] Found YouTube account cookies", "не подтверждён"),
     ("youtube_chrome_flow", b"[debug] [youtube] Found YouTube account cookies", "Chrome"),
 ])
 def test_manual_diagnostic_never_confuses_a_guest_response_with_login(monkeypatch, tmp_path, method, marker, expected):
@@ -380,7 +393,9 @@ def test_manual_diagnostic_never_confuses_a_guest_response_with_login(monkeypatc
         return CompletedProcess(args, 0, yp.CHECK_ID.encode(), marker + b"\nprivate")
 
     monkeypatch.setattr(yp, "subprocess", SimpleNamespace(run=run, DEVNULL=-3))
-    message = yp.check_access()
+    phases = []
+    message = yp.check_access(progress=phases.append)
+    assert phases == (["profile", "queue", "video"] if method == "youtube_chrome_flow" else ["profile", "video"])
     assert expected in message and "private" not in message
     assert len(calls) == 1
 

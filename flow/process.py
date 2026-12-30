@@ -120,6 +120,8 @@ def run(args: list[str], timeout=120, check=True, cancel=None) -> str:
             raise ToolTimeout(_t('Источник или хранилище не ответили за {} с. Попробуйте ещё раз.').format(timeout)) from None
         output, error, code = p.stdout, p.stderr, p.returncode
     else:
+        if cancel():
+            raise Interrupted(_t("Подготовка отменена"))
         p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
                              env=env)
         started = time.monotonic()

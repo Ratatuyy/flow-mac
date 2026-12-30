@@ -5,6 +5,20 @@
 
 ## Unreleased
 
+## 1.38.1 — 2026-12-30
+
+- «Сменить аккаунт» открывает выбор аккаунта Google в профиле Flow. Проверка доступа показывает текущий шаг и результат. Доступ к публичному видео сам по себе не подтверждает вход.
+- Вкладки переключаются быстрее. Ссылка YouTube сохраняет цвет, а панель с порядком очереди занимает меньше места и плавнее раскрывается.
+- Одиночная загрузка запускается после проверки папки без лишнего перехода к подробностям. Flow повторно использует сведения о ролике и сохраняет ручной выбор при совпадениях.
+- Если имя локального видео занято, Flow оставляет прежний файл и добавляет к имени новой версии «(2)», «(3)» и так далее. Идентичную копию повторно не создаёт. Это относится к автоматически названным видео без дополнительных версий. Если предыдущая загрузка остановилась с такой ошибкой, нажмите «Продолжить».
+
+**English**
+
+- Switch account opens Google's account chooser in the Flow profile. Access checks show the current step and outcome. A public video playing as a guest does not confirm sign-in.
+- Tabs respond faster, YouTube link colors stay consistent, and the queue options expand more smoothly with less empty space.
+- Single downloads start after the folder check without an unnecessary detour through Details. Flow reuses video information and keeps the manual choice for matches.
+- When saving an automatically named local video without extra versions, Flow keeps the existing file and numbers different editions (2), (3) and so on. It verifies identical files before reusing them. Choose Resume for an earlier job stopped by a name conflict.
+
 ## 1.38.0 — 2026-12-30
 
 - В главном окне YouTube остаётся рядом с Flow. Внутри панели это четвёртая вкладка, а история открывается по значку часов рядом с настройками. Переключение вкладок стало плавнее.

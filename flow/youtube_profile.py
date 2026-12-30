@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+from urllib.parse import urlencode
 
 from .config import HOME, tool
 from .i18n import translate as _t
@@ -12,7 +13,12 @@ from .safety import FlowError
 
 INSTALL_URL = "https://www.google.com/chrome/"
 SIGNIN_URL = "https://www.youtube.com/signin"
-ACCOUNT_URL = "https://www.youtube.com/account"
+# YouTube's desktop return handler, reached via Google's explicit chooser.
+# Neither the destination nor an account hint comes from a pasted URL.
+ACCOUNT_URL = "https://accounts.google.com/AccountChooser?" + urlencode({
+    "service": "youtube",
+    "continue": SIGNIN_URL + "?" + urlencode({"action_handle_signin": "true", "app": "desktop", "next": "/"}),
+})
 CHECK_ID = "jNQXAC9IVRw"
 
 
@@ -108,7 +114,7 @@ def read_profile():
 
 def open_signin(*, change_account=False, video_id="", second=0):
     """Use only a known YouTube destination in the profile bound to this installation."""
-    if video_id and not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id):
+    if video_id and (change_account or not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id)):
         raise _unavailable()
     app = chrome()
     if app is None:
@@ -127,13 +133,19 @@ def open_signin(*, change_account=False, video_id="", second=0):
         raise FlowError(_t("Не удалось открыть отдельный профиль Chrome для Flow.")) from None
 
 
-def check_access(*, expected=None):
+def account_message(name):
+    return _t("Данные входа из {} найдены. YouTube вернул сведения о ролике.").format(name)
+
+
+def check_access(*, expected=None, progress=None):
     """Explicit diagnostic only. A successful public lookup does not prove a login."""
     from .chrome_access import QueueUnavailable, verify_background
     from .process import PUBLIC_YOUTUBE, cookie_options, yt_dlp_env
     from .source_issues import explain
 
     source = "https://www.youtube.com/watch?v=" + CHECK_ID
+    if progress:
+        progress("profile")
     try:
         binary = tool("yt-dlp")
     except RuntimeError:
@@ -142,6 +154,8 @@ def check_access(*, expected=None):
     try:
         with cookie_options(source=source, expected=expected) as args:
             if any(arg.startswith("chrome:") for arg in args):
+                if progress:
+                    progress("queue")
                 verify_background()
             # Do not call video_request here: that would allow a successful
             # guest request to mask a broken browser or a denied permission.
@@ -149,6 +163,8 @@ def check_access(*, expected=None):
                        "--simulate", "--skip-download", "--no-colors", "--verbose",
                        "--socket-timeout", "10", "--retries", "0", "--extractor-retries", "0",
                        "--print", "%(id)s", *(args or PUBLIC_YOUTUBE), "--", source]
+            if progress:
+                progress("video")
             result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=40,
                                     env=yt_dlp_env(command))
             # Verbose output is private. Neither persist nor display it.
@@ -170,7 +186,10 @@ def check_access(*, expected=None):
         raise FlowError(_t("Не удалось проверить доступ к YouTube. Попробуйте позже."))
     if not args:
         return _t("Тестовый ролик доступен без входа.")
-    if b"[debug] [youtube] Found YouTube account cookies" not in result.stderr:
+    # The positive marker is local. A later response can invalidate it while
+    # the same public video still returns successfully as a guest.
+    if (b"[debug] [youtube] Found YouTube account cookies" not in result.stderr.splitlines()
+            or b"youtube account cookies are no longer valid" in result.stderr.lower()):
         return _t("Ролик доступен, но вход в аккаунт не подтверждён.")
     name = "Safari" if "safari" in args else "Chrome"
-    return _t("Данные входа из {} найдены. YouTube вернул сведения о ролике.").format(name)
+    return account_message(name)

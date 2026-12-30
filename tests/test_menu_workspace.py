@@ -803,8 +803,11 @@ async def test_torrent_picker_appends_only_after_confirmation(app, tmp_path, mon
     async with app.run_test(size=(140, 45)) as pilot:
         await pilot.pause()
         original = "https://example.invalid/demo"
-        await act(app, pilot, "sources", "edit", original)
-        await act(app, pilot, "source-kind", "choose", 1)
+        # Both edits can arrive before TextArea.Changed. Don't let delayed
+        # URL inference switch the explicit choice back to Link.
+        assert app.apply(request(app.view(), "sources", "edit", original))
+        assert app.apply(request(app.view(), "source-kind", "choose", 1))
+        await wait_for_fields(app, pilot, lambda fields: "native-file" in fields)
         for result in ([], paths[:2]):
             view = await act(app, pilot, "native-file")
             assert view["picker"]["kind"] == "torrent"
@@ -1034,7 +1037,8 @@ async def test_chrome_recovery_from_add_then_switch_account(app, monkeypatch):
         assert config()["youtube_chrome_flow"]
         view = await act(app, pilot, "youtube-account")
         assert calls == [{}, {}, {"change_account": True}]
-        assert "выйдите" in find(view, "youtube-session-note")["text"]
+        note = find(view, "youtube-session-note")["text"]
+        assert "Выберите аккаунт Google" in note and "выйдите" not in note
         assert not find(view, "youtube-check")["disabled"]
         assert find(await tab(app, pilot, "new"), "sources")["value"] == link
 
@@ -1180,8 +1184,9 @@ async def test_youtube_check_requires_save_and_ignores_stale_result(app, monkeyp
     gate, entered = threading.Event(), threading.Event()
     calls = []
 
-    def check():
+    def check(*, progress):
         calls.append(threading.get_ident())
+        progress("queue")
         entered.set()
         gate.wait(5)
         return "YouTube доступен"
@@ -1204,6 +1209,9 @@ async def test_youtube_check_requires_save_and_ignores_stale_result(app, monkeyp
             assert len(calls) == 1 and calls[0] != threading.get_ident()
             assert find(view, "youtube-check")["disabled"]
             assert "Проверяем" in find(view, "youtube-check-result")["text"]
+            status = app.query_one("#youtube-check-result")
+            assert status.check_state == "busy" and status.check_stage == "queue"
+            assert find(app.view(), "youtube-check-result")["facts"] == {"checkState": "busy", "checkStage": "queue"}
             app.query_one("#youtube-check").press()
             await act(app, pilot, "setting-youtube_safari", "check", True)
             await act(app, pilot, "prefs-undo")
@@ -1213,12 +1221,14 @@ async def test_youtube_check_requires_save_and_ignores_stale_result(app, monkeyp
             while find(app.view(), "youtube-check")["disabled"]:
                 await pilot.pause(.03)
         assert len(calls) == 1 and "YouTube доступен" not in str(app.view())
+        assert not status.check_state and not status.check_stage
         view = await act(app, pilot, "youtube-check")
         async with asyncio.timeout(4):
             while find(view, "youtube-check")["disabled"]:
                 await pilot.pause(.03)
                 view = app.view()
         assert len(calls) == 2 and find(view, "youtube-check-result")["text"] == "YouTube доступен"
+        assert find(view, "youtube-check-result")["facts"]["checkState"] == "unconfirmed"
 
 
 async def test_youtube_check_without_browser_reports_only_safe_errors(app, monkeypatch):
@@ -1227,7 +1237,7 @@ async def test_youtube_check_without_browser_reports_only_safe_errors(app, monke
 
     errors = [FlowError("Проверьте сеть. https://example.invalid/secret Cookie: secret"), OSError("secret")]
 
-    def fail():
+    def fail(*, progress):
         raise errors.pop(0)
 
     monkeypatch.setattr(youtube_profile, "check_access", fail)
@@ -1241,6 +1251,7 @@ async def test_youtube_check_without_browser_reports_only_safe_errors(app, monke
                 while find(app.view(), "youtube-check")["disabled"]:
                     await pilot.pause(.03)
             assert expected in find(app.view(), "youtube-check-result")["text"]
+            assert app.query_one("#youtube-check-result").check_state == "error"
             assert "secret" not in str(app.view())
         assert not errors and not config()["youtube_safari"] and not config()["youtube_chrome_flow"]
 
