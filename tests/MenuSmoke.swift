@@ -128,27 +128,69 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
 
 @MainActor private func verifyRateAnimation(_ app: Delegate) {
     let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-    // Compare the same right-aligned unit across the whole width change,
-    // independently of the screen scale or the shape of the system font.
-    func unit(_ end: String, _ fraction: CGFloat) -> [CGFloat] {
-        let image = app.indicatorImage(end, font: font, previous: "9 МБ/с", blend: fraction, rolling: true)
+    func width(_ text: String) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+    // Start at the fixed right edge. The leading edge moves during a carry.
+    func pixels(_ image: NSImage) -> [[CGFloat]] {
         let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
-        let width = Int(("МБ/с" as NSString).size(withAttributes: [.font: font]).width)
-        let start = bitmap.pixelsWide - (width + 6) * bitmap.pixelsHigh / 20
-        var alpha: [CGFloat] = []
-        for x in start..<bitmap.pixelsWide {
-            for y in 0..<bitmap.pixelsHigh {
-                alpha.append(bitmap.colorAt(x: x, y: y)!.alphaComponent)
+        return (0..<bitmap.pixelsWide).reversed().map { x in
+            (0..<bitmap.pixelsHigh).map { bitmap.colorAt(x: x, y: $0)!.alphaComponent }
+        }
+    }
+    func check(_ old: String, _ end: String, up: Bool, fixedPrefix: Bool = false) {
+        let frame = app.indicatorFrames(end, font: font, previous: old, rolling: true)
+        let start = pixels(frame(0))
+        let scale = CGFloat(start[0].count) / 20
+        let unit = Delegate.rateParts(old).unit
+        let suffix = Int((6 + width(String(unit.dropFirst()))) * scale)
+        let right = Int(((6 + width(unit)) * scale).rounded())
+        let left = right + Int((width("0") * scale).rounded())
+        let early = pixels(frame(0.25))
+        if unit == Delegate.rateParts(end).unit {
+            precondition(start.prefix(suffix).joined().contains { $0 > 0 })
+            for sample in [early, pixels(frame(0.5)), pixels(frame(0.75)), pixels(frame(1))] {
+                precondition(start.prefix(suffix) == sample.prefix(suffix), "Unit moved: \(old) → \(end)")
+                if fixedPrefix {
+                    precondition(start.dropFirst(left+1) == sample.dropFirst(left+1), "Stationary digits moved")
+                }
+            }
+        } else {
+            precondition(start.prefix(suffix) != early.prefix(suffix), "Unit did not change")
+        }
+        // The outgoing glyph is still dominant at 25%. Compare its ink
+        // with the shifted bitmap in both directions, independent of font.
+        let step = max(1, Int((2 * scale).rounded()))
+        var rise: CGFloat = 0
+        for x in right..<left {
+            for y in step..<(start[x].count - step) {
+                rise += start[x][y] * (early[x][y-step] - early[x][y+step])
             }
         }
-        return alpha
+        precondition(up ? rise > 0 : rise < 0, "Wrong direction: \(old) → \(end)")
     }
-    let still = unit("12,4 МБ/с", 0)
-    precondition(still.contains { $0 > 0 })
-    for frame: CGFloat in [0.25, 0.5, 0.75, 1] {
-        precondition(unit("12,4 МБ/с", frame) == still)
+    for (low, high) in [("12,3 МБ/с", "12,4 МБ/с"), ("12.3 MB/s", "12.4 MB/s")] {
+        check(low, high, up: true, fixedPrefix: true)
+        check(high, low, up: false, fixedPrefix: true)
     }
-    precondition(unit("12 КБ/с", 0.5) != still)
+    // In both cases the last digit decreases even though the rate rises.
+    check("9,9 МБ/с", "10,0 МБ/с", up: true)
+    check("10,0 МБ/с", "9,9 МБ/с", up: false)
+    check("999 KB/s", "1 MB/s", up: true)
+    check("1 MB/s", "999 KB/s", up: false)
+    for (before, after, still) in [
+        ("9 МБ/с", "12,4 МБ/с", "МБ/с"),
+        ("100,1 МБ/с", "99,1 МБ/с", ",1 МБ/с"),
+        ("12,4 МБ/с  0:12", "12 МБ/с  0:12", "МБ/с  0:12"),
+        ("1 МБ/с", "999 КБ/с", "Б/с")
+    ] {
+        let frame = app.indicatorFrames(after, font: font, previous: before, rolling: true)
+        let start = pixels(frame(0))
+        let count = Int((6 + width(still)) * CGFloat(start[0].count) / 20)
+        for t: CGFloat in [0.25, 0.5, 0.75, 1] {
+            precondition(start.prefix(count) == pixels(frame(t)).prefix(count), "Moved \(still)")
+        }
+    }
 }
 
 @MainActor private func verifyGrainProgress(_ panel: NSPanel) async {
@@ -1598,6 +1640,15 @@ private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage 
             precondition(app.displayedTitle == (paused ? "Ⅱ" : "0 MB/s"))
             try? await Task.sleep(nanoseconds: 285_000_000)
         }
+        // Several readings can arrive before the display link fires once.
+        for rate in ["12 MB/s", "13 MB/s", "9 MB/s"] {
+            model.hub.playing = Playing(id: "a", title: "Test", paused: false, values: ["readRate": rate])
+        }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            precondition(app.displayedTitle == "12 MB/s", "Retargeted a running roll")
+        }
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        precondition(app.displayedTitle == "9 MB/s", "Lost the latest reading")
         model.hub.playing = nil
         model.hub.route = "queue"
         model.hub.page = closedQueue!

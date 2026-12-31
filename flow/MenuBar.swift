@@ -1748,6 +1748,99 @@ struct FlowSkipLayout: Codable, Equatable {
     }
 }
 
+// A status item draws a template image, so SwiftUI's numericText transition
+// isn't available here. Match digits by place, even when 12.1 becomes 12.
+private struct RateRoll {
+    private struct Column {
+        let old, new: NSAttributedString
+        let oldWidth, newWidth, travel: CGFloat
+    }
+    private var columns = [Column]()
+
+    // pretty_bytes changes scale monotonically. At 999 KB/s → 1 MB/s
+    // the displayed number falls but every changing wheel turns up.
+    private static func scale(_ unit: String) -> Int {
+        switch unit {
+        case " KB/s", " КБ/с": return 1
+        case " MB/s", " МБ/с": return 2
+        case " GB/s", " ГБ/с": return 3
+        case " TB/s", " ТБ/с": return 4
+        case " PB/s", " ПБ/с": return 5
+        default: return 0
+        }
+    }
+
+    init(_ before: String, _ after: String, label: (String) -> NSAttributedString) {
+        func append(_ a: String, _ b: String, travel: CGFloat = 0) {
+            let old = label(a), new = a == b ? old : label(b)
+            columns.append(Column(old: old, new: new, oldWidth: old.size().width,
+                                  newWidth: new.size().width, travel: travel))
+        }
+        func parts(_ text: String) -> (whole: [String], fraction: [String], value: Double) {
+            let digits = text.drop(while: { $0 == "≈" })
+            let whole = digits.prefix(while: \.isNumber)
+            let value = Double(digits.replacingOccurrences(of: ",", with: ".")) ?? 0
+            return (whole.reversed().map(String.init), digits.dropFirst(whole.count).map(String.init), value)
+        }
+        let old = before.components(separatedBy: "  ")
+        let new = after.components(separatedBy: "  ")
+        // All non-rate fields already have their current values in both titles.
+        for (index, pair) in zip(old, new).enumerated() {
+            if index > 0 { append("  ", "  ") }
+            let (a, b) = pair
+            guard a != b else { append(a, b); continue }
+            let from = Delegate.rateParts(a), to = Delegate.rateParts(b)
+            let left = parts(from.digits), right = parts(to.digits)
+            let rising = (Self.scale(from.unit), left.value) < (Self.scale(to.unit), right.value)
+            let travel: CGFloat = rising ? 13 : -13
+            if a.hasPrefix("≈") || b.hasPrefix("≈") {
+                append(a.hasPrefix("≈") ? "≈" : "", b.hasPrefix("≈") ? "≈" : "")
+            }
+            for i in (0..<max(left.whole.count, right.whole.count)).reversed() {
+                append(i < left.whole.count ? left.whole[i] : "",
+                       i < right.whole.count ? right.whole[i] : "", travel: travel)
+            }
+            for i in 0..<max(left.fraction.count, right.fraction.count) {
+                append(i < left.fraction.count ? left.fraction[i] : "",
+                       i < right.fraction.count ? right.fraction[i] : "", travel: i == 0 ? 0 : travel)
+            }
+            // Even at KB/s → MB/s the common suffix stays pinned.
+            let shared = zip(from.unit.reversed(), to.unit.reversed()).prefix { $0 == $1 }.count
+            if from.unit != to.unit {
+                append(String(from.unit.dropLast(shared)), String(to.unit.dropLast(shared)))
+            }
+            append(String(to.unit.suffix(shared)), String(to.unit.suffix(shared)))
+        }
+    }
+
+    func draw(in context: CGContext, right: CGFloat, y: CGFloat, blend: CGFloat) {
+        var oldX = right, newX = right
+        for column in columns.reversed() {
+            oldX -= column.oldWidth
+            newX -= column.newWidth
+            let x = oldX + (newX - oldX) * blend
+            if column.old === column.new {
+                context.setAlpha(1)
+                column.new.draw(at: NSPoint(x: x, y: y))
+            } else if column.old.length == 0 || column.new.length == 0 {
+                // Reserve full spacing for adjacent entering or retiring digits.
+                // Fade them while the remaining columns slide into place.
+                let entering = column.old.length == 0
+                let phase = entering ? blend : 1 - blend
+                let shift = (entering ? -1 : 1) * (1 - phase) * column.travel
+                let origin = column.travel == 0 ? x : (entering ? newX : oldX)
+                context.setAlpha(phase * phase)
+                (entering ? column.new : column.old).draw(at: NSPoint(x: origin, y: y + shift))
+            } else {
+                context.setAlpha(1 - blend)
+                column.old.draw(at: NSPoint(x: x, y: y + blend * column.travel))
+                context.setAlpha(blend)
+                column.new.draw(at: NSPoint(x: x, y: y - (1 - blend) * column.travel))
+            }
+        }
+    }
+}
+
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
     let model = Model(file: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("menu.json"))
     private(set) var panel = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 334, height: 180),
@@ -2016,53 +2109,35 @@ struct FlowSkipLayout: Codable, Equatable {
         return (String(text[..<gap]), String(text[gap...]))
     }
 
-    func indicatorImage(_ title: String, font: NSFont,
-                        previous: String?, blend: CGFloat, rolling: Bool) -> NSImage {
-        nonisolated func label(_ value: String, _ alpha: CGFloat) -> NSAttributedString {
-            NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: NSColor.black.withAlphaComponent(alpha)])
+    // Measure once per reading. Keep the target and all column positions
+    // immutable for the lifetime of a display-link animation.
+    func indicatorFrames(_ title: String, font: NSFont, previous: String?, rolling: Bool) -> (CGFloat) -> NSImage {
+        func label(_ value: String) -> NSAttributedString {
+            NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: NSColor.black])
         }
-        let next = label(title, blend), old = label(previous ?? title, 1-blend)
+        let next = label(title), old = label(previous ?? title)
         let size = title.isEmpty ? mark.size : next.size()
-        let width = (title.isEmpty ? size.width : ceil(old.size().width * (1-blend) + size.width * blend)) + 12
-        let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { [mark] rect in
-            if title.isEmpty {
-                mark.draw(in: rect.insetBy(dx: 6, dy: 2))
-            } else {
-                let point = NSPoint(x: blend < 1 ? 6 : rect.width - 6 - size.width, y: ((rect.height-size.height)/2).rounded())
-                if rolling, blend < 1, let previous {
-                    // The system anchors this item on the right. Lay out from
-                    // that edge so 9 → 10 cannot nudge the unit by a digit.
-                    let before = previous.components(separatedBy: "  ")
-                    let after = title.components(separatedBy: "  ")
-                    var x = rect.width - 6
-                    let space = label("  ", 1).size().width
-                    func drawPart(_ a: String, _ b: String) {
-                        if a == b {
-                            let fixed = label(b, 1)
-                            x -= fixed.size().width
-                            fixed.draw(at: NSPoint(x: x, y: point.y))
-                        } else {
-                            let outgoing = label(a, 1-blend), incoming = label(b, blend)
-                            let left = x - outgoing.size().width, right = x - incoming.size().width
-                            outgoing.draw(at: NSPoint(x: left, y: point.y + blend * 11))
-                            incoming.draw(at: NSPoint(x: right, y: point.y - (1-blend) * 11))
-                            x = left * (1-blend) + right * blend
-                        }
-                    }
-                    for (a, b) in zip(before.reversed(), after.reversed()) {
-                        if a == b {
-                            drawPart(a, b)
-                        } else {
-                            let from = Delegate.rateParts(a), to = Delegate.rateParts(b)
-                            drawPart(from.unit, to.unit)
-                            drawPart(from.digits, to.digits)
-                        }
-                        x -= space
-                    }
+        let initial = old.size().width
+        let roll = rolling ? RateRoll(previous ?? title, title, label: label) : nil
+        return { [mark] blend in
+            let width = (title.isEmpty ? size.width : ceil(initial * (1-blend) + size.width * blend)) + 12
+            let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { rect in
+                if title.isEmpty {
+                    mark.draw(in: rect.insetBy(dx: 6, dy: 2))
+                    return true
+                }
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                context.saveGState()
+                defer { context.restoreGState() }
+                let y = ((rect.height - size.height) / 2).rounded()
+                if let roll {
+                    roll.draw(in: context, right: rect.width - 6, y: y, blend: blend)
                 } else {
+                    let point = NSPoint(x: blend < 1 ? 6 : rect.width - 6 - size.width, y: y)
                     func draw(_ value: NSAttributedString, opacity: CGFloat) {
+                        context.setAlpha(opacity)
                         guard value.string == "Ⅱ" else { value.draw(at: point); return }
-                        NSColor.black.withAlphaComponent(opacity).setFill()
+                        NSColor.black.setFill()
                         let x = point.x + (value.size().width - 9) / 2
                         for edge in [x, x + 6] {
                             NSBezierPath(roundedRect: NSRect(x: edge, y: 4.5, width: 3, height: 11),
@@ -2072,20 +2147,15 @@ struct FlowSkipLayout: Codable, Equatable {
                     if blend < 1 { draw(old, opacity: 1-blend) }
                     draw(next, opacity: blend)
                 }
+                return true
             }
-            return true
+            image.isTemplate = true
+            return image
         }
-        image.isTemplate = true
-        return image
-    }
-
-    private func paint(previous: String?, blend: CGFloat, rolling: Bool = false) {
-        guard let button = status.button, let font = button.font, let title = displayedTitle else { return }
-        button.image = indicatorImage(title, font: font, previous: previous, blend: blend, rolling: rolling)
     }
 
     func update() {
-        guard let button = status.button else { return }
+        guard let button = status.button, let font = button.font else { return }
         let first = model.data.items.first
         let activity = model.data.packages
         let movie = activity == nil ? model.hub.playing : nil
@@ -2110,9 +2180,13 @@ struct FlowSkipLayout: Codable, Equatable {
         guard displayedTitle != title || visibleIndicators != active else { return }
         let last = displayedTitle
         let morph = active != visibleIndicators && last?.isEmpty == false && !title.isEmpty
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // Do not retarget a half-turned wheel. The final frame reads the
+        // latest snapshot, coalescing faster reports without queuing them.
+        if paintMotion.running && !morph && !title.isEmpty && !reduced { return }
         let previousRate = displayedRate
         displayedRate = active.contains("readRate") ? movie?.values["readRate"]
-            : active.contains("speed") ? first?.rate : nil
+            : activity == nil && active.contains("speed") ? first?.rate : nil
         let roll = !morph && previousRate != displayedRate &&
             previousRate?.contains(where: \.isNumber) == true && displayedRate?.contains(where: \.isNumber) == true
         let prior = roll ? active.map {
@@ -2121,14 +2195,16 @@ struct FlowSkipLayout: Codable, Equatable {
         }.joined(separator: "  ") : last
         visibleIndicators = active
         displayedTitle = title
-        if !morph && !title.isEmpty && paintMotion.running { return }
         paintMotion.cancel()
-        guard (morph || roll), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            paint(previous: nil, blend: 1)
+        let animate = (morph || roll) && !reduced
+        let frame = indicatorFrames(title, font: font, previous: animate ? prior : nil, rolling: animate && roll)
+        guard animate else {
+            button.image = frame(1)
             return
         }
-        paintMotion.run(in: button.window, duration: 0.22) { [weak self] eased in
-            self?.paint(previous: prior, blend: eased, rolling: roll)
+        paintMotion.run(in: button.window, duration: 0.22) { [weak self, weak button] eased in
+            button?.image = frame(eased)
+            if eased == 1 { self?.update() }
         }
     }
 
