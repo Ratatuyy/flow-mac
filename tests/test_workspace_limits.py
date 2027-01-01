@@ -208,3 +208,69 @@ def test_tool_storage_failures_are_not_google_rate_limits(tmp_path, monkeypatch,
     job = db.get(jid)
     assert job["state"] == "waiting_space" and "OAuth" not in job["error"]
     assert "action" not in safety.space_problem(job)
+
+
+@pytest.mark.parametrize("container", ["mkv", "mp4"])
+def test_interrupted_builtin_merge_waits_for_output_before_new_probe(tmp_path, monkeypatch, container):
+    db = Database()
+    save_config({"container": container})
+    jid = queued(db, tmp_path, total=8100, approximate=True)
+    stage = Path(config()["temp_dir"]) / jid
+    stage.mkdir(parents=True)
+    (stage / "media.f401.mp4").write_bytes(b"v" * 8000)
+    (stage / "media.f251.webm").write_bytes(b"a" * 100)
+    partial = stage / ("media.temp." + container)
+    partial.write_bytes(b"o" * 6300)
+    db.update(jid, bytes_done=8000, progress=.98)
+    assert worker.engines.merge_growth(stage, container) == 1800
+    calls = []
+
+    def probe(*args):
+        calls.append(True)
+        raise safety.Interrupted("stop before accessing a source")
+
+    monkeypatch.setattr(worker.engines, "video", probe)
+    disk(monkeypatch, GIB + 1799)
+    worker.perform(db.claim_next())
+    waiting = db.get(jid)
+    assert waiting["state"] == "waiting_space" and not calls
+    assert waiting["bytes_done"] == 8000 and waiting["progress"] == .98
+    assert waiting["error"] == safety.space_message(GIB + 1799, GIB, 1800)
+    disk(monkeypatch, GIB + 1800)
+    db.update(jid, next_try=0)
+    worker.perform(db.claim_next())
+    assert calls == [True] and partial.read_bytes() == b"o" * 6300
+
+
+def test_merge_checks_only_the_completed_pair(tmp_path, monkeypatch):
+    from flow import engines
+    import json
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+
+    def download(args, guard, line):
+        for name, size in (("media.f399.mp4", 82), ("media.f140.m4a", 18)):
+            part = stage / name
+            part.write_bytes(b"x" * size)
+            line("FLOW:" + json.dumps({"status": "finished", "filename": str(part),
+                                       "downloaded_bytes": size, "total_bytes": size}))
+        pytest.fail("must check mux space before accepting the result")
+
+    def check(growth):
+        assert growth == 100
+        raise safety.WaitSpace("mux")
+
+    monkeypatch.setattr(engines, "monitored", download)
+    monkeypatch.setattr(engines, "tool", lambda name: name)
+    with pytest.raises(safety.WaitSpace, match="mux"):
+        engines._download_video("https://example.invalid/media", stage, {"before_mux": check},
+                                lambda: None, lambda *args, **kwargs: None)
+    (stage / "media.f401.mp4.part").touch()
+    assert not engines.merge_growth(stage, "mkv")
+    (stage / "media.f401.mp4.part").unlink()
+    (stage / "media.temp.mkv").symlink_to(stage / "media.f399.mp4")
+    with pytest.raises(safety.FlowError):
+        engines.merge_growth(stage, "mkv")
+    (stage / "output.json").write_text("{}")
+    assert not engines.merge_growth(stage, "mkv")

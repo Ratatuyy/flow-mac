@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -176,6 +177,33 @@ def _download_media_part(source, stage, options, guard, progress):
     return _download_video(source, stage, options, guard, progress, intermediate=True)
 
 
+def merge_growth(stage, container):
+    """Remaining space for yt-dlp's two-track merge, including after an interruption."""
+    if container not in ("mp4", "mkv") or stage.is_symlink():
+        return 0
+    if (stage / "output.json").exists() or (stage / ("media." + container)).exists():
+        return 0
+    # Only consider finished, separately numbered components written by our
+    # output template. A .part, a subtitle or an ambiguous set is not a pair.
+    inputs = []
+    for path in stage.glob("media.f*"):
+        if path.name.endswith(".part"):
+            return 0
+        if not re.fullmatch(r"media[.]f[0-9]+(?:-[a-z0-9]+)*[.](?:mp4|m4a|webm|opus|mkv)", path.name):
+            continue
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            # A short merge can complete before the reader drains stdout.
+            return 0
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_size:
+            return 0
+        inputs.append(info.st_size)
+    if len(inputs) != 2:
+        return 0
+    return extra_output_bytes(stage / ("media.temp." + container), sum(inputs))
+
+
 def _download_video(source, stage, options, guard, progress, *, intermediate=False):
     ready = stage / "output.json"
     if p := ready_video(stage):
@@ -263,6 +291,11 @@ def _download_video(source, stage, options, guard, progress, *, intermediate=Fal
                 )
             except (ValueError, TypeError):
                 return
+            if (d.get("status") == "finished" and not intermediate and options.get("before_mux")
+                    and sum(p.get("status") == "finished" for p in parts.values()) == 2):
+                growth = merge_growth(stage, options.get("container", "mkv"))
+                if growth:
+                    options["before_mux"](growth)
 
     def fetch(cookie_args):
         nonlocal browser_session

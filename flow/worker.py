@@ -104,7 +104,7 @@ class Executor:
             raise Interrupted(_t("Остановлено"))
         # A full staging area must stop new downloads, not prevent draining an
         # already downloaded file to the cloud (including after a retry).
-        if self.writing_stage:
+        if self.writing_stage or stage_growth:
             space_guard(self.root, float(self.cfg["min_free_gib"]), float(self.cfg["temp_limit_gib"]), stage_growth)
         now = time.monotonic()
         # Record zero *reported* throughput only while the engine is polling an
@@ -420,7 +420,12 @@ class Executor:
         raise DestinationOccupied(_t("В назначении уже есть другой файл. Измените имя; перезапись запрещена."))
 
     def execute(self):
-        self.guard()
+        # Recheck a retained pair before probing the source or clearing the
+        # counters. Disk reserve alone is insufficient for a second attempt.
+        growth = 0
+        if self.job["kind"] == "video":
+            growth = engines.merge_growth(self.stage, self.options.get("container", "mkv"))
+        self.guard(stage_growth=growth)
         from .variants import selection
         plan = selection(self.options)
         kind = self.job["kind"]
