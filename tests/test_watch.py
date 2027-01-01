@@ -257,7 +257,7 @@ def test_native_drive_http_range_stream_uses_exact_bytes_and_closes_client(monke
     from flow.drive_stream import DriveRanges
     from flow import drive_stream
     payload = bytes(range(251)) * 9000
-    closed, calls = [], []
+    closed, calls = threading.Event(), []
     class Drive:
         def __init__(self, *args):
             self.token = 'synthetic'
@@ -268,7 +268,8 @@ def test_native_drive_http_range_stream_uses_exact_bytes_and_closes_client(monke
                                       content=payload[first:last+1])
             self.client = httpx.Client(transport=httpx.MockTransport(respond))
         def close(self):
-            closed.append(True);self.client.close()
+            self.client.close()
+            closed.set()
     monkeypatch.setattr(drive_stream, 'Drive', Drive)
     monkeypatch.setattr(drive_stream, 'drive_ranges', lambda path, info: DriveRanges(path, info, {}))
     monkeypatch.setattr('flow.watch.stat_file', lambda path: {'Size': len(payload), 'ID': 'synthetic', 'IsDir': False})
@@ -282,12 +283,14 @@ def test_native_drive_http_range_stream_uses_exact_bytes_and_closes_client(monke
                                   headers={'Range': 'bytes=123-2000000'})
             assert response.status_code == 206 and response.content == payload[123:2000001]
             assert sorted(calls) == sorted(['bytes=123-1048698', 'bytes=1048699-2000000'])
+            # The last socket write can wake the client before the handler
+            # records delivery. It closes the source after updating counters.
+            assert closed.wait(timeout=5), "Drive stream did not close"
             stats = server.playback.snapshot('cloud:own.mp4')
             assert stats['received'] == len(response.content)
             assert stats['delivered'] == len(response.content)
     finally:
         server.shutdown();server.server_close()
-    assert closed
 
 
 def test_verified_prepared_ranges_need_no_cloud_even_after_metadata_expiry(tmp_path, monkeypatch):
