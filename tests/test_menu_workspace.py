@@ -710,20 +710,40 @@ async def test_drive_folder_spinner_order_and_source_identity(app, monkeypatch):
         assert find(view, "cloud-source-name")["text"] == "2.mp4"
 
 
+async def test_directory_snapshot_waits_for_every_row_label():
+    from textual.app import App
+    from textual.widgets import Label, ListItem, ListView
+    from flow.menu_ui import rows
+
+    app = App()
+    async with app.run_test():
+        view = ListView()
+        await app.screen.mount(view)
+        first, second = ListItem(Label("first")), ListItem(Label("second"))
+        await view.extend([first])
+        mounting = view.extend([second])
+        # The child is registered synchronously, its label is composed later.
+        assert len(view.children) == 2 and not second.is_mounted
+        assert rows(view) == []
+        await mounting
+        assert rows(view) == [(id(first), ["first"]), (id(second), ["second"])]
+
+
 async def test_menu_choose_drive_item_and_add_to_local_queue(app, tmp_path, monkeypatch):
     from flow.cloud_picker import CloudSourcePicker
 
     sample = dict(Name="Demo.mp4", Path="Demo.mp4", Size=3000000, IsDir=False)
-    monkeypatch.setattr(CloudSourcePicker, "navigate", lambda self, path: setattr(self, "path", path))
+    monkeypatch.setattr("flow.cloud_picker.listing", lambda _: [sample])
     monkeypatch.setattr("flow.ui.remotes", lambda: ["gdrive:"])
     monkeypatch.setattr("flow.ui.choose_folder", lambda *_: str(tmp_path))
     async with app.run_test(size=(140, 45)) as pilot:
         await pilot.pause()
         await act(app, pilot, "source-kind", "choose", 3)
         await act(app, pilot, "cloud-source-picker")
-        assert isinstance(app.screen, CloudSourcePicker)
-        await app.screen.fill(app.screen.path, [sample], "")
-        await pilot.pause()
+        async with asyncio.timeout(4):
+            while not isinstance(app.screen, CloudSourcePicker) or not app.screen.is_mounted:
+                await pilot.pause(.025)
+        await wait_for_fields(app, pilot, lambda fields: fields.get("directories", {}).get("rows"))
         view = await act(app, pilot, "directories", "choose", 0)
         assert "Demo.mp4" in find(view, "cloud-source-name")["text"]
         assert find(view, "cloud-source-name")["style"] == "file"

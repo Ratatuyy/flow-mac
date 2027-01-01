@@ -18,6 +18,7 @@ from itertools import count
 from pathlib import Path, PurePosixPath
 
 from textual import on
+from textual.css.query import NoMatches
 from textual.widgets import (
     Button, Checkbox, Collapsible, ContentSwitcher, DataTable, Input, ListView, Markdown, ProgressBar,
     Select, Static, Switch, TabbedContent, TabPane, TextArea,
@@ -411,7 +412,18 @@ def free_space(info):
 
 def rows(widget):
     if isinstance(widget, ListView):
-        return [(id(child), [text(child.query_one(Static))]) for child in widget.children]
+        # ListView registers rows before their labels mount. Never publish a
+        # partial list: native indices must match the original folder entries.
+        result = []
+        for child in widget.children:
+            if not child.is_mounted:
+                return []
+            try:
+                label = child.query_one(Static)
+            except NoMatches:  # A folder change can also detach labels first.
+                return []
+            result.append((id(child), [text(label)]))
+        return result
     result = []
     for row in widget.ordered_rows:
         cells = [words(c) for c in widget.get_row(row.key)]
