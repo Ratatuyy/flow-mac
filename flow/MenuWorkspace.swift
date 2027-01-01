@@ -2122,7 +2122,7 @@ private struct FormBody: View {
             } label: {
                 HStack(spacing: 7) {
                     Text(tr("Итого", "Total")).foregroundStyle(secondaryInk)
-                    RollingRate(value: percent).foregroundStyle(tint).fontWeight(.medium)
+                    RollingRate(value: percent, fraction: totals.fraction).foregroundStyle(tint).fontWeight(.medium)
                     RollingRate(value: totals.amount)
                     Spacer(minLength: 0)
                     if totals.eta != "—" {
@@ -2923,7 +2923,7 @@ private struct FormBody: View {
                             RollingRate(value: row[3]).foregroundStyle(secondaryInk)
                             Spacer(minLength: 0)
                             if !plain { Text(row[1]).lineLimit(1).foregroundStyle(.secondary).help(row[1]) }
-                            RollingRate(value: percentage).layoutPriority(1)
+                            RollingRate(value: percentage, fraction: fraction).layoutPriority(1)
                         }.font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
                     }.frame(maxWidth: .infinity).contentShape(Rectangle())
                 }.buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
@@ -4389,8 +4389,8 @@ private extension FormBody {
             HStack(spacing: 8) {
                 Text(info["state"] ?? "").foregroundStyle(tint)
                 Spacer(minLength: 1)
-                Text(((info["percent"] ?? "").hasPrefix("≈") ? "≈ " : "") +
-                     Item.percent(f.progress, en: model.data.en)).monospacedDigit()
+                let prefix = (info["percent"] ?? "").hasPrefix("≈") ? "≈ " : ""
+                RollingRate(value: prefix + Item.percent(f.progress, en: model.data.en), fraction: f.progress)
             }
             if let fraction = f.progress {
                 TransferBar(fraction: fraction, tint: tint, running: page.page != "history" && TransferBar.isLive(info["transferState"]),

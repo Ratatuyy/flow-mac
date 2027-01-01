@@ -1,6 +1,9 @@
 """English UI messages. Keys are the original Russian templates, never user content."""
 
 EN = {
+    'Загрузчик видео остановился (сигнал {}).': 'The video downloader stopped (signal {}).',
+    'Загрузчик видео остановился (код {}).': 'The video downloader stopped (exit code {}).',
+    'Нажмите «Продолжить», чтобы повторить загрузку.': 'Click “Resume” to retry the download.',
     'Вход в YouTube изменился. Чтобы скачать видео, откройте его заново.': 'YouTube sign-in changed. Reopen the video to download it.',
     'YouTube не передал видео или звук. Нажмите «Повторить» или выберите другое качество.': 'YouTube did not send the video or audio. Click Retry or choose another quality.',
     'YouTube не ответил вовремя. Проверьте подключение и нажмите «Повторить».': 'YouTube timed out. Check your connection and click Retry.',

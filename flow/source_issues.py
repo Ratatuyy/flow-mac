@@ -86,6 +86,12 @@ def explain(message, source=""):
 
     video = youtube_video_id(source) if source else ""
     youtube = bool(video) or "youtube" in text
+    if text.startswith(("загрузчик видео остановился (", "the video downloader stopped (")):
+        return info(("Загрузка видео прервалась", raw), ("Video download interrupted", raw))
+    if text == "error:" or text.startswith("flow:{"):
+        # Older versions could store a local filename as the failure reason.
+        return info(("Загрузка видео прервалась", "Загрузчик не сообщил причину. Нажмите «Продолжить», чтобы повторить попытку."),
+                    ("Video download interrupted", "The downloader gave no reason. Click “Resume” to retry."))
     if youtube:
         text = last_error(text)
     if "http error 429" in text or "too many requests" in text:

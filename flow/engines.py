@@ -204,7 +204,9 @@ def _download_video(source, stage, options, guard, progress, *, intermediate=Fal
         "after_move:filepath",
         str(stage / "result.txt"),
         "--progress-template",
-        "download:FLOW:%(progress)j",
+        # Full progress includes info_dict and headers. Only stream the
+        # scalar counters and component name, even for public videos.
+        "download:FLOW:%(progress.{filename,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta,status})j",
         *video_format_args(options),
     ]
     if options.get("audio_only"):
@@ -269,10 +271,6 @@ def _download_video(source, stage, options, guard, progress, *, intermediate=Fal
         if browser_session:
             if "--write-info-json" in command:
                 command.remove("--write-info-json")
-            # Omit info_dict (including per-format headers) from subprocess output.
-            command[command.index("--progress-template") + 1] = (
-                "download:FLOW:%(progress.{filename,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta,status})j"
-            )
         command[-2:-2] = cookie_args
         try:
             monitored(command, guard, on_line)

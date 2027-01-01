@@ -10,7 +10,7 @@ import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from .safety import FlowError, Interrupted, redacted
+from .safety import FlowError, Interrupted, NetworkInterruption, redacted
 from .i18n import translate as _t
 from .source_issues import last_error, youtube_auth_required, youtube_video_id
 
@@ -193,26 +193,61 @@ def terminate(p):
         p.wait(timeout=5)
 
 
+class DownloadInterrupted(NetworkInterruption):
+    """The downloader exited during transfer without reporting a cause."""
+
+
+def _video_failure(code, lines, started):
+    # A component's "finished" packet is not an error or proof of a usable
+    # output. Never include progress JSON, local paths or login banners.
+    for line in reversed(lines):
+        text = line.strip()
+        if text.lower().startswith("error:") and text[6:].strip():
+            return FlowError(redacted(text))
+    # Bare diagnostics may follow a blank ERROR line. Keep real disk, access
+    # and network failures on their existing paths instead of blindly retrying.
+    for line in reversed(lines):
+        text = line.strip()
+        if not text or text.lower() == "error:" or text.lower().startswith(("warning:", "flow:")):
+            continue
+        if text.startswith("[") and not text.lower().startswith(("[errno ", "[winerror ")):
+            continue
+        return FlowError(redacted(text))
+    message = (_t("Загрузчик видео остановился (сигнал {}).").format(-code) if code < 0
+               else _t("Загрузчик видео остановился (код {}).").format(code))
+    return DownloadInterrupted(message) if started else FlowError(message)
+
+
 def monitored(args, guard, progress=None, timeout=86400):
     p = subprocess.Popen(
-        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True,
+        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1, start_new_session=True,
         env=yt_dlp_env(args),
     )
     lines = queue.Queue()
 
     def reader():
-        for line in p.stdout:
-            lines.put(line)
-        lines.put(None)
+        try:
+            for line in p.stdout:
+                lines.put(line)
+        finally:
+            lines.put(None)
 
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()
     tail = []
     start = time.monotonic()
+    video = "--progress-template" in args and any(str(a).startswith("download:FLOW:") for a in args)
+    started = False
+    next_guard = start
     try:
         while True:
-            guard()
-            if time.monotonic() - start > timeout:
+            now = time.monotonic()
+            # A burst can contain hundreds of progress packets. Poll controls
+            # and disk space on a clock, and always recheck on exit.
+            if not video or now >= next_guard:
+                guard()
+                next_guard = now + 0.10
+            if now - start > timeout:
                 raise FlowError(_t("Превышено время ожидания инструмента"))
             try:
                 line = lines.get(timeout=0.4)
@@ -220,13 +255,18 @@ def monitored(args, guard, progress=None, timeout=86400):
                 continue
             if line is None:
                 break
-            tail.append(line)
-            tail = tail[-25:]
+            if video and line.startswith("FLOW:"):
+                started = True
+            else:
+                tail.append(line)
+                tail = tail[-25:]
             if progress:
                 progress(line)
         code = p.wait()
         guard()
         if code:
+            if video:
+                raise _video_failure(code, tail, started)
             raise FlowError(redacted("".join(tail)))
         return "".join(tail)
     finally:

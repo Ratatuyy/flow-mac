@@ -38,6 +38,7 @@ from .safety import (
 from .services import notify
 from .storage import DestinationOccupied, remove_original, transfer, verify
 from .power import active_transfer
+from .process import DownloadInterrupted
 from .queue_sizes import QueueSizes
 from .strip_worker import Outputs, StripWorker
 from .torrent import TorrentRetry, poll_download
@@ -839,7 +840,8 @@ def transient_network_error(error, text):
         "no such host", "name resolution", "server misbehaving", "unexpected eof", "broken pipe",
         "tls handshake timeout", "quota exceeded", "ratelimit", "rate_limit", "too many requests",
         "429 too many", "http error 429", "http error 5", "502 bad gateway", "503 service unavailable",
-        "504 gateway timeout",
+        "504 gateway timeout", "incompleteread(", "remote end closed connection without response",
+        "eof occurred in violation of protocol",
     ))
 
 
@@ -908,10 +910,19 @@ def perform(job):
         elif any(s in message.lower() for s in ("storagequotaexceeded", "storage quota has been exceeded")):
             state = "waiting_space"
         elif transient_network_error(e, message.lower()):
+            video_retry = job["kind"] == "video" and current["state"] == "downloading"
+            # A resumed component can report its old byte count on every
+            # attempt. Only actual forward progress earns a fresh retry budget.
+            if video_retry and current["bytes_done"] > retry.get("video_bytes", 0):
+                retry["video_bytes"] = current["bytes_done"]
+                attempts = 0
             attempts += 1
             retry['failures'] = attempts
             state = "waiting_network" if attempts <= limit else "error"
-            if isinstance(e, TorrentRetry):
+            if isinstance(e, DownloadInterrupted):
+                message += " " + (_t("Flow повторит попытку автоматически.") if state == "waiting_network"
+                                  else _t("Нажмите «Продолжить», чтобы повторить загрузку."))
+            elif isinstance(e, TorrentRetry):
                 message += " " + (_t("Flow повторит попытку автоматически.") if state == "waiting_network"
                                   else _t("Проверьте Transmission в диагностике и нажмите «Продолжить»."))
             elif job['kind'] == 'cloud':
@@ -939,7 +950,9 @@ def perform(job):
         delay = 60
         if state == 'waiting_network':
             limited = any(s in technical.lower() for s in ('429', 'quota', 'ratelimit', 'rate_limit', 'rate limit', 'ограничил'))
-            base = 60 if limited else 1 if isinstance(e, TorrentRetry) else 15
+            base = 1 if isinstance(e, TorrentRetry) else 2 if video_retry else 15
+            if limited:
+                base = 60
             delay = min(900, base * 2 ** min(attempts - 1, 6))
         if not db.fail_attempt(job['id'], state, message, time.time() + delay, retry,
                                workspace_limit=e.limit if isinstance(e, WorkspaceLimit) else None):

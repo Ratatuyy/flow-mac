@@ -116,9 +116,9 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
     precondition(resumed.sliding(from: old, direction: 1, fraction: 0.25)
         .pauseCenters(current: nil, in: size).count == 1)
 
-    precondition(Delegate.rateParts("10,2 МБ/с").unit == Delegate.rateParts("9 МБ/с").unit)
-    precondition(Delegate.rateParts("0 MB/s").unit != Delegate.rateParts("25 KB/s").unit)
-    precondition(Delegate.rateParts("0 MB/s").digits == "0")
+    precondition(Delegate.indicatorParts("10,2 МБ/с").unit == Delegate.indicatorParts("9 МБ/с").unit)
+    precondition(Delegate.indicatorParts("0 MB/s").unit != Delegate.indicatorParts("25 KB/s").unit)
+    precondition(Delegate.indicatorParts("0 MB/s").digits == "0")
 
     let ranges = PlaybackCacheRanges.spans("[[0.7,0.8],[0,0.2],[0.1,0.25],[0.9,0.4],[0.9,1.1]]")
     precondition(ranges == [0..<0.25, 0.7..<0.8, 0.9..<1])
@@ -142,12 +142,12 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         let frame = app.indicatorFrames(end, font: font, previous: old, rolling: true)
         let start = pixels(frame(0))
         let scale = CGFloat(start[0].count) / 20
-        let unit = Delegate.rateParts(old).unit
-        let suffix = Int((6 + width(String(unit.dropFirst()))) * scale)
+        let unit = Delegate.indicatorParts(old).unit
+        let suffix = Int((6 + width(unit.trimmingCharacters(in: .whitespaces))) * scale)
         let right = Int(((6 + width(unit)) * scale).rounded())
         let left = right + Int((width("0") * scale).rounded())
         let early = pixels(frame(0.25))
-        if unit == Delegate.rateParts(end).unit {
+        if unit == Delegate.indicatorParts(end).unit {
             precondition(start.prefix(suffix).joined().contains { $0 > 0 })
             for sample in [early, pixels(frame(0.5)), pixels(frame(0.75)), pixels(frame(1))] {
                 precondition(start.prefix(suffix) == sample.prefix(suffix), "Unit moved: \(old) → \(end)")
@@ -169,16 +169,26 @@ private func verifyScroller(_ list: NSScrollView) -> NSScroller {
         }
         precondition(up ? rise > 0 : rise < 0, "Wrong direction: \(old) → \(end)")
     }
-    for (low, high) in [("12,3 МБ/с", "12,4 МБ/с"), ("12.3 MB/s", "12.4 MB/s")] {
+    for (low, high) in [("12,3 МБ/с", "12,4 МБ/с"), ("12.3 MB/s", "12.4 MB/s"),
+                        ("74,3%", "74,4%"), ("74.3%", "74.4%")] {
         check(low, high, up: true, fixedPrefix: true)
         check(high, low, up: false, fixedPrefix: true)
     }
-    // In both cases the last digit decreases even though the rate rises.
+    let fields = ["percent", "speed", "time"]
+    let prior = Delegate.rollOrigin(from: "74,3%  12,4 МБ/с  1 мин", to: "74,4%  12,3 МБ/с  59 с", fields: fields)
+    precondition(prior == "74,3%  12,4 МБ/с  59 с")
+    precondition(Delegate.rollOrigin(from: "…", to: "0,0%", fields: ["percent"]) == nil)
+    precondition(Delegate.rollOrigin(from: "1 мин", to: "59 с", fields: ["time"]) == nil)
+    // A carry can lower the last digit even when the reading rises.
+    check("9,9%", "10,0%", up: true)
+    check("10,0%", "9,9%", up: false)
     check("9,9 МБ/с", "10,0 МБ/с", up: true)
     check("10,0 МБ/с", "9,9 МБ/с", up: false)
     check("999 KB/s", "1 MB/s", up: true)
     check("1 MB/s", "999 KB/s", up: false)
     for (before, after, still) in [
+        ("99,9%", "100%", "%"),
+        ("9,9%  3 МБ/с", "10,0%  3 МБ/с", "%  3 МБ/с"),
         ("9 МБ/с", "12,4 МБ/с", "МБ/с"),
         ("100,1 МБ/с", "99,1 МБ/с", ",1 МБ/с"),
         ("12,4 МБ/с  0:12", "12 МБ/с  0:12", "МБ/с  0:12"),
@@ -1032,6 +1042,15 @@ private func youtubePage(_ cover: String, open: String? = nil) -> WorkspacePage 
     let next = Item(id: "next", title: "Утро в горах.mp4", stage: "Ожидает", state: "queued", amount: "",
                     rate: "—", eta: "—", action: "", fraction: nil, graph: [], peak: "")
     model.prefs = Preferences()
+    // Coalesce rapid readings of the same job, never the beginning of the next.
+    for fraction in [0.92, 0.93, 0.94] {
+        let sample = Item(id: "previous", title: "Test", stage: "", state: "downloading",
+                          amount: "", rate: "1 МБ/с", eta: "", action: "", fraction: fraction, graph: [], peak: "")
+        model.receive(Snapshot(items: [sample], count: 1))
+    }
+    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        precondition(app.displayedTitle == "93,0%", "An in-flight percentage was replaced")
+    }
     model.receive(Snapshot(items: [movie,next], count: 2))
     precondition(app.displayedTitle == "74,0%" && app.status.button?.image != nil)
     let idleImage = app.status.button!.image!

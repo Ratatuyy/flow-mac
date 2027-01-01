@@ -753,11 +753,18 @@ struct PreparingTransfer: View {
 
 struct RollingRate: View {
     let value: String
+    var fraction: Double? = nil
     @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var transition: ContentTransition {
+        if reduced { return .identity }
+        if #available(macOS 14, *), let fraction { return .numericText(value: fraction * 100) }
+        return .numericText()
+    }
 
     var body: some View {
         Text(value).monospacedDigit().lineLimit(1)
-            .contentTransition(reduced ? .identity : .numericText())
+            .contentTransition(transition)
             .animation(reduced ? nil : .easeInOut(duration: 0.22), value: value)
     }
 }
@@ -1338,13 +1345,14 @@ private struct Dashboard: View {
         switch key {
         case "progress":
             VStack(spacing: 7) {
-                if let fraction = model.progress(job) {
+                let progress = model.progress(job)
+                if let fraction = progress {
                     TransferBar(fraction: fraction, tint: tint, running: TransferBar.isLive(job.state), task: job.id + job.state)
                 }
                 HStack {
                     RollingRate(value: job.amount).foregroundStyle(.secondary)
                     Spacer()
-                    RollingRate(value: model.indicator("percent", job))
+                    RollingRate(value: Item.percent(progress, en: model.data.en), fraction: progress)
                 }.monospacedDigit().font(.system(size: 12))
             }
         case "details":
@@ -1408,12 +1416,12 @@ private struct Dashboard: View {
         update = nil
     }
 
-    func run(in window: NSWindow?, duration: CFTimeInterval, update: @escaping (CGFloat) -> Void) {
+    func run(in window: NSWindow?, duration: CFTimeInterval, maxFPS: Int = 120, update: @escaping (CGFloat) -> Void) {
         cancel()
         self.update = update
         self.duration = duration
         start = CACurrentMediaTime()
-        let fps = min(120, max(1, window?.screen?.maximumFramesPerSecond ?? 60))
+        let fps = min(maxFPS, max(1, window?.screen?.maximumFramesPerSecond ?? 60))
         if #available(macOS 14, *), let window {
             let link = window.displayLink(target: self, selector: #selector(frame(_:)))
             let rate = Float(fps)
@@ -1750,7 +1758,7 @@ struct FlowSkipLayout: Codable, Equatable {
 
 // A status item draws a template image, so SwiftUI's numericText transition
 // isn't available here. Match digits by place, even when 12.1 becomes 12.
-private struct RateRoll {
+private struct IndicatorRoll {
     private struct Column {
         let old, new: NSAttributedString
         let oldWidth, newWidth, travel: CGFloat
@@ -1784,12 +1792,13 @@ private struct RateRoll {
         }
         let old = before.components(separatedBy: "  ")
         let new = after.components(separatedBy: "  ")
-        // All non-rate fields already have their current values in both titles.
+        // The origin already has current values for non-rolling fields.
+        // Compare each number separately: speed may fall as progress rises.
         for (index, pair) in zip(old, new).enumerated() {
             if index > 0 { append("  ", "  ") }
             let (a, b) = pair
             guard a != b else { append(a, b); continue }
-            let from = Delegate.rateParts(a), to = Delegate.rateParts(b)
+            let from = Delegate.indicatorParts(a), to = Delegate.indicatorParts(b)
             let left = parts(from.digits), right = parts(to.digits)
             let rising = (Self.scale(from.unit), left.value) < (Self.scale(to.unit), right.value)
             let travel: CGFloat = rising ? 13 : -13
@@ -2093,20 +2102,40 @@ private struct RateRoll {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         configureStatus()
         displayedTitle = nil
-        displayedRate = nil
+        visibleSource = nil
         update()
     }
 
     private let paintMotion = MenuMotion()
     private var visibleIndicators = [String]()
-    private var displayedRate: String?
+    private var visibleSource: String?
     private(set) var displayedTitle: String?
 
-    // The rate has one separator, while indicators have two. Keep the
-    // separator with the unit, including in Russian decimal-comma labels.
-    nonisolated static func rateParts(_ text: String) -> (digits: String, unit: String) {
+    // Percent signs are attached, rate units include a leading space.
+    nonisolated static func indicatorParts(_ text: String) -> (digits: String, unit: String) {
+        if text.hasSuffix("%") { return (String(text.dropLast()), "%") }
         guard let gap = text.lastIndex(of: " ") else { return (text, "") }
         return (String(text[..<gap]), String(text[gap...]))
+    }
+
+    // Retain only previous numeric readings. Time, state and unknown
+    // values should update immediately without turning into digit columns.
+    nonisolated static func rollOrigin(from previous: String, to title: String, fields: [String]) -> String? {
+        let old = previous.components(separatedBy: "  ")
+        var origin = title.components(separatedBy: "  ")
+        guard old.count == fields.count, origin.count == fields.count else { return nil }
+        var changed = false
+        for i in fields.indices {
+            switch fields[i] {
+            case "percent", "speed", "readRate":
+                guard old[i] != origin[i], old[i].contains(where: \.isNumber),
+                      origin[i].contains(where: \.isNumber) else { continue }
+                origin[i] = old[i]
+                changed = true
+            default: continue
+            }
+        }
+        return changed ? origin.joined(separator: "  ") : nil
     }
 
     // Measure once per reading. Keep the target and all column positions
@@ -2118,7 +2147,7 @@ private struct RateRoll {
         let next = label(title), old = label(previous ?? title)
         let size = title.isEmpty ? mark.size : next.size()
         let initial = old.size().width
-        let roll = rolling ? RateRoll(previous ?? title, title, label: label) : nil
+        let roll = rolling ? IndicatorRoll(previous ?? title, title, label: label) : nil
         return { [mark] blend in
             let width = (title.isEmpty ? size.width : ceil(initial * (1-blend) + size.width * blend)) + 12
             let image = NSImage(size: NSSize(width: width, height: 20), flipped: false) { rect in
@@ -2174,35 +2203,32 @@ private struct RateRoll {
             button.toolTip = tip
             button.setAccessibilityLabel(tip)
         }
-        let active = movie.map { playing in
+        let active = activity != nil ? ["percent"] : movie.map { playing in
             playing.paused ? ["pause"] : layout.active.filter { playing.values[$0] != nil }
         } ?? model.prefs.indicators.filter { !model.prefs.hidden.contains($0) }
-        guard displayedTitle != title || visibleIndicators != active else { return }
+        let source = activity == nil ? movie?.id ?? first?.id : nil
+        let sameSource = source == visibleSource
+        guard displayedTitle != title || visibleIndicators != active || !sameSource else { return }
         let last = displayedTitle
         let morph = active != visibleIndicators && last?.isEmpty == false && !title.isEmpty
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        // Do not retarget a half-turned wheel. The final frame reads the
-        // latest snapshot, coalescing faster reports without queuing them.
-        if paintMotion.running && !morph && !title.isEmpty && !reduced { return }
-        let previousRate = displayedRate
-        displayedRate = active.contains("readRate") ? movie?.values["readRate"]
-            : activity == nil && active.contains("speed") ? first?.rate : nil
-        let roll = !morph && previousRate != displayedRate &&
-            previousRate?.contains(where: \.isNumber) == true && displayedRate?.contains(where: \.isNumber) == true
-        let prior = roll ? active.map {
-            if $0 == "readRate" || $0 == "speed" { return previousRate ?? "" }
-            return movie?.values[$0] ?? model.indicator($0, first)
-        }.joined(separator: "  ") : last
+        // Finish the current turn before coalescing fresh measurements, but
+        // never roll a completed file backwards into the next file's progress.
+        let continuing = sameSource && !morph && !title.isEmpty && !reduced
+        if continuing && paintMotion.running { return }
+        let origin = continuing ? last.flatMap { Self.rollOrigin(from: $0, to: title, fields: active) } : nil
         visibleIndicators = active
+        visibleSource = source
         displayedTitle = title
         paintMotion.cancel()
-        let animate = (morph || roll) && !reduced
-        let frame = indicatorFrames(title, font: font, previous: animate ? prior : nil, rolling: animate && roll)
+        let animate = origin != nil || (morph && !reduced)
+        let frame = indicatorFrames(title, font: font, previous: animate ? origin ?? last : nil, rolling: origin != nil)
         guard animate else {
             button.image = frame(1)
             return
         }
-        paintMotion.run(in: button.window, duration: 0.22) { [weak self, weak button] eased in
+        // Each template image is also sent to the system menu bar process.
+        paintMotion.run(in: button.window, duration: 0.22, maxFPS: 60) { [weak self, weak button] eased in
             button?.image = frame(eased)
             if eased == 1 { self?.update() }
         }

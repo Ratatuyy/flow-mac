@@ -181,6 +181,22 @@ def queue_title(job):
     return (label + " · " if label else "") + source_queue_title(job)
 
 
+def history_row_key(job):
+    """Inputs of the history row, including episode and variant titles.
+
+    Keep neither complete metadata nor options alive between menu refreshes.
+    State transitions commit the final elapsed-time event with the job.
+    """
+    meta, options = job["meta"], job["options"]
+    variants = options.get("video_variants")
+    return (job["id"], job["state"], job["created"], job["finished"], job["kind"],
+            job["title"], job["dest"], job["bytes_total"], job["bytes_approx"], job["error"],
+            meta.get("active_variant"), meta.get("variant_dimensions"), meta.get("series"),
+            meta.get("season_number"), meta.get("episode_number"), options.get("series"),
+            options.get("season"), options.get("episode"), options.get("variant_profile"),
+            options.get("split_variants"), isinstance(variants, dict) and bool(variants.get("original")))
+
+
 class Confirm(ModalScreen[bool]):
     BINDINGS = [("escape", "dismiss_no", _t("Отмена"))]
 
@@ -855,6 +871,7 @@ class FlowApp(App):
         self.previous_analysis = []
         self.previous_analysis_destination = None
         self.last_queue = None
+        self.last_history = None
         self.pending_queue_selection = None
         self.transfer_graphs = TransferGraphs()
         self.worker_failure = ""
@@ -1554,14 +1571,21 @@ class FlowApp(App):
         jobs = db.jobs()
         from .variant_jobs import status as version_status
         group = display_group(jobs)
-        for job in jobs:
+        for job in group:
             encoding.register_running(job, db)
-        encodings = {j["id"]: encoding.status(j, db) for j in jobs if encoding.is_encoding(j)}
+        encodings = {j["id"]: encoding.status(j, db) for j in group if encoding.is_encoding(j)}
         by_id = {j["id"]: j for j in jobs}
-        events = db.job_events([j["id"] for j in jobs])
+        # The native queue changes every second. Leave its separate history
+        # table and cursor alone on progress ticks. Completed siblings still
+        # belong to the active batch, so always include them in the totals.
+        history = [j for j in jobs if j["state"] in ("done", "cancelled")]
+        history_key = [history_row_key(j) for j in history] if self.companion else None
+        keep_history = self.companion and self.last_queue is not None and history_key == self.last_history
+        timed = group if keep_history else jobs
+        events = db.job_events([j["id"] for j in timed]) if timed else {}
         now = time.time()
-        elapsed = {j["id"]: work_elapsed([j], events, now) for j in jobs}
-        self.transfer_graphs.sample(jobs)
+        elapsed = {j["id"]: work_elapsed([j], events, now) for j in timed}
+        self.transfer_graphs.sample(group)
         snapshot = [
             (
                 j["id"],
@@ -1584,14 +1608,14 @@ class FlowApp(App):
                 int(elapsed[j["id"]]) if elapsed[j["id"]] is not None else None,
                 int(now) if j["id"] in self.transfer_graphs.histories else 0,
             )
-            for j in jobs
+            for j in (group if self.companion else jobs)
         ]
-        if snapshot != self.last_queue:
-            for selector, rows in (
-                ("#jobs", group),
-                ("#history-table", sorted((j for j in jobs if j["state"] in ("done", "cancelled")),
-                                          key=lambda j: (j["finished"] or j["created"], j["created"]), reverse=True)),
-            ):
+        if snapshot != self.last_queue or history_key != self.last_history:
+            tables = [("#jobs", group)]
+            if not keep_history:
+                history.sort(key=lambda j: (j["finished"] or j["created"], j["created"]), reverse=True)
+                tables.append(("#history-table", history))
+            for selector, rows in tables:
                 table = self.query_one(selector, DataTable)
                 cursor = table.cursor_row
                 selected_id = (table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
@@ -1646,8 +1670,10 @@ class FlowApp(App):
                         elif graphed:
                             icon = DOWNLOAD_ICON if j["state"] == "downloading" else UPLOAD_ICON
                             label.append(icon + " ", "bold " + self.current_theme.primary)
-                            table.inline_graphs[j["id"]] = self.transfer_graphs.lines(
-                                j, self.size.width - (3 if self.size.width < 85 else 5), color=self.current_theme.primary)
+                            # The native panel draws its own chart from recorded samples.
+                            if not self.companion:
+                                table.inline_graphs[j["id"]] = self.transfer_graphs.lines(
+                                    j, self.size.width - (3 if self.size.width < 85 else 5), color=self.current_theme.primary)
                         label.append(queue_title(j))
                         state = _t("Останавливается") if j["control"] == "cancel" else version_status(j, by_id)
                         status = Text(state, no_wrap=True, overflow="ellipsis",
@@ -1680,7 +1706,8 @@ class FlowApp(App):
                         if compact and self.size.width >= 80:
                             cells.append(("≈ " + remaining_label(eta)) if eta is not None else "—")
                         cells.append(remaining_label(elapsed[j["id"]]))
-                        table.add_row(*cells, key=j["id"], height=4 if graphed else 3 if compact and encoded else 1)
+                        height = 4 if graphed and not self.companion else 3 if compact and encoded else 1
+                        table.add_row(*cells, key=j["id"], height=height)
                     else:
                         state = _t("Остались части") if j["state"] == "cancelled" and j["error"] == _t(
                             "Задание остановлено. Не все временные файлы удалось безопасно удалить.") else STATES[j["state"]]
@@ -1695,6 +1722,7 @@ class FlowApp(App):
                     ids = [j["id"] for j in rows]
                     table.move_cursor(row=ids.index(selected_id) if selected_id in ids else min(cursor, len(ids) - 1))
             self.last_queue = snapshot
+            self.last_history = history_key
         # The menu can defer refreshing while hidden. Select once on the
         # first real refresh, before publishing the row actions. DataTable
         # handles scrolling after layout without overriding a later click.

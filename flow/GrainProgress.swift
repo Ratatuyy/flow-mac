@@ -609,20 +609,11 @@ final class FlowGrainRenderer {
         }
         return store
     }
-    private let submissions = DispatchQueue(label: "flow.grains.present", qos: .userInteractive)
-    func submit(_ uniforms: FlowGrainUniforms, grains: [Float], into layer: CAMetalLayer,
-                permit: DispatchSemaphore, final: Bool) {
-        // Coalesce busy frames. A paused or final state must still reach the screen.
-        let locked = permit.wait(timeout: .now()) == .success
-        guard locked || final else { return }
-        submissions.async { [self] in
-            defer { if locked { permit.signal() } }
-            autoreleasepool { draw(uniforms, grains: grains, into: layer) }
-        }
-    }
-
-    private func draw(_ uniforms: FlowGrainUniforms, grains: [Float], into layer: CAMetalLayer) {
-        guard layer.drawableSize.width >= 1, layer.drawableSize.height >= 1, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else { return }
+    fileprivate func draw(_ uniforms: FlowGrainUniforms, grains: [Float], into layer: CAMetalLayer,
+                          valid: () -> Bool) {
+        // nextDrawable can stall when the layer is occluded. Do not present
+        // a frame retired by a task switch or pause while it waited.
+        guard let drawable = layer.nextDrawable(), valid(), let buffer = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .clear
@@ -641,6 +632,7 @@ final class FlowGrainRenderer {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
         }
         encoder.endEncoding()
+        guard valid() else { return }
         buffer.present(drawable)
         buffer.commit()
     }
@@ -651,9 +643,76 @@ final class FlowGrainRenderer {
     }
 }
 
+// One lane per visible bar. Simulation and packing are confined to this lane,
+// so a dense or occluded neighbour cannot block the pointer on the main thread.
+private final class FlowGrainFrames {
+    private let queue = DispatchQueue(label: "flow.grains.present", qos: .userInitiated)
+    private let lock = NSLock()
+    private var generation: UInt = 0
+    private var pending = false
+    var busy: Bool { lock.withLock { pending } }
+    #if FLOW_SMOKE
+    private var snapshot: [Float] = []
+    var sample: [Float] { lock.withLock { snapshot } }
+    #endif
+
+    private var field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
+    private var sweep = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
+    private var packed: [Float] = []
+
+    func cancel() {
+        lock.withLock {
+            generation &+= 1
+            pending = false
+        }
+    }
+
+    func resetField() {
+        queue.async { self.field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max)) }
+    }
+
+    func submit(renderer: FlowGrainRenderer, layer: CAMetalLayer, uniforms: FlowGrainUniforms,
+                level: Float, delta: Float, flow: Float, energy: Float, cursor: SIMD2<Float>?,
+                sweepTime: Float, blend: Float, paused: Bool) {
+        let stamp = lock.withLock { () -> UInt? in
+            guard !pending else { return nil }
+            pending = true
+            return generation
+        }
+        guard let stamp else { return }
+        queue.async { [self] in
+            defer { lock.withLock { if stamp == generation { pending = false } } }
+            func valid() -> Bool { lock.withLock { stamp == generation } }
+            guard valid() else { return }
+            let width = uniforms.size.x, height = uniforms.size.y
+            if blend < 1 {
+                if paused || field.grains.isEmpty {
+                    field.step(delta: 1/60, level: level, flow: 0, energy: 0, height: height, width: width)
+                }
+                if delta > 0 {
+                    field.step(delta: delta, level: level, flow: flow, energy: energy,
+                               height: height, width: width, cursor: cursor)
+                }
+                field.write(into: &packed, level: level, width: width, opacity: 1 - blend)
+            } else {
+                packed.removeAll(keepingCapacity: true)
+            }
+            if blend > 0 {
+                sweep.appendSweep(to: &packed, time: sweepTime, delta: delta, width: width,
+                                  height: height, cursor: cursor, opacity: blend)
+            }
+            guard valid() else { return }
+            #if FLOW_SMOKE
+            lock.withLock { if stamp == generation { snapshot = packed } }
+            #endif
+            autoreleasepool { renderer.draw(uniforms, grains: packed, into: layer, valid: valid) }
+        }
+    }
+}
+
 @available(macOS 14.0, *)
 final class FlowGrainView: NSView {
-    private let permit = DispatchSemaphore(value: 1)
+    private var frames = FlowGrainFrames()
     private var running = true
     private var indefinite = false
     private var sweepTime: Double = 0
@@ -669,7 +728,7 @@ final class FlowGrainView: NSView {
     #if FLOW_SMOKE
     var sweepWeight: Float { sweepMix }
     var sample: (moving: Bool, level: CGFloat, grains: [Float]) {
-        (link != nil, level, packed)
+        (link != nil, level, frames.sample)
     }
     #endif
     private let track = CALayer()
@@ -681,9 +740,6 @@ final class FlowGrainView: NSView {
     private var last: CFTimeInterval = 0
     private var flow: Double = 0
     private var energy: CGFloat = 0
-    private var field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
-    private var sweep = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
-    private var packed: [Float] = []
     private var cursor: SIMD2<Float>?
     private var tracking: NSTrackingArea?
 
@@ -778,10 +834,6 @@ final class FlowGrainView: NSView {
             stop()
             sweepMix = indefinite ? 1 : 0
             if fraction <= 0 { reset() }
-            if fraction > 0 && !indefinite {
-                field.step(delta: 1/60, level: Float(level), flow: 0, energy: 0,
-                           height: Float(track.bounds.height), width: Float(timeline))
-            }
             render()
         }
     }
@@ -795,10 +847,6 @@ final class FlowGrainView: NSView {
 
     private func start() {
         guard link == nil else { return }
-        if !indefinite && field.grains.isEmpty {
-            field.step(delta: 1/60, level: Float(level), flow: 0, energy: 0,
-                       height: Float(track.bounds.height), width: Float(timeline))
-        }
         let link = displayLink(target: self, selector: #selector(tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
@@ -808,8 +856,8 @@ final class FlowGrainView: NSView {
     }
 
     private func reset() {
-        field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
-        sweep = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
+        frames.cancel()
+        frames = FlowGrainFrames()
         sweepMix = indefinite ? 1 : 0
         outgoingLevel = 0
         flow = 0
@@ -820,6 +868,8 @@ final class FlowGrainView: NSView {
     func stop() {
         link?.invalidate()
         link = nil
+        cursor = nil
+        frames.cancel()
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -830,6 +880,7 @@ final class FlowGrainView: NSView {
         }
         guard window?.occlusionState.contains(.visible) == true,
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty else { stop(); return }
+        guard !frames.busy else { return }
         let delta = CGFloat(min(0.05, max(0, now - last)))
         last = now
         // Both simulations keep advancing on the same display link during
@@ -839,13 +890,10 @@ final class FlowGrainView: NSView {
         if sweepMix > 0 { sweepTime += delta }
         if sweepMix < 1 {
             energy += (1 - energy) * min(1, delta * 4)
-            let activeLevel = indefinite ? outgoingLevel : level
             if !indefinite {
                 let wanted = pow(fraction, 1.15)
                 flow += (wanted - flow) * min(1, Double(delta) * 1.5)
             }
-            field.step(delta: Float(delta), level: Float(activeLevel), flow: Float(flow), energy: Float(energy),
-                       height: Float(track.bounds.height), width: Float(timeline), cursor: cursor)
         }
         render(delta: Float(delta))
     }
@@ -856,18 +904,12 @@ final class FlowGrainView: NSView {
         uniforms.ink = FlowGrainRenderer.components(color)
         uniforms.size = SIMD4(Float(track.bounds.width), Float(track.bounds.height), Float(canvas.contentsScale), 0)
         let blend = sweepMix * sweepMix * (3 - 2 * sweepMix)
-        if blend < 1 {
-            field.write(into: &packed, level: Float(indefinite ? outgoingLevel : level),
-                        width: Float(timeline), opacity: 1 - blend)
-        } else {
-            packed.removeAll(keepingCapacity: true)
-        }
-        if blend > 0 {
-            sweep.appendSweep(to: &packed, time: Float(sweepTime), delta: delta, width: Float(timeline),
-                              height: Float(track.bounds.height), cursor: cursor, opacity: blend)
-        }
         canvas.opacity = indefinite || fraction > 0 ? 1 : 0
-        renderer.submit(uniforms, grains: packed, into: canvas, permit: permit, final: link == nil)
+        guard indefinite || fraction > 0 else { return }
+        frames.submit(renderer: renderer, layer: canvas, uniforms: uniforms,
+                      level: Float(indefinite ? outgoingLevel : level), delta: delta,
+                      flow: Float(flow), energy: Float(energy), cursor: cursor,
+                      sweepTime: Float(sweepTime), blend: blend, paused: link == nil)
     }
 
     func update(value: Double?, ink: NSColor, running: Bool, task: String?, rtl: Bool) {
@@ -887,9 +929,7 @@ final class FlowGrainView: NSView {
             if waiting {
                 outgoingLevel = level
             } else if sweepMix == 1 {
-                field = FlowGrainField(seed: UInt64.random(in: 1 ... UInt64.max))
-                field.step(delta: 1/60, level: Float(timeline * next), flow: 0, energy: 0,
-                           height: Float(track.bounds.height), width: Float(timeline))
+                frames.resetField()
                 flow = 0
                 energy = 0
             }
@@ -903,6 +943,8 @@ final class FlowGrainView: NSView {
         self.color = ink
         if restart {
             stop()
+            canvas?.removeFromSuperlayer()
+            canvas = nil
             reset()
         }
         place()
@@ -910,9 +952,8 @@ final class FlowGrainView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking {
-            removeTrackingArea(tracking)
-        }
+        // AppKit updates an inVisibleRect area itself when the queue scrolls.
+        guard tracking == nil else { return }
         let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(area)
         tracking = area
